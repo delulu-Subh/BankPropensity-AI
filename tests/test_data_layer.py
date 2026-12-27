@@ -118,7 +118,7 @@ def test_csv_reader_accepts_seekable_stream_without_seekable_method():
             self._stream = BytesIO(payload)
 
         def __getattr__(self, name):
-            if name == "seekable":
+            if name in {"readable", "seekable"}:
                 raise AttributeError(name)
             return getattr(self._stream, name)
 
