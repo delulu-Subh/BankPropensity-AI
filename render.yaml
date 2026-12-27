@@ -32,7 +32,7 @@ services:
       - key: BANKPROPENSITY_DEMO_ADMIN_NAME
         value: Demo Owner
       - key: BANKPROPENSITY_DEMO_ADMIN_PASSWORD
-        sync: false
+        generateValue: true
       - key: BANKPROPENSITY_SECRET_KEY
         generateValue: true
       - key: BANKPROPENSITY_ARTIFACT_SIGNING_KEY
