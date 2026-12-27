@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 from typing import Any
 
 import numpy as np
@@ -13,10 +14,10 @@ from bankpropensity.data.column_detection import (
     infer_identifier_columns,
 )
 
-SENSITIVE_PATTERN = __import__("re").compile(
+SENSITIVE_PATTERN = re.compile(
     r"(?:^|[_\W])(age|gender|sex|race|ethnicity|religion|caste|disability|"
     r"nationality|marital|pregnancy|health)(?:$|[_\W])",
-    __import__("re").I,
+    re.I,
 )
 POST_OUTCOME_TERMS = {"duration", "call_duration", "result_after_call", "subscription_status"}
 
