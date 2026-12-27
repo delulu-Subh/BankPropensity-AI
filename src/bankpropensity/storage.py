@@ -27,9 +27,9 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from bankpropensity.artifacts import (
     ArtifactIntegrityError,
     build_manifest,
+    is_placeholder_secret,
     sha256_file,
     verify_manifest,
-    is_placeholder_secret,
 )
 
 ID_PATTERN = re.compile(r"^[a-f0-9]{32}$")
