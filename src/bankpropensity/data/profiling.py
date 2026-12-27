@@ -114,23 +114,23 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
 
         if sensitive_field:
             warnings.append(
-                f"'{column_name}' may contain sensitive or protected information. Review legal basis, "
-                "fairness implications, and whether it is appropriate to use before modelling."
+                f"'{column_name}' may contain sensitive or protected information. Review legal "
+                "basis, fairness implications, and whether it is appropriate to use before modelling."
             )
         if identifier_field:
             warnings.append(
-                f"'{column_name}' looks like an identifier. It will be excluded from model predictors "
-                "automatically to reduce leakage and overfitting."
+                f"'{column_name}' looks like an identifier. It will be excluded from model "
+                "predictors automatically to reduce leakage and overfitting."
             )
         if date_field:
             warnings.append(
-                f"'{column_name}' looks like a date. It will be parsed into a numeric temporal feature "
-                "instead of being one-hot encoded as a category."
+                f"'{column_name}' looks like a date. It will be parsed into a numeric temporal "
+                "feature instead of being one-hot encoded as a category."
             )
         if any(term in lowered for term in POST_OUTCOME_TERMS):
             warnings.append(
-                f"'{column_name}' may only be known after a campaign interaction. Check prediction-time "
-                "availability carefully to avoid target leakage."
+                f"'{column_name}' may only be known after a campaign interaction. Check "
+                "prediction-time availability carefully to avoid target leakage."
             )
 
     if missing_total:
