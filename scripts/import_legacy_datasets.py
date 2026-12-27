@@ -8,6 +8,8 @@ organization-scoped dataset records into the new application database.
 from __future__ import annotations
 
 import argparse
+import hashlib
+import io
 import json
 import os
 import shutil
@@ -15,9 +17,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from bankpropensity.artifacts import sha256_file
 from bankpropensity.auth import record_audit_event
 from bankpropensity.data.io import validate_and_sanitize_filename
+from bankpropensity.data.io import read_dataset
 from bankpropensity.data.profiling import profile_dataset
 from bankpropensity.db import Database, json_dumps, utcnow_iso
 from bankpropensity.storage import ID_PATTERN, Storage, _assert_no_symlink_ancestors
@@ -65,12 +67,14 @@ def _prepare_legacy_dataset(
 
     raw_name = str(legacy_metadata.get("filename") or f"legacy-{dataset_id}.csv")
     filename, extension = validate_and_sanitize_filename(raw_name)
-    frame = store.load_dataset(dataset_id)
+    data_bytes = store.read_secure_file(data_path)
+    frame = read_dataset(io.BytesIO(data_bytes), filename)
     if frame.empty or len(frame.columns) == 0:
         raise ValueError("Dataset is empty or has no columns.")
 
     profile = profile_dataset(frame)
-    digest, size_bytes = sha256_file(data_path)
+    digest = hashlib.sha256(data_bytes).hexdigest()
+    size_bytes = len(data_bytes)
     created_at = _created_at(legacy_metadata, data_path)
     safe_metadata = {
         "schema_version": 2,
@@ -114,7 +118,10 @@ def import_legacy_datasets(
     if not membership:
         raise ValueError("The specified user is not an active member of the target organization.")
 
-    store = Storage(instance_root)
+    store = Storage(
+        instance_root,
+        encryption_key=os.environ.get("BANKPROPENSITY_STORAGE_ENCRYPTION_KEY"),
+    )
     backup_dir = instance_root / (
         f"legacy_import_backup_{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}"
     )
@@ -163,8 +170,13 @@ def import_legacy_datasets(
         try:
             backup_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
             backup_path = backup_dir / f"{dataset_id}_metadata.json"
-            shutil.copy2(metadata_path, backup_path)
-            Storage.atomic_json(metadata_path, metadata)
+            legacy_metadata_bytes = store.read_secure_file(metadata_path)
+            legacy_data_bytes = store.read_secure_file(data_path)
+            # The backup, original CSV, and replacement metadata all follow the
+            # same encryption policy. Dry-run never reaches this write path.
+            store.write_secure_file(backup_path, legacy_metadata_bytes)
+            store.write_secure_file(data_path, legacy_data_bytes)
+            store.write_metadata_file(metadata_path, metadata)
             with db.transaction(org_id=organization_id, user_id=user_id, immediate=True) as session:
                 session.execute(
                     "INSERT INTO datasets "
@@ -201,7 +213,8 @@ def import_legacy_datasets(
             details.append({"dataset_id": dataset_id, "status": "imported"})
         except Exception:
             if backup_path is not None and backup_path.is_file():
-                shutil.copy2(backup_path, metadata_path)
+                original_metadata = store.read_secure_file(backup_path)
+                store.write_secure_file(metadata_path, original_metadata)
             raise
 
     models_dir = instance_root / "models"
