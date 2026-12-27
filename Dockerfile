@@ -31,6 +31,7 @@ RUN python -m pip install --no-cache-dir --no-index --find-links=/wheels bankpro
 
 COPY wsgi.py ./
 COPY migrations ./migrations
+COPY deploy ./deploy
 
 USER appuser
 EXPOSE 8000
