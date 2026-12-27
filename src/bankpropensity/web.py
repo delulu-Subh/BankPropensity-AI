@@ -295,6 +295,23 @@ def _parse_trusted_proxy_hops(raw_value: str | None) -> int:
     return hops
 
 
+def _install_guest_session_context(guest: dict[str, Any], csrf_token: str | None) -> None:
+    """Bind a freshly created guest workspace to the signed browser session."""
+    session["user_id"] = guest["user_id"]
+    session["org_id"] = guest["organization_id"]
+    session["pw_changed_at"] = guest["password_changed_at"]
+    session["session_version"] = guest["session_version"]
+    session["guest_workspace"] = True
+    session["_guest_activity_touch_at"] = int(time.time())
+    session.permanent = True
+    if csrf_token:
+        session["csrf_token"] = csrf_token
+    g.user = {
+        key: value for key, value in guest.items()
+        if key not in {"password_changed_at", "session_version"}
+    }
+
+
 @bp.before_app_request
 def request_context_setup() -> None:
     g.request_id = secrets.token_hex(16)
@@ -343,31 +360,54 @@ def request_context_setup() -> None:
         if local_mode:
             g.user = load_local_workspace_context(_db())
         else:
+            # Preserve CSRF before authentication may clear a disabled/expired guest session.
+            csrf_token = session.get("csrf_token")
             g.user = load_authenticated_context(_db())
             if g.user is None and current_app.config.get("GUEST_ACCESS_ENABLED"):
                 if _db().backend != "sqlite":
                     abort(503, description="Guest workspaces are unavailable on this database.")
-                csrf_token = session.get("csrf_token")
                 try:
                     guest = create_guest_workspace_context(
                         _db(), source_ip=request.remote_addr
                     )
                 except GuestWorkspaceRateLimitError as exc:
                     abort(429, description=str(exc))
-                session["user_id"] = guest["user_id"]
-                session["org_id"] = guest["organization_id"]
-                session["pw_changed_at"] = guest["password_changed_at"]
-                session["session_version"] = guest["session_version"]
-                session["guest_workspace"] = True
-                session.permanent = True
-                if csrf_token:
-                    session["csrf_token"] = csrf_token
-                g.user = {
-                    key: value for key, value in guest.items()
-                    if key not in {"password_changed_at", "session_version"}
-                }
+                _install_guest_session_context(guest, csrf_token)
             elif g.user is not None and session.get("guest_workspace"):
                 g.user["guest"] = True
+
+            if g.user is not None and g.user.get("guest"):
+                now_epoch = int(time.time())
+                last_touch = int(session.get("_guest_activity_touch_at", 0) or 0)
+                touch_interval = max(
+                    60, int(current_app.config.get("GUEST_ACTIVITY_TOUCH_INTERVAL_SECONDS", 300))
+                )
+                if now_epoch - last_touch >= touch_interval:
+                    organization_id = g.user["organization_id"]
+                    with _db().transaction(
+                        org_id=organization_id,
+                        user_id=g.user["user_id"],
+                        immediate=True,
+                    ) as guest_session:
+                        touched = guest_session.fetchone(
+                            "UPDATE organizations SET last_activity_at = ? "
+                            "WHERE id = ? AND disabled_at IS NULL RETURNING id",
+                            (utcnow_iso(), organization_id),
+                        )
+                    if touched is None:
+                        # Cleanup won the race and disabled the old workspace. Rotate to a
+                        # new guest identity rather than allowing access to deleted resources.
+                        csrf_token = session.get("csrf_token")
+                        session.clear()
+                        try:
+                            guest = create_guest_workspace_context(
+                                _db(), source_ip=request.remote_addr
+                            )
+                        except GuestWorkspaceRateLimitError as exc:
+                            abort(429, description=str(exc))
+                        _install_guest_session_context(guest, csrf_token)
+                    else:
+                        session["_guest_activity_touch_at"] = now_epoch
 
 
 @bp.app_context_processor
@@ -1716,6 +1756,7 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         AUTO_MIGRATE=environment != "production",
         LOCAL_AUTO_AUTH=environment == "development",
         GUEST_ACCESS_ENABLED=os.environ.get("BANKPROPENSITY_GUEST_ACCESS", "0") == "1",
+        GUEST_ACTIVITY_TOUCH_INTERVAL_SECONDS=300,
         DATABASE_POOL_REQUIRED=environment == "production",
     )
     if test_config:
