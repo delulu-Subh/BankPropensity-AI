@@ -9,13 +9,17 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from bankpropensity.data.column_detection import (
+    infer_date_columns,
+    infer_identifier_columns,
+)
+
 SENSITIVE_PATTERN = re.compile(
     r"(?:^|[_\W])(age|gender|sex|race|ethnicity|religion|caste|disability|"
     r"nationality|marital|pregnancy|health)(?:$|[_\W])",
     re.I,
 )
 POST_OUTCOME_TERMS = {"duration", "call_duration", "result_after_call", "subscription_status"}
-ID_PATTERN = re.compile(r"(^id$|_id$|^id_|customer.?number|account.?number|record.?number)", re.I)
 
 
 def _json_value(value: Any) -> Any:
@@ -55,26 +59,32 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
     columns: list[dict[str, Any]] = []
     warnings: list[str] = []
     numeric_columns = frame.select_dtypes(include=[np.number]).columns.tolist()
-    categorical_columns = [column for column in frame.columns if column not in numeric_columns]
+    date_columns = set(infer_date_columns(frame))
+    identifier_columns = set(infer_identifier_columns(frame))
+    categorical_columns = [
+        column
+        for column in frame.columns
+        if column not in numeric_columns and str(column) not in date_columns
+    ]
 
     for column in frame.columns:
         series = frame[column]
         unique_count = int(series.nunique(dropna=True))
         missing_count = int(series.isna().sum())
+        column_name = str(column)
         item: dict[str, Any] = {
-            "name": str(column),
-            "dtype": str(series.dtype),
+            "name": column_name,
+            "dtype": "date" if column_name in date_columns else str(series.dtype),
             "missing": missing_count,
             "missing_pct": round(100.0 * missing_count / row_count, 2),
             "unique": unique_count,
             "unique_pct": round(100.0 * unique_count / row_count, 2),
         }
 
-        lowered = str(column).lower()
-        sensitive_field = bool(SENSITIVE_PATTERN.search(str(column)))
-        identifier_field = (
-            bool(ID_PATTERN.search(str(column))) or unique_count / max(row_count, 1) > 0.98
-        )
+        lowered = column_name.lower()
+        sensitive_field = bool(SENSITIVE_PATTERN.search(column_name))
+        identifier_field = column_name in identifier_columns
+        date_field = column_name in date_columns
 
         if column in numeric_columns:
             if sensitive_field or identifier_field:
@@ -89,7 +99,7 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
                     "median": _json_value(numeric.median()),
                     "max": _json_value(numeric.max()),
                 }
-        elif sensitive_field or identifier_field:
+        elif sensitive_field or identifier_field or date_field:
             item["top_values"] = []
         else:
             # Counts are retained, category labels are omitted to avoid persisting
@@ -99,22 +109,29 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
 
         item["sensitive"] = sensitive_field
         item["identifier_like"] = identifier_field
+        item["date_like"] = date_field
         columns.append(item)
 
         if sensitive_field:
             warnings.append(
-                f"'{column}' may contain sensitive or protected information. Review legal basis, "
-                "fairness implications, and whether it is appropriate to use before modelling."
+                f"'{column_name}' may contain sensitive or protected information. Review legal "
+                "basis, fairness implications, and whether it is appropriate "
+                "to use before modelling."
             )
         if identifier_field:
             warnings.append(
-                f"'{column}' looks identifier-like or nearly unique. Exclude it unless there is "
-                "a documented modelling reason; identifiers can cause leakage and overfitting."
+                f"'{column_name}' looks like an identifier. It will be excluded from model "
+                "predictors automatically to reduce leakage and overfitting."
+            )
+        if date_field:
+            warnings.append(
+                f"'{column_name}' looks like a date. It will be parsed into a numeric temporal "
+                "feature instead of being one-hot encoded as a category."
             )
         if any(term in lowered for term in POST_OUTCOME_TERMS):
             warnings.append(
-                f"'{column}' may only be known after a campaign interaction. Check prediction-time "
-                "availability carefully to avoid target leakage."
+                f"'{column_name}' may only be known after a campaign interaction. Check "
+                "prediction-time availability carefully to avoid target leakage."
             )
 
     if missing_total:
@@ -149,7 +166,7 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
         )
 
     return {
-        "schema_version": 2,
+        "schema_version": 3,
         "rows": int(row_count),
         "columns_count": int(column_count),
         "memory_mb": round(float(frame.memory_usage(index=True, deep=True).sum()) / (1024**2), 3),
@@ -157,6 +174,8 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
         "duplicate_rows": duplicates,
         "numeric_columns": [str(column) for column in numeric_columns],
         "categorical_columns": [str(column) for column in categorical_columns],
+        "date_columns": sorted(date_columns),
+        "identifier_columns": sorted(identifier_columns),
         "binary_targets": _binary_target_candidates(frame),
         "columns": columns,
         "warnings": list(dict.fromkeys(warnings)),

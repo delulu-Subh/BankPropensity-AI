@@ -12,6 +12,7 @@ from sklearn.ensemble import RandomForestClassifier
 from sklearn.linear_model import LogisticRegression
 from sklearn.model_selection import train_test_split
 
+from bankpropensity.data.column_detection import infer_date_columns, infer_identifier_columns
 from bankpropensity.data.validation import validate_binary_target
 from bankpropensity.modeling.metrics import classification_metrics, select_f1_threshold
 from bankpropensity.modeling.preprocessing import (
@@ -101,7 +102,8 @@ def train_models(
     _report(5)
     X, y, negative_label = validate_binary_target(frame, target_column, str(positive_label))
 
-    # Exclude recognized secondary outcome/label columns plus any explicitly excluded fields.
+    # Exclude secondary outcome labels, explicit user exclusions, and identifiers.
+    # Date fields are retained but parsed into numeric temporal predictors below.
     explicit_excluded = {col.strip() for col in (exclude_columns or []) if col.strip()}
     excluded_outcome_columns = [
         str(column)
@@ -109,8 +111,12 @@ def train_models(
         if str(column).strip().lower() in POTENTIAL_OUTCOME_FIELDS
         or str(column).strip() in explicit_excluded
     ]
-    if excluded_outcome_columns:
-        X = X.drop(columns=excluded_outcome_columns)
+    excluded_identifier_columns = infer_identifier_columns(X)
+    columns_to_drop = list(
+        dict.fromkeys(excluded_outcome_columns + excluded_identifier_columns)
+    )
+    if columns_to_drop:
+        X = X.drop(columns=columns_to_drop)
 
     leakage_warnings = [
         str(column)
@@ -125,10 +131,20 @@ def train_models(
         )
 
     # Normalise the raw schema once; scoring applies the exact same coercion rules.
+    date_columns = infer_date_columns(X)
     boolean_columns = X.select_dtypes(include=["bool"]).columns.astype(str).tolist()
     raw_numeric = X.select_dtypes(include=[np.number, "bool"]).columns.astype(str).tolist()
-    raw_categorical = [str(column) for column in X.columns if str(column) not in raw_numeric]
-    X = normalize_input_features(X, raw_numeric, raw_categorical, boolean_columns=boolean_columns)
+    numeric_columns = list(dict.fromkeys(raw_numeric + date_columns))
+    categorical_columns = [
+        str(column) for column in X.columns if str(column) not in numeric_columns
+    ]
+    X = normalize_input_features(
+        X,
+        numeric_columns,
+        categorical_columns,
+        boolean_columns=boolean_columns,
+        date_columns=date_columns,
+    )
 
     X_train_val, X_test, y_train_val, y_test = train_test_split(
         X, y, test_size=test_size, random_state=random_state, stratify=y
@@ -287,7 +303,9 @@ def train_models(
     feature_schema: list[dict[str, Any]] = []
     for column in X.columns:
         col_name = str(column)
-        if col_name in boolean_columns:
+        if col_name in date_columns:
+            feature_schema.append({"name": col_name, "kind": "date"})
+        elif col_name in boolean_columns:
             feature_schema.append(
                 {"name": col_name, "kind": "boolean", "options": ["false", "true"]}
             )
@@ -318,14 +336,16 @@ def train_models(
         "feature_schema": feature_schema,
         "input_columns": [str(column) for column in X.columns],
         "excluded_outcome_columns": excluded_outcome_columns,
+        "excluded_identifier_columns": excluded_identifier_columns,
         "leakage_warning_columns": leakage_warnings,
         "numeric_columns": numeric_columns,
         "categorical_columns": categorical_columns,
         "boolean_columns": boolean_columns,
+        "date_columns": date_columns,
         "target_column": target_column,
         "positive_label": str(positive_label),
         "negative_label": str(negative_label),
-        "reference_values": reference_values(X_train),
+        "reference_values": reference_values(X_train, date_columns=date_columns),
         "split": {
             "method": "stratified_random_holdout",
             "train_rows": int(len(X_train)),
@@ -361,6 +381,7 @@ def score_frame(bundle: dict[str, Any], frame: pd.DataFrame) -> pd.DataFrame:
         bundle["numeric_columns"],
         bundle["categorical_columns"],
         bundle.get("boolean_columns"),
+        bundle.get("date_columns"),
     )
     transformed = bundle["preprocessor"].transform(features)
     estimator = bundle["estimators"][bundle["champion_name"]]

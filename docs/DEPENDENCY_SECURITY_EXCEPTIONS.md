@@ -1,0 +1,19 @@
+# Dependency Security Exceptions
+
+This file records narrow, temporary exceptions used by the CI dependency audit. An exception is not a claim that the dependency is vulnerability-free.
+
+## CVE-2026-137940 — Pillow
+
+- **Affected package:** `Pillow` versions through 13.0.0.
+- **Current installed version in CI:** Determined by ReportLab's runtime dependency resolution.
+- **Advisory status checked:** 2026-12-27. The GitHub-reviewed advisory lists no patched PyPI versions.
+- **Vulnerability:** Integer overflow in Pillow `ImageMath` integer divide/modulo operations can raise a hardware exception for a crafted mode-`I` TIFF input.
+- **Application exposure review:** BankPropensity's dataset intake accepts CSV and XLSX files; it does not accept TIFF/image uploads and application code does not call Pillow's `ImageMath` API. Pillow is installed transitively with the PDF-reporting dependency.
+- **CI treatment:** The audit ignores only `CVE-2026-137940`. Any other advisory remains a CI failure. Do not replace this with a blanket Pillow or package ignore.
+- **Required follow-up:** Remove the ignore and this exception record as soon as a patched upstream Pillow release is available and validated.
+
+This is a bounded temporary exception based on the current application input paths and the upstream advisory's lack of a patched PyPI release. Reassess it on every dependency refresh and whenever image-processing functionality is added.
+
+References:
+- [GitHub-reviewed advisory GHSA-rr9w-vmjp-9cg9](https://github.com/advisories/GHSA-rr9w-vmjp-9cg9)
+- [CVE-2026-137940](https://nvd.nist.gov/vuln/detail/CVE-2026-137940)

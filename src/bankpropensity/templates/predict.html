@@ -30,6 +30,8 @@
                 <option value="false" {% if current_val|string|lower in ['false', '0', 'no'] %}selected{% endif %}>False</option>
                 <option value="true" {% if current_val|string|lower in ['true', '1', 'yes'] %}selected{% endif %}>True</option>
               </select>
+            {% elif field.kind == 'date' %}
+              <input id="field__{{ field.name }}" type="date" name="field__{{ field.name }}" value="{{ current_val|string if current_val else '' }}">
             {% elif field.kind == 'numeric' %}
               <input id="field__{{ field.name }}" type="number" step="any" name="field__{{ field.name }}" value="{{ '' if current_val is none else current_val }}">
             {% elif field.options %}

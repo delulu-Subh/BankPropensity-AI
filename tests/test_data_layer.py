@@ -39,7 +39,7 @@ def test_profile_reports_missing_duplicates_sensitive_and_id_warnings():
         }
     )
     profile = profile_dataset(frame)
-    assert profile["schema_version"] == 2
+    assert profile["schema_version"] == 3
     assert profile["rows"] == 4
     assert profile["missing_cells"] == 2
     assert profile["duplicate_rows"] == 1
@@ -87,3 +87,46 @@ def test_csv_reader_accepts_quoted_multiline_cells_with_consistent_width():
     )
     assert len(frame) == 2
     assert frame.loc[0, "name"] == "First line\nsecond line"
+
+
+def test_profile_detects_dates_separately_from_identifiers():
+    frame = pd.DataFrame(
+        {
+            "customer_id": [f"C-{index:04d}" for index in range(40)],
+            "signup_date": pd.date_range("2024-01-01", periods=40, freq="D").astype(str),
+            "monthly_spend": [float(index) + 0.25 for index in range(40)],
+            "region": ["east", "west"] * 20,
+        }
+    )
+
+    profile = profile_dataset(frame)
+    by_name = {column["name"]: column for column in profile["columns"]}
+
+    assert by_name["customer_id"]["identifier_like"] is True
+    assert by_name["customer_id"]["date_like"] is False
+    assert by_name["signup_date"]["date_like"] is True
+    assert profile["date_columns"] == ["signup_date"]
+    assert "signup_date" not in profile["categorical_columns"]
+    assert "monthly_spend" in profile["numeric_columns"]
+
+
+def test_csv_reader_accepts_stream_without_readable_or_seekable_methods():
+    class SeekableStreamProxy:
+        """Expose seek/read methods while omitting the optional seekable() method."""
+
+        def __init__(self, payload):
+            self._stream = BytesIO(payload)
+
+        def __getattr__(self, name):
+            if name in {"readable", "seekable"}:
+                raise AttributeError(name)
+            return getattr(self._stream, name)
+
+    source = SeekableStreamProxy(b"age,outcome\n25,yes\n30,no\n")
+
+    frame = read_dataset(source, "stream-without-seekable.csv")
+
+    assert frame.to_dict(orient="records") == [
+        {"age": 25, "outcome": "yes"},
+        {"age": 30, "outcome": "no"},
+    ]

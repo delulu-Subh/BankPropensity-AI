@@ -30,6 +30,7 @@ def explain_record(
         bundle["numeric_columns"],
         bundle["categorical_columns"],
         bundle.get("boolean_columns"),
+        bundle.get("date_columns"),
     )
     transformed = np.asarray(bundle["preprocessor"].transform(row), dtype=float)
     probability = float(estimator.predict_proba(transformed)[0, 1])
@@ -55,8 +56,13 @@ def explain_record(
         grouped = {}
         reference = bundle["reference_values"]
         baseline = probability
+        # Perturb the original raw inputs, then normalize once. This is important
+        # for date columns because normalized timestamps are numeric day values.
         # Batch all single-feature perturbations into ONE transform + predict_proba call.
-        perturbed = pd.concat([row] * len(input_cols), ignore_index=True)
+        raw_row = pd.DataFrame(
+            [{column: record.get(column, np.nan) for column in input_cols}]
+        )
+        perturbed = pd.concat([raw_row] * len(input_cols), ignore_index=True)
         for idx, column in enumerate(input_cols):
             perturbed.loc[idx, column] = reference.get(column)
         perturbed = normalize_input_features(

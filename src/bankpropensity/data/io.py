@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import codecs
 import csv
 import re
 import zipfile
 from contextlib import contextmanager
-from io import StringIO, TextIOWrapper
+from io import StringIO, UnsupportedOperation
 from pathlib import Path
 from typing import BinaryIO
 
@@ -58,9 +59,30 @@ def validate_and_sanitize_filename(raw_filename: str | None) -> tuple[str, str]:
 def _reset_source(source: str | Path | BinaryIO) -> None:
     if isinstance(source, (str, Path)):
         return
-    if not source.seekable():
+
+    # Some Python/Werkzeug upload streams implement seek() but omit seekable().
+    # Test the actual operation rather than requiring that optional capability method.
+    seekable = getattr(source, "seekable", None)
+    if callable(seekable):
+        try:
+            if not seekable():
+                raise DatasetReadError(
+                    "The uploaded file stream must support safe seeking."
+                )
+        except (OSError, ValueError, AttributeError, UnsupportedOperation) as exc:
+            raise DatasetReadError(
+                "The uploaded file stream must support safe seeking."
+            ) from exc
+
+    seek = getattr(source, "seek", None)
+    if not callable(seek):
         raise DatasetReadError("The uploaded file stream must support safe seeking.")
-    source.seek(0)
+    try:
+        seek(0)
+    except (OSError, ValueError, AttributeError, UnsupportedOperation) as exc:
+        raise DatasetReadError(
+            "The uploaded file stream must support safe seeking."
+        ) from exc
 
 
 def _check_csv_header(source: str | Path | BinaryIO) -> list[str]:
@@ -131,14 +153,14 @@ def _open_csv_text(source: str | Path | BinaryIO):
         _reset_source(source)
         return
 
-    wrapper = TextIOWrapper(source, encoding="utf-8-sig", errors="strict", newline="")
+    # codecs.StreamReader only requires read()/readline(); unlike TextIOWrapper,
+    # it does not require the caller's upload stream to expose readable() or
+    # seekable(). Werkzeug's SpooledTemporaryFile differs across supported Python
+    # versions, so use the stable binary-stream interface and rewind explicitly.
+    reader = codecs.getreader("utf-8-sig")(source, errors="strict")
     try:
-        yield wrapper
+        yield reader
     finally:
-        try:
-            wrapper.detach()
-        except (ValueError, OSError):
-            pass
         _reset_source(source)
 
 

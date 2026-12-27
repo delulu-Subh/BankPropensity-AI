@@ -17,7 +17,7 @@
 </section>
 
 <section class="panel">
-  <div class="panel-heading"><div><p class="eyebrow">HELD-OUT TEST SET</p><h2>Compare model performance</h2></div><span class="pill">{{ bundle.split.test_rows }} test rows</span></div>
+  <div class="panel-heading"><div><p class="eyebrow">HELD-OUT TEST SET</p><h2>Compare model performance</h2></div><span class="pill">{{ bundle.split.test_rows }} test rows · {{ (bundle.split.test_positive_rate * bundle.split.test_rows)|round|int }} positive cases</span></div>
   <div class="table-wrap">
     <table class="metrics-table">
       <caption>Held-out test metrics using validation-selected F1 decision thresholds</caption>
@@ -103,6 +103,12 @@
 {% endif %}
 {% if bundle.excluded_outcome_columns %}
   <section class="notice"><b>Potential outcome fields excluded from predictors</b><p>{{ bundle.excluded_outcome_columns|join(', ') }} were excluded to reduce target leakage risk.</p></section>
+{% endif %}
+{% if bundle.get('excluded_identifier_columns') %}
+  <section class="notice"><b>Identifier-like fields excluded automatically</b><p>{{ bundle.excluded_identifier_columns|join(', ') }} were removed from the predictor set because identifiers are not customer behaviour signals.</p></section>
+{% endif %}
+{% if bundle.get('date_columns') %}
+  <section class="notice"><b>Date fields parsed as temporal predictors</b><p>{{ bundle.date_columns|join(', ') }} were converted to numeric time values and standardized using training data only.</p></section>
 {% endif %}
 <section class="notice"><b>Validation boundary &amp; causal disclaimer</b><p>{{ bundle.get('validation_assumptions', 'Single stratified random holdout split. Scores estimate historical propensity, not causal uplift.') }}</p></section>
 
