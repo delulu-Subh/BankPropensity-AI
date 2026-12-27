@@ -318,25 +318,28 @@ def train_models(
     excluded_identifier_columns = infer_identifier_columns(X)
     excluded_group_columns = [group_column] if split_strategy == "group" and group_column else []
     excluded_subgroup_columns = [subgroup_column] if subgroup_column else []
+    # Capture post-contact fields before identifier inference drops near-unique
+    # numeric columns such as call duration. Report the actual exclusion reason.
+    excluded_post_outcome_columns = [
+        str(column)
+        for column in X.columns
+        if str(column).strip().lower() in POST_OUTCOME_LEAKAGE_FIELDS
+        and str(column) not in excluded_outcome_columns
+    ]
     columns_to_drop = list(
         dict.fromkeys(
-            excluded_outcome_columns + excluded_identifier_columns
-            + excluded_group_columns + excluded_subgroup_columns
+            excluded_outcome_columns
+            + excluded_identifier_columns
+            + excluded_group_columns
+            + excluded_subgroup_columns
+            + excluded_post_outcome_columns
         )
     )
     if columns_to_drop:
         X = X.drop(columns=[column for column in columns_to_drop if column in X.columns])
 
-    excluded_post_outcome_columns = [
-        str(column)
-        for column in X.columns
-        if str(column).strip().lower() in POST_OUTCOME_LEAKAGE_FIELDS
-    ]
-    if excluded_post_outcome_columns:
-        X = X.drop(columns=excluded_post_outcome_columns)
-
-    # This should be empty for the known post-contact field set. Keep the metadata
-    # contract for backwards-compatible rendering of older model bundles.
+    # Retain the warning field for older UI consumers; known post-contact fields
+    # are now excluded, so the warning list should be empty for new model bundles.
     leakage_warnings = [
         str(column)
         for column in X.columns
