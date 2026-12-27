@@ -25,6 +25,9 @@ This Blueprint deploys BankPropensity AI as a public, browser-based utility webs
 - The free web service has an ephemeral filesystem. SQLite data, uploaded datasets, trained model files, exports, and guest workspace records can be lost when the service spins down, restarts, or redeploys; the 24-hour cleanup is an upper retention bound, not a durability guarantee.
 - Render free web services spin down after 15 minutes without inbound traffic and can take about a minute to wake.
 - The job worker runs in the same container as Gunicorn because the free service does not provide a separate always-on worker.
+- Uploaded dataset contents and metadata, model artifacts and metadata, generated exports, and staged batch inputs use authenticated AES-256-GCM file encryption with a Blueprint-generated `BANKPROPENSITY_STORAGE_ENCRYPTION_KEY` shared by the web and worker processes.
+- The SQLite database itself is **not encrypted by the application**. It contains workspace identities, audit events, job metadata, and model/operational metadata. File encryption is not a substitute for database encryption at rest.
+- The encryption key must remain stable and backed up independently. Losing the key makes encrypted files permanently unreadable; rotation requires a controlled re-encryption procedure.
 - SQLite and in-memory rate limiting do not provide PostgreSQL row-level security, Redis-backed shared rate limiting, backups, durable jobs across restarts, multi-replica operation, or a production availability guarantee.
 - The worker and web process share one resource budget. Long-running model training can affect request latency and availability.
 - Do not upload real bank records, personal information, customer data, credentials, or other sensitive datasets.
