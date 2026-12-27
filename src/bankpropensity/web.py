@@ -71,6 +71,7 @@ from bankpropensity.db import (
     utcnow_iso,
     validate_postgres_runtime_role,
 )
+from bankpropensity.guest_cleanup import cleanup_expired_guest_workspaces
 from bankpropensity.jobs import (
     IdempotencyConflictError,
     enqueue_job,
@@ -78,7 +79,6 @@ from bankpropensity.jobs import (
     list_jobs,
     request_cancel_job,
 )
-from bankpropensity.guest_cleanup import cleanup_expired_guest_workspaces
 from bankpropensity.logging_utils import configure_logging
 from bankpropensity.metrics_obs import metrics
 from bankpropensity.modeling.explain import explain_record
@@ -381,8 +381,12 @@ def request_context_setup() -> None:
                     guest = create_guest_workspace_context(
                         _db(),
                         source_ip=request.remote_addr,
-                        max_per_hour=int(current_app.config.get("GUEST_WORKSPACE_CREATION_LIMIT", 10)),
-                        max_active_workspaces=int(current_app.config.get("GUEST_WORKSPACE_GLOBAL_CAP", 100)),
+                        max_per_hour=int(
+                            current_app.config.get("GUEST_WORKSPACE_CREATION_LIMIT", 10)
+                        ),
+                        max_active_workspaces=int(
+                            current_app.config.get("GUEST_WORKSPACE_GLOBAL_CAP", 100)
+                        ),
                     )
                 except GuestWorkspaceLimitExceeded as exc:
                     abort(429, description=str(exc))
@@ -734,7 +738,13 @@ def upload_dataset():
                     or 0
                 )
             if guest_dataset_count >= int(current_app.config.get("GUEST_DATASET_LIMIT", 3)):
-                abort(429, description="The public demo allows a maximum of three active datasets per guest workspace.")
+                abort(
+                429,
+                description=(
+                    "The public demo allows a maximum of three active datasets "
+                    "per guest workspace."
+                ),
+            )
         upload = request.files.get("file")
         if upload is None or not upload.filename:
             flash("Choose a CSV or XLSX file to upload.", "error")
@@ -1694,10 +1704,18 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         AUTO_MIGRATE=environment != "production",
         LOCAL_AUTO_AUTH=environment == "development",
         GUEST_ACCESS_ENABLED=os.environ.get("BANKPROPENSITY_GUEST_ACCESS", "0") == "1",
-        GUEST_WORKSPACE_CREATION_LIMIT=int(os.environ.get("BANKPROPENSITY_GUEST_WORKSPACE_CREATION_LIMIT", "10")),
-        GUEST_WORKSPACE_GLOBAL_CAP=int(os.environ.get("BANKPROPENSITY_GUEST_WORKSPACE_GLOBAL_CAP", "100")),
-        GUEST_WORKSPACE_RETENTION_HOURS=int(os.environ.get("BANKPROPENSITY_GUEST_WORKSPACE_RETENTION_HOURS", "24")),
-        GUEST_CLEANUP_INTERVAL_SECONDS=int(os.environ.get("BANKPROPENSITY_GUEST_CLEANUP_INTERVAL_SECONDS", "900")),
+        GUEST_WORKSPACE_CREATION_LIMIT=int(
+            os.environ.get("BANKPROPENSITY_GUEST_WORKSPACE_CREATION_LIMIT", "10")
+        ),
+        GUEST_WORKSPACE_GLOBAL_CAP=int(
+            os.environ.get("BANKPROPENSITY_GUEST_WORKSPACE_GLOBAL_CAP", "100")
+        ),
+        GUEST_WORKSPACE_RETENTION_HOURS=int(
+            os.environ.get("BANKPROPENSITY_GUEST_WORKSPACE_RETENTION_HOURS", "24")
+        ),
+        GUEST_CLEANUP_INTERVAL_SECONDS=int(
+            os.environ.get("BANKPROPENSITY_GUEST_CLEANUP_INTERVAL_SECONDS", "900")
+        ),
         GUEST_DATASET_LIMIT=int(os.environ.get("BANKPROPENSITY_GUEST_DATASET_LIMIT", "3")),
         DATABASE_POOL_REQUIRED=environment == "production",
     )
