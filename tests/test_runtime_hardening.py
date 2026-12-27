@@ -69,6 +69,7 @@ def test_sqlite_migrations_apply_in_order_and_create_stale_job_index(tmp_path: P
         "0006_worker_role_separation",
         "0007_model_run_deleting_status",
         "0008_audit_source_ip_hash",
+        "0009_guest_last_activity",
     ]
     assert all(item["status"] == "applied" for item in results)
 
@@ -87,6 +88,7 @@ def test_sqlite_migrations_apply_in_order_and_create_stale_job_index(tmp_path: P
         "0006_worker_role_separation",
         "0007_model_run_deleting_status",
         "0008_audit_source_ip_hash",
+        "0009_guest_last_activity",
     ]
     assert indexes == [{"name": "jobs_stale_heartbeat_idx"}]
 
@@ -111,6 +113,7 @@ def test_sqlite_in_memory_database_persists_across_transactions() -> None:
         "0006_worker_role_separation",
         "0007_model_run_deleting_status",
         "0008_audit_source_ip_hash",
+        "0009_guest_last_activity",
     ]
 
 
