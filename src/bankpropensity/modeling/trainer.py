@@ -102,8 +102,8 @@ def train_models(
     _report(5)
     X, y, negative_label = validate_binary_target(frame, target_column, str(positive_label))
 
-    # Exclude secondary outcome labels, explicit user exclusions, and identifiers.
-    # Date fields are retained but parsed into numeric temporal predictors below.
+    # Exclude secondary outcomes, explicit user exclusions, identifiers, and fields
+    # that are only known after a customer interaction and would leak post-contact outcomes.
     explicit_excluded = {col.strip() for col in (exclude_columns or []) if col.strip()}
     excluded_outcome_columns = [
         str(column)
@@ -112,17 +112,22 @@ def train_models(
         or str(column).strip() in explicit_excluded
     ]
     excluded_identifier_columns = infer_identifier_columns(X)
-    columns_to_drop = list(
-        dict.fromkeys(excluded_outcome_columns + excluded_identifier_columns)
-    )
-    if columns_to_drop:
-        X = X.drop(columns=columns_to_drop)
-
-    leakage_warnings = [
+    excluded_post_outcome_columns = [
         str(column)
         for column in X.columns
         if str(column).strip().lower() in POST_OUTCOME_LEAKAGE_FIELDS
     ]
+    columns_to_drop = list(
+        dict.fromkeys(
+            excluded_outcome_columns
+            + excluded_identifier_columns
+            + excluded_post_outcome_columns
+        )
+    )
+    if columns_to_drop:
+        X = X.drop(columns=columns_to_drop)
+
+    leakage_warnings = excluded_post_outcome_columns
 
     if X.shape[1] == 0:
         raise ValueError(
@@ -337,6 +342,7 @@ def train_models(
         "input_columns": [str(column) for column in X.columns],
         "excluded_outcome_columns": excluded_outcome_columns,
         "excluded_identifier_columns": excluded_identifier_columns,
+        "excluded_post_outcome_columns": excluded_post_outcome_columns,
         "leakage_warning_columns": leakage_warnings,
         "numeric_columns": numeric_columns,
         "categorical_columns": categorical_columns,

@@ -74,12 +74,56 @@ def _coerce_bool_to_float(value: Any) -> float:
 
 
 def _date_to_days(series: pd.Series) -> pd.Series:
-    """Convert mixed date representations to UTC days since the Unix epoch."""
-    parsed = pd.to_datetime(series, errors="coerce", utc=True)
+    """Convert mixed date text and common numeric date encodings to UTC epoch days."""
+    numeric = pd.to_numeric(series, errors="coerce")
+    non_missing_count = int(series.notna().sum())
+    numeric_count = int(numeric.notna().sum())
+    parsed = None
+
+    # Numeric date columns are ambiguous without a declared unit. Support common
+    # CSV/Excel conventions: YYYYMMDD, Excel serial days, and Unix s/ms/us/ns.
+    if non_missing_count and numeric_count == non_missing_count:
+        values = numeric.dropna()
+        magnitude = float(values.abs().median()) if not values.empty else 0.0
+        if 1e7 <= magnitude < 1e8 and bool(np.allclose(values, np.round(values))):
+            date_text = numeric.round().astype("Int64").astype("string")
+            parsed = pd.to_datetime(
+                date_text, format="%Y%m%d", errors="coerce", utc=True
+            )
+        else:
+            unit = None
+            origin = "unix"
+            if magnitude >= 1e17:
+                unit = "ns"
+            elif magnitude >= 1e14:
+                unit = "us"
+            elif magnitude >= 1e11:
+                unit = "ms"
+            elif magnitude >= 1e8:
+                unit = "s"
+            elif 0 <= magnitude <= 2_958_465:
+                unit = "D"
+                origin = "1899-12-30"
+            if unit is not None:
+                parsed = pd.to_datetime(
+                    numeric, unit=unit, origin=origin, errors="coerce", utc=True
+                )
+
+    if parsed is None:
+        # Pandas' mixed parser avoids inferring one format from the first row,
+        # which can otherwise turn later valid formats into NaT.
+        parsed = pd.to_datetime(
+            series, format="mixed", errors="coerce", utc=True
+        )
+
     nanoseconds = parsed.astype("int64").to_numpy(dtype=np.float64)
     missing = parsed.isna().to_numpy()
     nanoseconds[missing] = np.nan
-    return pd.Series(nanoseconds / 86_400_000_000_000.0, index=series.index, dtype=float)
+    return pd.Series(
+        nanoseconds / 86_400_000_000_000.0,
+        index=series.index,
+        dtype=float,
+    )
 
 
 def _canonicalize_category(value: Any) -> Any:

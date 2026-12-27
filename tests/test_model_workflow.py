@@ -388,3 +388,44 @@ def test_training_excludes_identifier_fields_and_parses_date_fields():
     record = {str(column): value for column, value in scoring_frame.iloc[0].items()}
     explanation = explain_record(bundle, record)
     assert all(item["feature"] != "customer_id" for item in explanation["impacts"])
+
+
+def test_tree_explanations_normalize_date_perturbations_like_training():
+    frame = make_frame(420)
+    frame['signup_date'] = pd.date_range(
+        '2022-01-01', periods=len(frame), freq='D'
+    ).astype(str)
+    bundle = train_models(
+        frame, 'subscribed', 'yes', scratch_epochs=200, rf_estimators=25
+    )
+    tree_name = next(
+        name for name, estimator in bundle['estimators'].items()
+        if not hasattr(estimator, 'coef_')
+    )
+    bundle['champion_name'] = tree_name
+    record = {
+        str(column): value
+        for column, value in frame.drop(columns=['subscribed']).iloc[0].items()
+    }
+    explanation = explain_record(bundle, record)
+    assert 0.0 <= explanation['probability'] <= 1.0
+    assert explanation['impacts']
+    assert explanation['explanation_unit'] == 'probability delta'
+
+
+def test_post_interaction_fields_are_excluded_from_precontact_predictors():
+    frame = make_frame(420)
+    frame['duration'] = np.arange(len(frame), dtype=float) + 1
+    frame['call_duration'] = frame['duration'] * 2
+    frame['result_after_call'] = np.where(
+        frame['subscribed'] == 'yes', 'positive', 'negative'
+    )
+    bundle = train_models(
+        frame, 'subscribed', 'yes', scratch_epochs=200, rf_estimators=25
+    )
+    assert 'duration' not in bundle['input_columns']
+    assert 'call_duration' not in bundle['input_columns']
+    assert 'result_after_call' not in bundle['input_columns']
+    assert set(bundle['excluded_post_outcome_columns']) == {
+        'duration', 'call_duration', 'result_after_call'
+    }
