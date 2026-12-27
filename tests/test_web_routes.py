@@ -3,6 +3,7 @@
 import re
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
+import time
 
 import pytest
 
@@ -398,6 +399,43 @@ def test_guest_creation_budget_survives_cookie_reset(tmp_path):
     assert eleventh.status_code == 429
 
 
+def test_guest_request_refreshes_last_activity_timestamp(tmp_path):
+    app = create_app(
+        {
+            'TESTING': True,
+            'ENVIRONMENT': 'demo',
+            'GUEST_ACCESS_ENABLED': True,
+            'CSRF_ENABLED': True,
+            'SECRET_KEY': 'guest-test-secret-key-with-at-least-32-bytes',
+            'ARTIFACT_SIGNING_KEY': 'guest-test-signing-key-with-at-least-32-bytes',
+            'DATA_ROOT': tmp_path,
+            'DATABASE_URL': f"sqlite:///{(tmp_path / 'guest-activity.db').as_posix()}",
+            'AUTO_MIGRATE': True,
+        }
+    )
+    client = app.test_client()
+    assert client.get('/').status_code == 200
+    with client.session_transaction() as browser_session:
+        organization_id = browser_session['org_id']
+        browser_session['_guest_activity_touch_at'] = int(time.time()) - 600
+    old_activity = (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat()
+    with app.extensions['db'].transaction(immediate=True) as session:
+        session.execute(
+            'UPDATE organizations SET last_activity_at = ? WHERE id = ?',
+            (old_activity, organization_id),
+        )
+
+    response = client.get('/datasets/upload')
+    assert response.status_code == 200
+    with app.extensions['db'].transaction() as session:
+        row = session.fetchone(
+            'SELECT last_activity_at FROM organizations WHERE id = ?',
+            (organization_id,),
+        )
+    assert row is not None
+    assert row['last_activity_at'] > old_activity
+
+
 def test_expired_guest_workspace_removes_uploaded_dataset_and_artifacts(tmp_path):
     app = create_app(
         {
@@ -435,15 +473,30 @@ def test_expired_guest_workspace_removes_uploaded_dataset_and_artifacts(tmp_path
     store = Storage(tmp_path, signing_key=app.config["ARTIFACT_SIGNING_KEY"])
     assert store.dataset_dir(dataset_id).exists()
 
-    expired_at = (datetime.now(timezone.utc) - timedelta(days=2)).isoformat()
+    current_time = datetime.now(timezone.utc)
+    expired_at = (current_time - timedelta(days=2)).isoformat()
     with app.extensions["db"].transaction(immediate=True) as session:
         session.execute(
-            "UPDATE organizations SET created_at = ? WHERE id = ?",
-            (expired_at, organization_id),
+            "UPDATE organizations SET created_at = ?, last_activity_at = ? WHERE id = ?",
+            (expired_at, current_time.isoformat(), organization_id),
         )
 
+    # A workspace may be older than the retention window but must survive while
+    # the visitor is still active.
     removed = cleanup_expired_guest_workspaces(
-        app.extensions["db"], store, now=datetime.now(timezone.utc)
+        app.extensions["db"], store, now=current_time
+    )
+    assert removed == 0
+    assert store.dataset_dir(dataset_id).exists()
+
+    # Once last activity is also beyond the retention window, cleanup should run.
+    with app.extensions["db"].transaction(immediate=True) as session:
+        session.execute(
+            "UPDATE organizations SET last_activity_at = ? WHERE id = ?",
+            (expired_at, organization_id),
+        )
+    removed = cleanup_expired_guest_workspaces(
+        app.extensions["db"], store, now=current_time
     )
     assert removed == 1
     assert not store.dataset_dir(dataset_id).exists()
