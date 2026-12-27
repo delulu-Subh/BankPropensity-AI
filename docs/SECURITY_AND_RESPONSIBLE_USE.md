@@ -18,7 +18,7 @@ Automatic local workspace access is limited to development + SQLite + an unproxi
 
 The public demo uses SQLite and an anonymous guest workspace per browser session. Resource queries remain organization-scoped, but SQLite does not provide PostgreSQL RLS. Guest creation is bounded by source-IP and service budgets; upload, training, scoring, and batch scoring also have additional IP/service limits beyond per-session limits.
 
-Inactive guest workspace data is scheduled for deletion after 24 hours while the demo worker is running. Cleanup removes dataset files, model artifacts, exports, staged batch inputs, and job payload/result references. Minimal append-only audit history remains. Render's free filesystem is ephemeral, so demo data can disappear earlier after a restart, spin-down, or redeploy. In-memory rate-limit state is not durable across process restarts.
+Guest workspace data is scheduled for deletion after 24 hours without browser activity while the demo worker is running. Guest requests refresh a database-backed last-activity timestamp, and cleanup rechecks it under a database write lock before disabling the workspace. Cleanup removes dataset files, model artifacts, exports, staged batch inputs, and job payload/result references; minimal append-only audit history and deletion-status metadata remain. Render's free filesystem is ephemeral, so demo data can disappear earlier after a restart, spin-down, or redeploy. In-memory rate-limit state is not durable across process restarts.
 
 The demo is for synthetic or non-sensitive data only. Do not upload real bank records, personal information, confidential business data, credentials, or regulated datasets.
 
@@ -28,7 +28,7 @@ Production startup fails closed unless configured with HTTPS-secure cookies, str
 
 ## Data handling
 
-The application limits uploads to 20 MB and validates CSV/XLSX shape, row/column counts, cell lengths, archive entry counts, and decompressed workbook size. Dataset metadata stores aggregate profiles rather than raw customer previews. Request logs include request identifiers, paths, status codes, timing, and available workspace/user identifiers; audit events retain one-way SHA-256 source-IP hashes in a dedicated text column for rate-limit enforcement; new writes leave the raw-IP column NULL. The migration backfills legacy raw-IP values to hashes and clears the historical raw values.
+The application limits uploads to 20 MB and validates CSV/XLSX shape, row/column counts, cell lengths, archive entry counts, and decompressed workbook size. Dataset metadata stores aggregate profiles rather than raw customer previews. Request logs include request identifiers, paths, status codes, timing, and available workspace/user identifiers; audit events retain deterministic SHA-256 source-IP digests in a dedicated text column for rate-limit enforcement; new writes leave the raw-IP column NULL. The migration backfills legacy raw-IP values to digests and clears the historical raw values. These digests are pseudonymous, not anonymous, and may be vulnerable to candidate-IP enumeration.
 
 Before processing real customer data, an operator must establish a lawful processing basis, data minimization, retention and deletion obligations, encryption at rest, vendor/subprocessor review, data residency, backup and restore, key rotation, incident response, and access/audit procedures. These operational and legal controls are not supplied automatically by this application.
 
