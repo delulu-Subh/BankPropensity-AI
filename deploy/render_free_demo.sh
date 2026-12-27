@@ -44,6 +44,7 @@ worker_pid=$!
 
 echo "Starting the BankPropensity web application..."
 gunicorn \
+  --no-control-socket \
   --bind "0.0.0.0:${PORT:-8000}" \
   --workers 1 \
   --threads 4 \

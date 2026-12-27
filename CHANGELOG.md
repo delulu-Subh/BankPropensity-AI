@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.3.21 — 2026-12-27 · Gunicorn startup hardening
+
+- Disable the optional Gunicorn control socket in Render and Docker runtime commands because the service does not use the separate `gunicornc` management interface.
+- Require Gunicorn 25.1 or newer, which supports `--no-control-socket`.
+- Extend the public-demo Docker smoke test to fail if Gunicorn emits a control-server permission error.
+
+
 ## 2.3.20 — 2026-12-27 · Encrypted file storage
 
 - Encrypt dataset CSV contents and metadata, trained model artifacts and metadata, generated exports, and staged batch-scoring inputs with authenticated AES-256-GCM envelopes.
