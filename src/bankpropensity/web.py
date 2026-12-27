@@ -7,7 +7,6 @@ import hmac
 import json
 import os
 import secrets
-import shutil
 import time
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
