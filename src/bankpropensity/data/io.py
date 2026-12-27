@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import codecs
 import csv
 import re
 import zipfile
 from contextlib import contextmanager
-from io import StringIO, TextIOWrapper, UnsupportedOperation
+from io import StringIO, UnsupportedOperation
 from pathlib import Path
 from typing import BinaryIO
 
@@ -152,14 +153,14 @@ def _open_csv_text(source: str | Path | BinaryIO):
         _reset_source(source)
         return
 
-    wrapper = TextIOWrapper(source, encoding="utf-8-sig", errors="strict", newline="")
+    # codecs.StreamReader only requires read()/readline(); unlike TextIOWrapper,
+    # it does not require the caller's upload stream to expose readable() or
+    # seekable(). Werkzeug's SpooledTemporaryFile differs across supported Python
+    # versions, so use the stable binary-stream interface and rewind explicitly.
+    reader = codecs.getreader("utf-8-sig")(source, errors="strict")
     try:
-        yield wrapper
+        yield reader
     finally:
-        try:
-            wrapper.detach()
-        except (ValueError, OSError):
-            pass
         _reset_source(source)
 
 
