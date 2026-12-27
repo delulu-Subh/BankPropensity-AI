@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.3.19 — 2026-12-27 · Audit remediation
+
+- Add new SQLite and PostgreSQL migrations to support the model deletion transition without modifying applied migration history.
+- Rate-limit guest workspace creation by client IP and global active capacity; add IP-keyed operation limits and a three-dataset guest workspace cap.
+- Add bounded cleanup for expired guest workspace files, staged inputs, exports, and job records while retaining disabled audit tombstones.
+- Correct mixed-format and numeric date normalization and use the same date schema for tree-model explanations.
+- Automatically exclude known post-interaction fields from pre-contact propensity predictors.
+- Verify repository/package migration parity, test populated SQLite upgrades and PostgreSQL deletion-state constraints, build Docker in CI, and audit production dependency extras.
+- Configure Render auto-deployment to wait for passing GitHub checks and update security/model-methodology documentation.
+
 ## 2.3.18 — 2026-12-26 · Security and reliability remediation
 
 - Normalize PostgreSQL datetime/UUID values at the database result boundary for template/API compatibility.
