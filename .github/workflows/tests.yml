@@ -92,22 +92,24 @@ jobs:
 
           db_container="$(docker ps -q --filter 'ancestor=postgres:16' | head -n 1)"
           test -n "$db_container"
+          pgdata="$(docker exec "$db_container" printenv PGDATA)"
+          test -n "$pgdata"
 
-          docker cp "$tls_dir/server.crt" "$db_container:/var/lib/postgresql/server.crt"
-          docker cp "$tls_dir/server.key" "$db_container:/var/lib/postgresql/server.key"
+          docker cp "$tls_dir/server.crt" "$db_container:$pgdata/server.crt"
+          docker cp "$tls_dir/server.key" "$db_container:$pgdata/server.key"
           docker exec -u 0 "$db_container" chown postgres:postgres \
-            /var/lib/postgresql/server.crt /var/lib/postgresql/server.key
-          docker exec -u 0 "$db_container" chmod 600 /var/lib/postgresql/server.key
+            "$pgdata/server.crt" "$pgdata/server.key"
+          docker exec -u 0 "$db_container" chmod 600 "$pgdata/server.key"
 
           docker exec -u postgres "$db_container" psql -v ON_ERROR_STOP=1 \
             -U postgres -d bankpropensity \
             -c "ALTER SYSTEM SET ssl = 'on';"
           docker exec -u postgres "$db_container" psql -v ON_ERROR_STOP=1 \
             -U postgres -d bankpropensity \
-            -c "ALTER SYSTEM SET ssl_cert_file = '/var/lib/postgresql/server.crt';"
+            -c "ALTER SYSTEM SET ssl_cert_file = '$pgdata/server.crt';"
           docker exec -u postgres "$db_container" psql -v ON_ERROR_STOP=1 \
             -U postgres -d bankpropensity \
-            -c "ALTER SYSTEM SET ssl_key_file = '/var/lib/postgresql/server.key';"
+            -c "ALTER SYSTEM SET ssl_key_file = '$pgdata/server.key';"
 
           docker restart "$db_container" >/dev/null
           ready=0
