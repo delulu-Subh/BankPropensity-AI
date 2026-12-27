@@ -9,6 +9,7 @@ Deployment note:
 from __future__ import annotations
 
 import hashlib
+import hmac
 import io
 import json
 import logging
@@ -28,6 +29,7 @@ from bankpropensity.artifacts import (
     ArtifactIntegrityError,
     build_manifest,
     is_placeholder_secret,
+    sign_payload,
     verify_manifest,
 )
 
@@ -338,6 +340,75 @@ class Storage:
             shutil.rmtree(directory, ignore_errors=True)
             raise
 
+    def _resume_model_encryption_migration(
+        self,
+        *,
+        run_id: str,
+        organization_id: str,
+        directory: Path,
+        artifact_path: Path,
+        metadata_path: Path,
+        manifest_path: Path,
+        marker_path: Path,
+    ) -> None:
+        """Resume an interrupted legacy-model conversion from a signed progress marker."""
+        if not self.encryption_key or not self.signing_key:
+            raise ArtifactIntegrityError(
+                "Both storage-encryption and artifact-signing keys are required "
+                "to resume model encryption."
+            )
+        marker = self._read_json(marker_path)
+        signature = marker.pop("signature", None)
+        if (
+            marker.get("version") != 1
+            or marker.get("run_id") != run_id
+            or marker.get("organization_id") != organization_id
+            or not isinstance(signature, str)
+            or not hmac.compare_digest(signature, sign_payload(marker, self.signing_key))
+        ):
+            raise ArtifactIntegrityError(
+                "Model encryption migration marker is invalid or belongs to another tenant."
+            )
+
+        for target, checksum_field in (
+            (artifact_path, "artifact_sha256"),
+            (metadata_path, "metadata_sha256"),
+        ):
+            raw = target.read_bytes()
+            plaintext = (
+                self.read_secure_file(target)
+                if raw.startswith(STORAGE_ENCRYPTION_MAGIC)
+                else raw
+            )
+            if not hmac.compare_digest(
+                hashlib.sha256(plaintext).hexdigest(),
+                str(marker.get(checksum_field, "")),
+            ):
+                raise ArtifactIntegrityError(
+                    "A legacy model file changed during encryption migration; "
+                    "refusing to resume."
+                )
+            if not raw.startswith(STORAGE_ENCRYPTION_MAGIC):
+                self.write_secure_file(target, plaintext)
+
+        manifest = build_manifest(
+            run_id=run_id,
+            organization_id=organization_id,
+            artifact_path=artifact_path,
+            metadata_path=metadata_path,
+            signing_key=self.signing_key,
+        )
+        self.atomic_json(manifest_path, manifest)
+        verify_manifest(
+            manifest_path=manifest_path,
+            artifact_path=artifact_path,
+            metadata_path=metadata_path,
+            expected_run_id=run_id,
+            expected_organization_id=organization_id,
+            signing_key=self.signing_key,
+        )
+        marker_path.unlink(missing_ok=True)
+
     def load_model(
         self,
         run_id: str,
@@ -357,11 +428,75 @@ class Storage:
         if not artifact_path.is_file():
             raise FileNotFoundError("Model run was not found.")
 
-        if require_signature:
-            if not self.signing_key:
-                raise ArtifactIntegrityError(
-                    "Artifact signing key is not configured; refusing to deserialize model."
+        if require_signature and not self.signing_key:
+            raise ArtifactIntegrityError(
+                "Artifact signing key is not configured; refusing to deserialize model."
+            )
+
+        if self.encryption_key is not None:
+            marker_path = directory / ".encryption-migration.json"
+            if marker_path.is_file():
+                self._resume_model_encryption_migration(
+                    run_id=run_id,
+                    organization_id=organization_id,
+                    directory=directory,
+                    artifact_path=artifact_path,
+                    metadata_path=metadata_path,
+                    manifest_path=manifest_path,
+                    marker_path=marker_path,
                 )
+            else:
+                artifact_raw = artifact_path.read_bytes()
+                metadata_raw = metadata_path.read_bytes()
+                artifact_is_encrypted = artifact_raw.startswith(STORAGE_ENCRYPTION_MAGIC)
+                metadata_is_encrypted = metadata_raw.startswith(STORAGE_ENCRYPTION_MAGIC)
+                if not artifact_is_encrypted or not metadata_is_encrypted:
+                    if not self.signing_key:
+                        raise ArtifactIntegrityError(
+                            "A signing key is required to migrate legacy model files to encryption."
+                        )
+                    # Verify the old manifest before recording migration state or touching files.
+                    verify_manifest(
+                        manifest_path=manifest_path,
+                        artifact_path=artifact_path,
+                        metadata_path=metadata_path,
+                        expected_run_id=run_id,
+                        expected_organization_id=organization_id,
+                        signing_key=self.signing_key,
+                    )
+                    marker_body = {
+                        "version": 1,
+                        "run_id": run_id,
+                        "organization_id": organization_id,
+                        "artifact_sha256": hashlib.sha256(artifact_raw).hexdigest(),
+                        "metadata_sha256": hashlib.sha256(metadata_raw).hexdigest(),
+                    }
+                    self.atomic_json(
+                        marker_path,
+                        {
+                            **marker_body,
+                            "signature": sign_payload(marker_body, self.signing_key),
+                        },
+                    )
+                    self._resume_model_encryption_migration(
+                        run_id=run_id,
+                        organization_id=organization_id,
+                        directory=directory,
+                        artifact_path=artifact_path,
+                        metadata_path=metadata_path,
+                        manifest_path=manifest_path,
+                        marker_path=marker_path,
+                    )
+            if require_signature:
+                verify_manifest(
+                    manifest_path=manifest_path,
+                    artifact_path=artifact_path,
+                    metadata_path=metadata_path,
+                    expected_run_id=run_id,
+                    expected_organization_id=organization_id,
+                    signing_key=self.signing_key,
+                )
+        elif require_signature:
             verify_manifest(
                 manifest_path=manifest_path,
                 artifact_path=artifact_path,
@@ -371,39 +506,6 @@ class Storage:
                 signing_key=self.signing_key,
             )
 
-        if self.encryption_key is not None:
-            # Upgrade legacy plaintext model files only after verifying their original
-            # signed manifest. Re-sign the manifest after encrypting both payload files.
-            artifact_raw = artifact_path.read_bytes()
-            metadata_raw = metadata_path.read_bytes()
-            artifact_is_encrypted = artifact_raw.startswith(STORAGE_ENCRYPTION_MAGIC)
-            metadata_is_encrypted = metadata_raw.startswith(STORAGE_ENCRYPTION_MAGIC)
-            if not artifact_is_encrypted or not metadata_is_encrypted:
-                if not self.signing_key:
-                    raise ArtifactIntegrityError(
-                        "A signing key is required to migrate legacy model files to encryption."
-                    )
-                if not artifact_is_encrypted:
-                    self.write_secure_file(artifact_path, artifact_raw)
-                if not metadata_is_encrypted:
-                    self.write_secure_file(metadata_path, metadata_raw)
-                manifest = build_manifest(
-                    run_id=run_id,
-                    organization_id=organization_id,
-                    artifact_path=artifact_path,
-                    metadata_path=metadata_path,
-                    signing_key=self.signing_key,
-                )
-                self.atomic_json(manifest_path, manifest)
-                if require_signature:
-                    verify_manifest(
-                        manifest_path=manifest_path,
-                        artifact_path=artifact_path,
-                        metadata_path=metadata_path,
-                        expected_run_id=run_id,
-                        expected_organization_id=organization_id,
-                        signing_key=self.signing_key,
-                    )
         return joblib.load(io.BytesIO(self.read_secure_file(artifact_path)))
 
     def model_metadata(self, run_id: str) -> dict[str, Any]:
