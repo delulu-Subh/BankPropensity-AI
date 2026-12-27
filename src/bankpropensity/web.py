@@ -322,8 +322,10 @@ def request_context_setup() -> None:
         return
 
     is_health_probe = request.endpoint in {"main.health", "main.readiness"}
+    is_public_document = request.endpoint in {"main.privacy_notice", "main.terms_of_use"}
     if (
         not is_health_probe
+        and not is_public_document
         and current_app.config.get("CSRF_ENABLED", True)
         and "csrf_token" not in session
     ):
@@ -345,7 +347,7 @@ def request_context_setup() -> None:
                 ),
             )
 
-    if not is_health_probe:
+    if not is_health_probe and not is_public_document:
         # Frictionless local access is strictly limited to development + SQLite + loopback.
         # TESTING uses explicit test authentication fixtures instead.
         request_host = (urlparse(f"//{request.host}").hostname or "").lower()
@@ -625,6 +627,18 @@ def logout():
     session.clear()
     flash("You have been signed out.", "success")
     return redirect(url_for("main.login"))
+
+
+@bp.get("/privacy")
+def privacy_notice():
+    """Public informational privacy notice; do not provision a guest workspace."""
+    return render_template("privacy_notice.html")
+
+
+@bp.get("/terms")
+def terms_of_use():
+    """Public demo terms; do not provision a guest workspace."""
+    return render_template("terms_of_use.html")
 
 
 @bp.get("/")
