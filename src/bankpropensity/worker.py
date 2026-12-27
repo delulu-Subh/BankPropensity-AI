@@ -10,7 +10,7 @@ import socket
 import time
 from pathlib import Path
 
-from bankpropensity.artifacts import resolve_signing_key
+from bankpropensity.artifacts import is_placeholder_secret, resolve_signing_key
 from bankpropensity.db import Database, validate_postgres_runtime_role
 from bankpropensity.jobs import (
     claim_next_job,
@@ -57,7 +57,9 @@ def build_worker_dependencies() -> tuple[Database, Storage]:
     )
     encryption_key = os.environ.get("BANKPROPENSITY_STORAGE_ENCRYPTION_KEY")
     if environment in {"production", "demo"} and (
-        not isinstance(encryption_key, str) or len(encryption_key) < 32
+        not isinstance(encryption_key, str)
+        or len(encryption_key) < 32
+        or is_placeholder_secret(encryption_key)
     ):
         raise RuntimeError(
             "Production and public demo workers require "
