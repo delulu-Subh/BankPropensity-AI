@@ -211,6 +211,10 @@ class Storage:
             raise ArtifactIntegrityError("Stored metadata must contain a JSON object.")
         return value
 
+    def write_metadata_file(self, path: str | Path, payload: dict[str, Any]) -> None:
+        """Persist JSON metadata using the same encryption policy as other stored files."""
+        self._write_json(Path(path), payload)
+
     def save_dataset(
         self,
         frame: pd.DataFrame,
