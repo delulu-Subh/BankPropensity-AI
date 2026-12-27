@@ -12,7 +12,12 @@ from pathlib import Path
 
 from bankpropensity.artifacts import resolve_signing_key
 from bankpropensity.db import Database, validate_postgres_runtime_role
-from bankpropensity.jobs import claim_next_job, execute_job, reclaim_stale_jobs
+from bankpropensity.jobs import (
+    claim_next_job,
+    cleanup_expired_guest_workspaces,
+    execute_job,
+    reclaim_stale_jobs,
+)
 from bankpropensity.logging_utils import configure_logging
 from bankpropensity.storage import Storage
 from bankpropensity.worker_health import write_worker_heartbeat
@@ -77,9 +82,16 @@ def run_worker_loop(
     """Process queued jobs until stopped (or one job when ``once=True``)."""
     worker_id = f"{socket.gethostname()}:{os.getpid()}"
     processed = 0
+    next_guest_cleanup = 0.0
     logger.info("Worker started worker_id=%s backend=%s", worker_id, db.backend)
     while not _STOP:
         try:
+            if db.backend == "sqlite" and time.monotonic() >= next_guest_cleanup:
+                expired = cleanup_expired_guest_workspaces(db, store)
+                if expired:
+                    logger.info("Expired %d inactive guest workspace(s)", expired)
+                next_guest_cleanup = time.monotonic() + 300.0
+
             reclaimed = reclaim_stale_jobs(db)
             if reclaimed:
                 logger.warning("Reclaimed %d stale running job(s)", reclaimed)

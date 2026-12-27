@@ -70,6 +70,7 @@ def explain_record(
             bundle["numeric_columns"],
             bundle["categorical_columns"],
             bundle.get("boolean_columns"),
+            bundle.get("date_columns"),
         )
         perturbed_t = bundle["preprocessor"].transform(perturbed)
         ref_probs = estimator.predict_proba(perturbed_t)[:, 1]

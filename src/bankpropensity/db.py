@@ -378,7 +378,42 @@ class Database:
                     conn.close()
 
             results.append({"version": version, "status": "applied", "checksum": checksum})
+        if not dry_run:
+            self._backfill_legacy_source_ip_hashes()
         return results
+
+    def _backfill_legacy_source_ip_hashes(self) -> int:
+        """Hash historical audit IP values and clear the legacy raw-IP column."""
+        try:
+            with self.transaction(immediate=self.backend == "sqlite") as session:
+                if self.backend == "sqlite":
+                    # SQLite enforces audit append-only semantics with a trigger. The
+                    # controlled privacy backfill is the sole migration-time exception;
+                    # recreate the trigger before committing the transaction.
+                    session.execute("DROP TRIGGER IF EXISTS audit_events_no_update")
+                rows = session.fetchall(
+                    "SELECT id, source_ip FROM audit_events WHERE source_ip IS NOT NULL"
+                )
+                for row in rows:
+                    source_ip_hash = hashlib.sha256(
+                        str(row["source_ip"]).encode("utf-8")
+                    ).hexdigest()
+                    session.execute(
+                        "UPDATE audit_events SET source_ip = NULL, source_ip_hash = ? "
+                        "WHERE id = ?",
+                        (source_ip_hash, row["id"]),
+                    )
+                if self.backend == "sqlite":
+                    session.execute(
+                        "CREATE TRIGGER IF NOT EXISTS audit_events_no_update "
+                        "BEFORE UPDATE ON audit_events BEGIN "
+                        "SELECT RAISE(ABORT, 'audit_events is append-only'); END"
+                    )
+            return len(rows)
+        except Exception as exc:
+            raise MigrationError(
+                "Could not hash and clear historical audit source IP values after migrations."
+            ) from exc
 
 
 def validate_postgres_runtime_role(db: Database, *, worker: bool) -> None:
@@ -441,7 +476,7 @@ def validate_postgres_runtime_role(db: Database, *, worker: bool) -> None:
         process = "worker" if worker else "web"
         raise RuntimeError(
             f"Could not validate the production PostgreSQL {process} role. "
-            "Apply migrations 0001-0007 and configure the dedicated restricted login."
+            "Apply migrations 0001-0009 and configure the dedicated restricted login."
         ) from exc
 
     process = "worker" if worker else "web"

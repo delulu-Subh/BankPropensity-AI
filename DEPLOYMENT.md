@@ -1,4 +1,4 @@
-# BankPropensity AI — Setup and Deployment (2.3.18)
+# BankPropensity AI — Setup and Deployment (2.3.19)
 
 ## Local development (Windows PowerShell)
 
@@ -101,9 +101,13 @@ The Dockerfile builds a non-root Gunicorn image. Docker Compose is a single-node
 
 Run migrations and user provisioning separately with the admin DSN before starting web traffic. Web and worker must share the same persistent `BANKPROPENSITY_INSTANCE` volume and the same external `BANKPROPENSITY_ARTIFACT_SIGNING_KEY`.
 
+## Release verification
+
+The CI workflow builds the production Docker image, exercises upload/profile/delete in Chromium, checks SQLite and PostgreSQL migrations, verifies repository/package migration copies, and audits the full production dependency extra. Render is configured to deploy after successful GitHub checks and uses /health/ready.
+
 ## Remaining production verification
 
-- Execute PostgreSQL migrations 0001-0007 and cross-tenant negative tests against the exact production PostgreSQL version and dedicated web/worker runtime roles. Existing web logins must be granted membership in `bankpropensity_web_runtime` before deploying this revision.
+- Execute PostgreSQL migrations 0001-0009 and cross-tenant negative tests against the exact production PostgreSQL version and dedicated web/worker runtime roles. Existing web logins must be granted membership in `bankpropensity_web_runtime` before deploying this revision.
 - Validate Redis/Valkey outage handling and shared rate-limit behaviour.
 - Verify web and worker logins are distinct, the web login cannot execute cross-tenant queue functions, and the worker login can execute only the maintenance routines it requires.
 - Build and run the Docker image in CI.

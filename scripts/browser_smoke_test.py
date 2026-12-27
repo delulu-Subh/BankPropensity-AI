@@ -1,0 +1,60 @@
+"""Real-browser smoke test for the local authenticated upload/profile/delete flow."""
+
+from __future__ import annotations
+
+import re
+import sys
+
+from playwright.sync_api import sync_playwright
+
+
+def main() -> int:
+    base_url = sys.argv[1].rstrip("/") if len(sys.argv) > 1 else "http://127.0.0.1:8000"
+    csv_data = (
+        b"age,segment,subscribed\n"
+        b"24,retail,yes\n"
+        b"28,small_business,no\n"
+        b"31,retail,yes\n"
+        b"35,small_business,no\n"
+        b"42,retail,yes\n"
+        b"48,small_business,no\n"
+        b"53,retail,yes\n"
+        b"61,small_business,no\n"
+        b"26,retail,yes\n"
+        b"39,small_business,no\n"
+        b"45,retail,yes\n"
+        b"57,small_business,no\n"
+    )
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page()
+        page.goto(base_url, wait_until="networkidle")
+        if "BankPropensity AI" not in page.title():
+            raise AssertionError("The application home page did not render.")
+
+        page.goto(f"{base_url}/datasets/upload", wait_until="networkidle")
+        page.locator('input[type="file"][name="file"]').set_input_files(
+            {
+                "name": "browser-smoke.csv",
+                "mimeType": "text/csv",
+                "buffer": csv_data,
+            }
+        )
+        page.get_by_role("button", name=re.compile("Upload and profile")).click()
+        page.wait_for_url(re.compile(r"/datasets/[a-f0-9]{32}$"), timeout=15_000)
+        page.get_by_role("heading", name="browser-smoke.csv").wait_for()
+        page.get_by_text("Column profile").wait_for()
+
+        page.on("dialog", lambda dialog: dialog.accept())
+        page.get_by_role("button", name="Delete dataset").click()
+        page.wait_for_url(re.compile(r"/datasets$"), timeout=15_000)
+        page.get_by_text("No matching datasets found").wait_for()
+        browser.close()
+
+    print("Browser smoke test passed: upload, profile, and delete.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

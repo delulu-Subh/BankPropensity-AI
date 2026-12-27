@@ -7,9 +7,10 @@ Browser
 Flask web application
   |-- Authentication and session revalidation
   |-- Organization-scoped RBAC and resource queries
-  |-- CSRF, rate limits, security headers, request IDs
+  |-- CSRF, per-user/IP/service rate limits, security headers, request IDs
   |-- CSV/XLSX upload, profiling, model review, prediction UI
   |-- Job submission, job status, export authorization
+  |-- Anonymous SQLite guest workspaces in the public demo, with 24-hour cleanup
   |
   +--> Database
   |     |-- SQLite in local development/tests
@@ -34,13 +35,13 @@ Separate worker process
 
 ## Model training contract
 
-Raw tabular data is validated and profiled, then split into stratified training, validation, and test partitions. Preprocessing is fitted only on training rows. The application compares the from-scratch NumPy logistic regression, scikit-learn logistic regression, and random forest. Decision thresholds and champion selection use validation data; test metrics are held out for final evaluation.
+Raw tabular data is validated and profiled, then split using stratified-random, chronological, or customer/group-disjoint training, validation, and test partitions. Preprocessing is fitted only on training rows. The application compares the from-scratch NumPy logistic regression, scikit-learn logistic regression, and random forest. Decision thresholds and champion selection use validation data; test metrics are held out for final evaluation.
 
-The result bundle includes the fitted preprocessor and estimators so inference applies the same transformations as training. Linear-model explanations are additive log-odds contributions. Random-forest explanations use one-feature-at-a-time sensitivity against a reference row. Neither explanation establishes causation.
+The result bundle includes the fitted preprocessor and estimators so inference applies the same transformations as training. Decision thresholds can be selected by validation F1 or operator-supplied expected error cost. Optional subgroup metrics are descriptive and exclude the selected subgroup field from predictors. Linear-model explanations are additive log-odds contributions. Random-forest explanations use one-feature-at-a-time sensitivity against a reference row. Neither explanation establishes causation.
 
 ## Security and persistence contract
 
-All data/model/job/report routes require an authenticated user and organization-scoped authorization. PostgreSQL production deployments use RLS and a runtime role without `BYPASSRLS`. SQLite is intended only for local development and tests; it does not provide database-level RLS.
+All data/model/job/report routes require an authenticated user and organization-scoped authorization. PostgreSQL production deployments use RLS and a runtime role without `BYPASSRLS`. SQLite is used for local development, tests, and the disposable public guest demo; it does not provide database-level RLS. The demo adds guest creation budgets and periodic 24-hour cleanup, but remains ephemeral and is not production hosting.
 
 Model artifacts are written by the application and verified against a signed manifest before joblib deserialization. The HMAC signing key must remain separate from the artifact store. Local development stores a persistent key under `instance/`; production must use an external secret manager.
 

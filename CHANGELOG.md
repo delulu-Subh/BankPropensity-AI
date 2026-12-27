@@ -1,5 +1,23 @@
 # Changelog
 
+## 2.3.19 — 2026-12-27 · Commercial-readiness remediation
+
+- Add forward-only SQLite and PostgreSQL migrations allowing model runs to enter the recoverable deleting state; fix dataset and model deletion workflows.
+- Enforce guest-workspace creation budgets by source IP and service activity so clearing browser cookies does not reset creation limits.
+- Expire inactive SQLite demo guest workspaces after 24 hours, remove their datasets/models/exports/staged inputs, scrub job payloads, and retain append-only audit events.
+- Store source-IP hashes in a dedicated cross-database audit column; migrate historical raw IP values to hashes and clear the legacy raw-IP field while restoring SQLite append-only triggers.
+- Report test-set probability reliability bins and expected calibration error without implying that the model has been recalibrated.
+
+- Add IP and service-level request budgets to uploads, training, single scoring, and batch scoring in addition to per-session limits.
+- Parse mixed date strings, YYYYMMDD values, Excel serial dates, and common Unix timestamp units; apply date normalization consistently in random-forest explanations.
+- Add chronological and customer/group-disjoint train/validation/test strategies.
+- Add optional subgroup diagnostics with small-group suppression and an explicit expected-cost decision-threshold objective.
+- Add deletion, abuse-control, guest-retention, date, validation-split, cost-threshold, and subgroup regression tests.
+- Build the production Docker image in CI, run a real-browser upload/profile/delete smoke test, audit the complete production dependency extra, and verify packaged migration copies.
+- Configure Render deploys to wait for successful GitHub checks and use the readiness endpoint for health checks.
+
+## 2.3.18 — 2026-12-26 · Security and reliability remediation
+
 ## 2.3.18 — 2026-12-26 · Security and reliability remediation
 
 - Normalize PostgreSQL datetime/UUID values at the database result boundary for template/API compatibility.

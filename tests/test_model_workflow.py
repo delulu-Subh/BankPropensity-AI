@@ -7,7 +7,12 @@ from openpyxl import load_workbook
 
 from bankpropensity.modeling.explain import explain_record
 from bankpropensity.modeling.exports import csv_bytes, metrics_xlsx_bytes
-from bankpropensity.modeling.metrics import classification_metrics, select_f1_threshold
+from bankpropensity.modeling.metrics import (
+    classification_metrics,
+    select_cost_threshold,
+    select_f1_threshold,
+)
+from bankpropensity.modeling.preprocessing import _date_to_days
 from bankpropensity.modeling.trainer import score_frame, train_models
 from bankpropensity.reporting import build_decision_report
 from bankpropensity.storage import Storage, new_id
@@ -388,3 +393,99 @@ def test_training_excludes_identifier_fields_and_parses_date_fields():
     record = {str(column): value for column, value in scoring_frame.iloc[0].items()}
     explanation = explain_record(bundle, record)
     assert all(item["feature"] != "customer_id" for item in explanation["impacts"])
+
+def test_cost_threshold_uses_explicit_validation_error_costs():
+    y = np.array([0, 0, 0, 1, 1, 1])
+    probabilities = np.array([0.2, 0.4, 0.7, 0.3, 0.6, 0.9])
+    low_false_positive_cost = select_cost_threshold(
+        y, probabilities, false_positive_cost=1, false_negative_cost=20
+    )
+    high_false_positive_cost = select_cost_threshold(
+        y, probabilities, false_positive_cost=20, false_negative_cost=1
+    )
+    assert 0.01 <= low_false_positive_cost <= 1.0
+    assert 0.01 <= high_false_positive_cost <= 1.0
+    assert low_false_positive_cost <= high_false_positive_cost
+
+
+def test_date_parser_handles_mixed_formats_and_numeric_timestamp_units():
+    values = pd.Series(
+        [
+            "2024-01-01",
+            "01/02/2024",
+            "20240103",
+            "1704326400",
+            "1704412800000",
+            None,
+        ]
+    )
+    parsed = _date_to_days(values)
+    assert parsed.iloc[:5].notna().all()
+    assert pd.isna(parsed.iloc[5])
+    assert parsed.iloc[0] < parsed.iloc[2] < parsed.iloc[3]
+
+
+def test_chronological_split_uses_non_overlapping_time_windows():
+    frame = make_frame(600)
+    frame["signup_date"] = pd.date_range("2020-01-01", periods=len(frame), freq="D").astype(str)
+    bundle = train_models(
+        frame,
+        "subscribed",
+        "yes",
+        scratch_epochs=250,
+        rf_estimators=25,
+        split_strategy="time",
+        time_column="signup_date",
+    )
+    assert bundle["split"]["method"] == "time"
+    assert "signup_date" in bundle["input_columns"]
+    assert "Chronological split" in bundle["validation_assumptions"]
+
+
+def test_group_split_keeps_customer_records_in_one_partition():
+    frame = make_frame(600)
+    frame["customer_id"] = [f"customer-{index // 2:04d}" for index in range(len(frame))]
+    bundle = train_models(
+        frame,
+        "subscribed",
+        "yes",
+        scratch_epochs=250,
+        rf_estimators=25,
+        split_strategy="group",
+        group_column="customer_id",
+    )
+    assert bundle["split"]["method"] == "group"
+    assert "customer_id" not in bundle["input_columns"]
+    assert "customer_id" in bundle["excluded_group_columns"]
+
+
+def test_subgroup_diagnostics_exclude_subgroup_from_predictors():
+    frame = make_frame(600)
+    rng = np.random.default_rng(33)
+    frame["region"] = rng.choice(["north", "south", "west"], size=len(frame))
+    bundle = train_models(
+        frame,
+        "subscribed",
+        "yes",
+        scratch_epochs=250,
+        rf_estimators=25,
+        threshold_objective="expected_cost",
+        false_positive_cost=1,
+        false_negative_cost=4,
+        subgroup_column="region",
+    )
+    assert "region" not in bundle["input_columns"]
+    assert bundle["threshold_objective"] == "expected_cost"
+    assert bundle["subgroup_column"] == "region"
+    assert len(bundle["subgroup_metrics"]) == 3
+    assert all(item["rows"] >= 20 for item in bundle["subgroup_metrics"])
+
+
+def test_classification_metrics_include_reliability_diagnostics():
+    y = np.array([0, 0, 1, 1, 1, 0, 1, 0])
+    probabilities = np.array([0.1, 0.2, 0.75, 0.8, 0.6, 0.3, 0.9, 0.4])
+    result = classification_metrics(y, probabilities, threshold=0.5)
+    assert 0 <= result["expected_calibration_error"] <= 1
+    assert result["calibration_bin_count"] == 10
+    assert result["calibration_bins"]
+    assert sum(item["count"] for item in result["calibration_bins"]) == len(y)

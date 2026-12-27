@@ -44,6 +44,7 @@ from bankpropensity.artifacts import (
 from bankpropensity.auth import (
     authenticate_user,
     create_guest_workspace_context,
+    GuestWorkspaceRateLimitError,
     hash_identifier_for_rate_limit,
     load_authenticated_context,
     load_local_workspace_context,
@@ -101,6 +102,16 @@ def _login_limit_key() -> str:
     return f"login:{get_remote_address() or 'unknown'}:{email_hash}"
 
 
+def _client_ip_rate_limit_key() -> str:
+    """Stable abuse-control identity across guest-cookie resets."""
+    return f"ip:{get_remote_address() or 'unknown'}"
+
+
+def _service_rate_limit_key() -> str:
+    """Shared process/service budget in addition to per-user and per-IP limits."""
+    return "bankpropensity-public-service"
+
+
 limiter = Limiter(key_func=_rate_limit_key, headers_enabled=True)
 
 
@@ -124,6 +135,9 @@ def _recommended_target(target_options: list[dict[str, Any]]) -> str | None:
     for candidate in (
         "subscribed",
         "subscription_status",
+        "churned",
+        "churn",
+        "attrition",
         "converted",
         "conversion",
         "response",
@@ -334,7 +348,12 @@ def request_context_setup() -> None:
                 if _db().backend != "sqlite":
                     abort(503, description="Guest workspaces are unavailable on this database.")
                 csrf_token = session.get("csrf_token")
-                guest = create_guest_workspace_context(_db())
+                try:
+                    guest = create_guest_workspace_context(
+                        _db(), source_ip=request.remote_addr
+                    )
+                except GuestWorkspaceRateLimitError as exc:
+                    abort(429, description=str(exc))
                 session["user_id"] = guest["user_id"]
                 session["org_id"] = guest["organization_id"]
                 session["pw_changed_at"] = guest["password_changed_at"]
@@ -669,6 +688,8 @@ def list_datasets_page():
 @login_required
 @require_permission("upload")
 @limiter.limit("10 per hour", methods=["POST"])
+@limiter.limit("30 per hour", methods=["POST"], key_func=_client_ip_rate_limit_key)
+@limiter.limit("150 per day", methods=["POST"], key_func=_service_rate_limit_key)
 def upload_dataset():
     if request.method == "POST":
         upload = request.files.get("file")
@@ -914,6 +935,8 @@ def delete_dataset(dataset_id: str):
 @login_required
 @require_permission("train")
 @limiter.limit("5 per hour")
+@limiter.limit("10 per hour", key_func=_client_ip_rate_limit_key)
+@limiter.limit("100 per day", key_func=_service_rate_limit_key)
 def train_dataset(dataset_id: str):
     dataset_row = _get_org_dataset(dataset_id)
     metadata = dataset_row["metadata"]
@@ -925,6 +948,13 @@ def train_dataset(dataset_id: str):
     test_size_raw = request.form.get("test_size", "0.2").strip()
     epochs_raw = request.form.get("scratch_epochs", "1600").strip()
     rf_raw = request.form.get("rf_estimators", "120").strip()
+    split_strategy = request.form.get("split_strategy", "random").strip().lower()
+    time_column = request.form.get("time_column", "").strip() or None
+    group_column = request.form.get("group_column", "").strip() or None
+    threshold_objective = request.form.get("threshold_objective", "f1").strip().lower()
+    false_positive_cost_raw = request.form.get("false_positive_cost", "1").strip()
+    false_negative_cost_raw = request.form.get("false_negative_cost", "5").strip()
+    subgroup_column = request.form.get("subgroup_column", "").strip() or None
     confirm_alt = request.form.get("confirm_alternative_target") == "yes"
     idempotency_key = request.form.get("idempotency_key") or request.headers.get("Idempotency-Key")
     exclude_columns = [c.strip() for c in request.form.getlist("exclude_columns") if c.strip()]
@@ -935,6 +965,13 @@ def train_dataset(dataset_id: str):
         "test_size": test_size_raw,
         "scratch_epochs": epochs_raw,
         "rf_estimators": rf_raw,
+        "split_strategy": split_strategy,
+        "time_column": time_column or "",
+        "group_column": group_column or "",
+        "threshold_objective": threshold_objective,
+        "false_positive_cost": false_positive_cost_raw,
+        "false_negative_cost": false_negative_cost_raw,
+        "subgroup_column": subgroup_column or "",
         "confirm_alternative_target": confirm_alt,
     }
 
@@ -948,6 +985,20 @@ def train_dataset(dataset_id: str):
         rf_estimators = int(rf_raw)
         if not 25 <= rf_estimators <= 500:
             raise ValueError("Random forest tree count must be an integer between 25 and 500.")
+        false_positive_cost = float(false_positive_cost_raw)
+        false_negative_cost = float(false_negative_cost_raw)
+        if (
+            not 0 <= false_positive_cost <= 1_000_000
+            or not 0 <= false_negative_cost <= 1_000_000
+            or false_positive_cost + false_negative_cost <= 0
+        ):
+            raise ValueError(
+                "Error costs must be between 0 and 1,000,000, with at least one positive."
+            )
+        if split_strategy not in {"random", "time", "group"}:
+            raise ValueError("Choose random, chronological, or customer-group validation.")
+        if threshold_objective not in {"f1", "expected_cost"}:
+            raise ValueError("Choose F1 or expected-cost threshold selection.")
     except ValueError:
         flash(
             "Invalid training hyperparameters. Choose test fraction 0.15–0.35, "
@@ -969,6 +1020,33 @@ def train_dataset(dataset_id: str):
         flash("Select both a target column and its positive class.", "error")
         return _render_dataset_detail(dataset_row, form_values=form_values, status_code=400)
 
+    profile_columns = profile.get("columns") or []
+    profile_by_name = {
+        str(item.get("name")): item for item in profile_columns if isinstance(item, dict)
+    }
+    if split_strategy == "time" and (
+        not time_column or time_column not in set(profile.get("date_columns") or [])
+    ):
+        flash("Chronological validation requires a recognised date column.", "error")
+        return _render_dataset_detail(dataset_row, form_values=form_values, status_code=400)
+    if split_strategy == "group" and (
+        not group_column or group_column not in profile_by_name or group_column == target_column
+    ):
+        flash("Grouped validation requires a valid non-target customer/group column.", "error")
+        return _render_dataset_detail(dataset_row, form_values=form_values, status_code=400)
+    if subgroup_column:
+        subgroup_profile = profile_by_name.get(subgroup_column)
+        if (
+            subgroup_profile is None
+            or subgroup_column == target_column
+            or int(subgroup_profile.get("unique") or 0) > 20
+        ):
+            flash(
+                "Subgroup diagnostics require a non-target column with at most 20 distinct values.",
+                "error",
+            )
+            return _render_dataset_detail(dataset_row, form_values=form_values, status_code=400)
+
     try:
         job = enqueue_job(
             _db(),
@@ -983,6 +1061,13 @@ def train_dataset(dataset_id: str):
                 "scratch_epochs": epochs,
                 "rf_estimators": rf_estimators,
                 "exclude_columns": exclude_columns,
+                "split_strategy": split_strategy,
+                "time_column": time_column,
+                "group_column": group_column,
+                "threshold_objective": threshold_objective,
+                "false_positive_cost": false_positive_cost,
+                "false_negative_cost": false_negative_cost,
+                "subgroup_column": subgroup_column,
             },
             idempotency_key=idempotency_key,
             request_id=g.request_id,
@@ -1105,6 +1190,7 @@ def delete_model(run_id: str):
 @login_required
 @require_permission("score")
 @limiter.limit("60 per minute", methods=["POST"])
+@limiter.limit("180 per minute", methods=["POST"], key_func=_client_ip_rate_limit_key)
 def predict_customer(run_id: str):
     bundle, metadata, _row = _load_verified_bundle(run_id)
     result = None
@@ -1177,6 +1263,8 @@ def predict_customer(run_id: str):
 @login_required
 @require_permission("score")
 @limiter.limit("10 per hour", methods=["POST"])
+@limiter.limit("20 per hour", methods=["POST"], key_func=_client_ip_rate_limit_key)
+@limiter.limit("80 per day", methods=["POST"], key_func=_service_rate_limit_key)
 def batch_score(run_id: str):
     bundle, metadata, _row = _load_verified_bundle(run_id)
     if request.method == "POST":

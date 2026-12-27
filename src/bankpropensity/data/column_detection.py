@@ -36,7 +36,7 @@ def is_date_like(series: pd.Series, column_name: str) -> bool:
         return name_suggests_date
 
     sample = values.astype(str).str.strip().head(256)
-    parsed = pd.to_datetime(sample, errors="coerce", utc=True)
+    parsed = pd.to_datetime(sample, format="mixed", errors="coerce", utc=True)
     parse_ratio = float(parsed.notna().mean()) if len(parsed) else 0.0
     return name_suggests_date or parse_ratio >= 0.90
 

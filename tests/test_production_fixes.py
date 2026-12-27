@@ -1,4 +1,5 @@
 import csv
+import hashlib
 import json
 from io import BytesIO
 
@@ -298,3 +299,48 @@ def test_health_endpoints_report_readiness_and_server_request_id(tmp_path):
     assert len(ready.headers["X-Request-ID"]) == 32
     # Confirm readiness probe did not leave or create temp files in DATA_ROOT.
     assert not list(tmp_path.glob(".readiness-*"))
+
+
+def test_database_migration_backfills_and_clears_legacy_audit_ip(tmp_path):
+    from bankpropensity.auth import create_organization
+    from bankpropensity.db import Database
+
+    database = Database(f"sqlite:///{(tmp_path / 'audit-ip.db').as_posix()}")
+    database.apply_migrations()
+    organization = create_organization(
+        database, name="Audit IP Migration", slug="audit-ip-migration"
+    )
+
+    with database.transaction(org_id=organization["id"], immediate=True) as session:
+        session.execute(
+            "INSERT INTO audit_events "
+            "(organization_id, actor_user_id, action, resource_type, resource_id, "
+            "outcome, request_id, source_ip, details, created_at) "
+            "VALUES (?, NULL, ?, ?, NULL, ?, NULL, ?, '{}', ?)",
+            (
+                organization["id"],
+                "legacy.audit",
+                "migration_test",
+                "success",
+                "192.0.2.99",
+                "2026-01-01T00:00:00+00:00",
+            ),
+        )
+
+    # Re-running migrations is idempotent and performs the one-time privacy backfill.
+    database.apply_migrations()
+    with database.transaction(org_id=organization["id"]) as session:
+        row = session.fetchone(
+            "SELECT source_ip, source_ip_hash FROM audit_events "
+            "WHERE organization_id = ? AND action = ?",
+            (organization["id"], "legacy.audit"),
+        )
+    assert row is not None
+    assert row["source_ip"] is None
+    assert row["source_ip_hash"] == hashlib.sha256(b"192.0.2.99").hexdigest()
+    with database.transaction() as session:
+        trigger = session.fetchone(
+            "SELECT name FROM sqlite_master WHERE type = 'trigger' "
+            "AND name = 'audit_events_no_update'"
+        )
+    assert trigger is not None
