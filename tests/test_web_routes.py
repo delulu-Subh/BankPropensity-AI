@@ -276,7 +276,7 @@ def test_privacy_and_terms_pages_are_public_without_creating_guest_workspaces(tm
     assert privacy.status_code == 200
     assert terms.status_code == 200
     assert b'deterministic SHA-256 hash' in privacy.data
-    assert b'24 hours without browser activity' in privacy.data
+    assert b'no browser activity for 24 hours' in privacy.data
     assert b'causal-uplift model' in terms.data
     with app.extensions['db'].transaction() as session:
         organization_count = session.scalar('SELECT COUNT(*) FROM organizations')
