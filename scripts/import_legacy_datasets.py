@@ -164,6 +164,7 @@ def import_legacy_datasets(
             continue
 
         metadata_path = dataset_dir / "metadata.json"
+        data_path = dataset_dir / "data.csv"
         backup_path: Path | None = None
         try:
             backup_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
