@@ -8,6 +8,7 @@ import json
 import os
 import secrets
 import shutil
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
@@ -44,6 +45,7 @@ from bankpropensity.artifacts import (
 from bankpropensity.auth import (
     authenticate_user,
     create_guest_workspace_context,
+    GuestWorkspaceLimitExceeded,
     hash_identifier_for_rate_limit,
     load_authenticated_context,
     load_local_workspace_context,
@@ -76,6 +78,7 @@ from bankpropensity.jobs import (
     list_jobs,
     request_cancel_job,
 )
+from bankpropensity.guest_cleanup import cleanup_expired_guest_workspaces
 from bankpropensity.logging_utils import configure_logging
 from bankpropensity.metrics_obs import metrics
 from bankpropensity.modeling.explain import explain_record
@@ -99,6 +102,11 @@ def _rate_limit_key() -> str:
 def _login_limit_key() -> str:
     email_hash = hash_identifier_for_rate_limit(request.form.get("email", ""))
     return f"login:{get_remote_address() or 'unknown'}:{email_hash}"
+
+
+def _client_ip_rate_limit_key() -> str:
+    """A second rate-limit identity that cannot be reset by rotating guest cookies."""
+    return f"client-ip:{get_remote_address() or 'unknown'}"
 
 
 limiter = Limiter(key_func=_rate_limit_key, headers_enabled=True)
@@ -281,6 +289,39 @@ def _parse_trusted_proxy_hops(raw_value: str | None) -> int:
     return hops
 
 
+def _run_expired_guest_cleanup_if_due() -> None:
+    """Run one bounded guest-retention pass per process interval."""
+    if not current_app.config.get("GUEST_ACCESS_ENABLED") or _db().backend != "sqlite":
+        return
+    state = current_app.extensions.setdefault(
+        "guest_cleanup_state",
+        {"last_run": 0.0, "lock": threading.Lock()},
+    )
+    if not state["lock"].acquire(blocking=False):
+        return
+    try:
+        now = time.monotonic()
+        interval = max(60, int(current_app.config.get("GUEST_CLEANUP_INTERVAL_SECONDS", 900)))
+        if now - float(state["last_run"]) < interval:
+            return
+        state["last_run"] = now
+        store = Storage(
+            current_app.config["DATA_ROOT"],
+            signing_key=current_app.config["ARTIFACT_SIGNING_KEY"],
+        )
+        cleanup_expired_guest_workspaces(
+            _db(),
+            store,
+            retention_hours=int(current_app.config.get("GUEST_WORKSPACE_RETENTION_HOURS", 24)),
+            batch_size=25,
+        )
+    except Exception:
+        state["last_run"] = 0.0
+        current_app.logger.exception("Expired guest workspace cleanup failed.")
+    finally:
+        state["lock"].release()
+
+
 @bp.before_app_request
 def request_context_setup() -> None:
     g.request_id = secrets.token_hex(16)
@@ -291,6 +332,8 @@ def request_context_setup() -> None:
         return
 
     is_health_probe = request.endpoint in {"main.health", "main.readiness"}
+    if not is_health_probe:
+        _run_expired_guest_cleanup_if_due()
     if (
         not is_health_probe
         and current_app.config.get("CSRF_ENABLED", True)
@@ -334,7 +377,15 @@ def request_context_setup() -> None:
                 if _db().backend != "sqlite":
                     abort(503, description="Guest workspaces are unavailable on this database.")
                 csrf_token = session.get("csrf_token")
-                guest = create_guest_workspace_context(_db())
+                try:
+                    guest = create_guest_workspace_context(
+                        _db(),
+                        source_ip=request.remote_addr,
+                        max_per_hour=int(current_app.config.get("GUEST_WORKSPACE_CREATION_LIMIT", 10)),
+                        max_active_workspaces=int(current_app.config.get("GUEST_WORKSPACE_GLOBAL_CAP", 100)),
+                    )
+                except GuestWorkspaceLimitExceeded as exc:
+                    abort(429, description=str(exc))
                 session["user_id"] = guest["user_id"]
                 session["org_id"] = guest["organization_id"]
                 session["pw_changed_at"] = guest["password_changed_at"]
@@ -669,8 +720,21 @@ def list_datasets_page():
 @login_required
 @require_permission("upload")
 @limiter.limit("10 per hour", methods=["POST"])
+@limiter.limit("30 per hour", key_func=_client_ip_rate_limit_key, methods=["POST"])
 def upload_dataset():
     if request.method == "POST":
+        if g.user.get("guest"):
+            with _db().transaction(org_id=g.user["organization_id"]) as s:
+                guest_dataset_count = int(
+                    s.scalar(
+                        "SELECT COUNT(*) FROM datasets WHERE organization_id = ? "
+                        "AND status NOT IN ('deleted', 'deleting')",
+                        (g.user["organization_id"],),
+                    )
+                    or 0
+                )
+            if guest_dataset_count >= int(current_app.config.get("GUEST_DATASET_LIMIT", 3)):
+                abort(429, description="The public demo allows a maximum of three active datasets per guest workspace.")
         upload = request.files.get("file")
         if upload is None or not upload.filename:
             flash("Choose a CSV or XLSX file to upload.", "error")
@@ -914,6 +978,7 @@ def delete_dataset(dataset_id: str):
 @login_required
 @require_permission("train")
 @limiter.limit("5 per hour")
+@limiter.limit("15 per hour", key_func=_client_ip_rate_limit_key)
 def train_dataset(dataset_id: str):
     dataset_row = _get_org_dataset(dataset_id)
     metadata = dataset_row["metadata"]
@@ -1177,6 +1242,7 @@ def predict_customer(run_id: str):
 @login_required
 @require_permission("score")
 @limiter.limit("10 per hour", methods=["POST"])
+@limiter.limit("30 per hour", key_func=_client_ip_rate_limit_key, methods=["POST"])
 def batch_score(run_id: str):
     bundle, metadata, _row = _load_verified_bundle(run_id)
     if request.method == "POST":
@@ -1628,6 +1694,11 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         AUTO_MIGRATE=environment != "production",
         LOCAL_AUTO_AUTH=environment == "development",
         GUEST_ACCESS_ENABLED=os.environ.get("BANKPROPENSITY_GUEST_ACCESS", "0") == "1",
+        GUEST_WORKSPACE_CREATION_LIMIT=int(os.environ.get("BANKPROPENSITY_GUEST_WORKSPACE_CREATION_LIMIT", "10")),
+        GUEST_WORKSPACE_GLOBAL_CAP=int(os.environ.get("BANKPROPENSITY_GUEST_WORKSPACE_GLOBAL_CAP", "100")),
+        GUEST_WORKSPACE_RETENTION_HOURS=int(os.environ.get("BANKPROPENSITY_GUEST_WORKSPACE_RETENTION_HOURS", "24")),
+        GUEST_CLEANUP_INTERVAL_SECONDS=int(os.environ.get("BANKPROPENSITY_GUEST_CLEANUP_INTERVAL_SECONDS", "900")),
+        GUEST_DATASET_LIMIT=int(os.environ.get("BANKPROPENSITY_GUEST_DATASET_LIMIT", "3")),
         DATABASE_POOL_REQUIRED=environment == "production",
     )
     if test_config:

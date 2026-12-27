@@ -6,6 +6,7 @@ import hashlib
 import re
 import secrets
 import uuid
+from datetime import datetime, timedelta, timezone
 from collections.abc import Callable
 from functools import wraps
 from typing import Any
@@ -39,6 +40,10 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$")
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 MIN_PASSWORD_LENGTH = 12
+
+
+class GuestWorkspaceLimitExceeded(RuntimeError):
+    """Raised when a client exceeds the anonymous workspace creation budget."""
 
 
 def hash_password(password: str) -> str:
@@ -358,8 +363,14 @@ def load_authenticated_context(db: Database) -> dict[str, Any] | None:
     }
 
 
-def create_guest_workspace_context(db: Database) -> dict[str, Any]:
-    """Create an isolated anonymous workspace for one signed browser session."""
+def create_guest_workspace_context(
+    db: Database,
+    *,
+    source_ip: str | None = None,
+    max_per_hour: int = 10,
+    max_active_workspaces: int = 100,
+) -> dict[str, Any]:
+    """Create an isolated anonymous workspace with persistent abuse limits."""
     if db.backend != "sqlite":
         raise RuntimeError("Anonymous guest workspaces are supported only with SQLite.")
 
@@ -369,10 +380,37 @@ def create_guest_workspace_context(db: Database) -> dict[str, Any]:
     email = f"guest+{guest_key}@guest.bankpropensity.invalid"
     password_hash = hash_password(secrets.token_urlsafe(64))
     now = utcnow_iso()
+    source_ip = source_ip or "unknown"
+    cutoff = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
     organization_name = "Private Guest Workspace"
     organization_slug = f"guest-{guest_key[:24]}"
 
     with db.transaction(org_id=organization_id, user_id=user_id, immediate=True) as s:
+        recent_creations = int(
+            s.scalar(
+                "SELECT COUNT(*) FROM audit_events "
+                "WHERE action = 'workspace.guest_created' AND source_ip = ? AND created_at >= ?",
+                (source_ip, cutoff),
+            )
+            or 0
+        )
+        active_workspaces = int(
+            s.scalar(
+                "SELECT COUNT(*) FROM organizations "
+                "WHERE slug LIKE 'guest-%' AND disabled_at IS NULL"
+            )
+            or 0
+        )
+        if recent_creations >= max(1, int(max_per_hour)):
+            raise GuestWorkspaceLimitExceeded(
+                "Too many guest workspaces were created from this network. "
+                "Retry after the hourly limit resets."
+            )
+        if active_workspaces >= max(1, int(max_active_workspaces)):
+            raise GuestWorkspaceLimitExceeded(
+                "The public demo has reached its temporary workspace capacity. "
+                "Retry later."
+            )
         s.execute(
             "INSERT INTO organizations (id, name, slug, created_at) VALUES (?, ?, ?, ?)",
             (organization_id, organization_name, organization_slug, now),
@@ -395,6 +433,7 @@ def create_guest_workspace_context(db: Database) -> dict[str, Any]:
             resource_type="workspace",
             resource_id=organization_id,
             outcome="success",
+            source_ip=source_ip,
         )
 
     return {
