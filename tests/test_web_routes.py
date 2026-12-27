@@ -8,7 +8,7 @@ import pytest
 pytest.importorskip("flask")
 
 from bankpropensity.auth import create_organization, provision_user
-from bankpropensity.storage import Storage
+from bankpropensity.storage import Storage, new_id
 from bankpropensity.web import create_app
 from bankpropensity.worker import run_worker_loop
 
@@ -314,3 +314,51 @@ def test_public_guest_mode_has_no_login_gate_and_isolates_browser_workspaces(tmp
 
     dataset_id = dataset_url.rstrip("/").split("/")[-1]
     assert second_browser.get(f"/datasets/{dataset_id}").status_code == 404
+
+
+def test_dataset_and_model_deletion_allow_the_deleting_transition(tmp_path):
+    app, org, user = _make_app_and_user(tmp_path, csrf_enabled=False)
+    client = _login(app.test_client())
+
+    for filename, delete_kind in (
+        ('delete-dataset.csv', 'dataset'),
+        ('delete-model.csv', 'model'),
+    ):
+        uploaded = client.post(
+            '/datasets/upload',
+            data={'file': (BytesIO(sample_csv()), filename)},
+            content_type='multipart/form-data',
+        )
+        assert uploaded.status_code == 302
+        dataset_id = uploaded.headers['Location'].rstrip('/').split('/')[-1]
+        model_id = new_id()
+        with app.extensions['db'].transaction(
+            org_id=org['id'], user_id=user['id'], immediate=True
+        ) as session:
+            session.execute(
+                'INSERT INTO model_runs '
+                '(id, organization_id, dataset_id, created_by, status, created_at) '
+                "VALUES (?, ?, ?, ?, 'succeeded', ?)",
+                (model_id, org['id'], dataset_id, user['id'], '2026-12-27T00:00:00+00:00'),
+            )
+
+        if delete_kind == 'dataset':
+            response = client.post(f'/datasets/{dataset_id}/delete')
+            assert response.status_code == 302
+            with app.extensions['db'].transaction(org_id=org['id']) as session:
+                assert session.scalar(
+                    'SELECT status FROM datasets WHERE organization_id = ? AND id = ?',
+                    (org['id'], dataset_id),
+                ) == 'deleted'
+                assert session.scalar(
+                    'SELECT status FROM model_runs WHERE organization_id = ? AND id = ?',
+                    (org['id'], model_id),
+                ) == 'deleted'
+        else:
+            response = client.post(f'/models/{model_id}/delete')
+            assert response.status_code == 302
+            with app.extensions['db'].transaction(org_id=org['id']) as session:
+                assert session.scalar(
+                    'SELECT status FROM model_runs WHERE organization_id = ? AND id = ?',
+                    (org['id'], model_id),
+                ) == 'deleted'
