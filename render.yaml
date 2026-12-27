@@ -35,5 +35,7 @@ services:
         generateValue: true
       - key: BANKPROPENSITY_STORAGE_ENCRYPTION_KEY
         generateValue: true
+      - key: GUNICORN_CMD_ARGS
+        value: --no-control-socket
       - key: PORT
         value: "8000"
