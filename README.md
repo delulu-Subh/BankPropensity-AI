@@ -19,7 +19,7 @@ The initial modelling task is **bank-product subscription propensity** (for exam
 
 Model selection and decision thresholds use validation data. The final test partition is reserved for evaluation. Expected-cost thresholds use relative false-positive/false-negative cost inputs supplied by the operator; they are assumptions, not measured monetary values. Historical classification propensity does not establish incremental campaign impact; causal uplift requires treatment/control data and a suitable causal design.
 
-The public Render demo uses isolated anonymous guest workspaces. Guest creation and resource-intensive actions have IP/session/service budgets. Inactive guest data is removed after 24 hours when the demo worker is running; audit events are retained. The free Render filesystem is still ephemeral and may lose data earlier after a restart or redeployment.
+The public Render demo uses isolated anonymous guest workspaces. Guest creation and resource-intensive actions have IP/session/service budgets. Guest last activity is refreshed while a browser session is active; inactive workspace data is removed after 24 hours when the demo worker is running, while minimal audit history remains. The free Render filesystem is still ephemeral and may lose data earlier after a restart or redeployment. Visitors can read the [privacy notice](https://bankpropensity-ai-free-kcwr.onrender.com/privacy) and [terms of use](https://bankpropensity-ai-free-kcwr.onrender.com/terms).
 
 ## Technology
 
