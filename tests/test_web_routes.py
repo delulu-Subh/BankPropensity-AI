@@ -257,6 +257,32 @@ def test_alternative_target_requires_explicit_confirmation_and_excludes_other_ou
     assert b"subscribed were excluded" in model_page.data
 
 
+def test_privacy_and_terms_pages_are_public_without_creating_guest_workspaces(tmp_path):
+    app = create_app(
+        {
+            'TESTING': True,
+            'ENVIRONMENT': 'demo',
+            'GUEST_ACCESS_ENABLED': True,
+            'SECRET_KEY': 'guest-test-secret-key-with-at-least-32-bytes',
+            'ARTIFACT_SIGNING_KEY': 'guest-test-signing-key-with-at-least-32-bytes',
+            'DATA_ROOT': tmp_path,
+            'DATABASE_URL': f"sqlite:///{(tmp_path / 'public-docs.db').as_posix()}",
+            'AUTO_MIGRATE': True,
+        }
+    )
+    client = app.test_client()
+    privacy = client.get('/privacy')
+    terms = client.get('/terms')
+    assert privacy.status_code == 200
+    assert terms.status_code == 200
+    assert b'deterministic SHA-256 hash' in privacy.data
+    assert b'24 hours without browser activity' in privacy.data
+    assert b'causal-uplift model' in terms.data
+    with app.extensions['db'].transaction() as session:
+        organization_count = session.scalar('SELECT COUNT(*) FROM organizations')
+    assert organization_count == 0
+
+
 def test_public_guest_mode_has_no_login_gate_and_isolates_browser_workspaces(tmp_path):
     app = create_app(
         {
