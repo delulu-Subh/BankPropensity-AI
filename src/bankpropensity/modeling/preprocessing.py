@@ -73,6 +73,15 @@ def _coerce_bool_to_float(value: Any) -> float:
     return np.nan
 
 
+def _date_to_days(series: pd.Series) -> pd.Series:
+    """Convert mixed date representations to UTC days since the Unix epoch."""
+    parsed = pd.to_datetime(series, errors="coerce", utc=True)
+    nanoseconds = parsed.astype("int64").to_numpy(dtype=np.float64)
+    missing = parsed.isna().to_numpy()
+    nanoseconds[missing] = np.nan
+    return pd.Series(nanoseconds / 86_400_000_000_000.0, index=series.index, dtype=float)
+
+
 def _canonicalize_category(value: Any) -> Any:
     if pd.isna(value):
         return np.nan
@@ -93,12 +102,16 @@ def normalize_input_features(
     numeric: list[str],
     categorical: list[str],
     boolean_columns: list[str] | None = None,
+    date_columns: list[str] | None = None,
 ) -> pd.DataFrame:
     """Align scoring input types with the feature schema learned at training time."""
     bool_set = set(boolean_columns or [])
+    date_set = set(date_columns or [])
     normalized = frame.copy()
     for column in numeric:
-        if column in bool_set:
+        if column in date_set:
+            normalized[column] = _date_to_days(normalized[column])
+        elif column in bool_set:
             normalized[column] = normalized[column].map(_coerce_bool_to_float).astype(float)
         else:
             normalized[column] = pd.to_numeric(normalized[column], errors="coerce")
@@ -108,13 +121,21 @@ def normalize_input_features(
     return normalized
 
 
-def reference_values(frame: pd.DataFrame) -> dict[str, Any]:
+def reference_values(
+    frame: pd.DataFrame,
+    date_columns: list[str] | None = None,
+) -> dict[str, Any]:
     """Training-only typical values used for transparent local sensitivity checks."""
+    date_set = set(date_columns or [])
     values: dict[str, Any] = {}
     for column in frame.columns:
         series = frame[column]
         if pd.api.types.is_numeric_dtype(series):
             value = series.median()
+            if str(column) in date_set and pd.notna(value):
+                value = pd.to_datetime(float(value), unit="D", origin="unix", utc=True).strftime(
+                    "%Y-%m-%d"
+                )
         else:
             modes = series.mode(dropna=True)
             value = modes.iloc[0] if not modes.empty else None
