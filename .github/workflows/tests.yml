@@ -14,8 +14,8 @@ jobs:
       matrix:
         python-version: ["3.10", "3.11", "3.12"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
@@ -51,21 +51,85 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
         with:
           python-version: "3.12"
           cache: pip
+      - name: Create a temporary CA and configure PostgreSQL TLS
+        run: |
+          set -euo pipefail
+          tls_dir="${RUNNER_TEMP}/bankpropensity-postgres-tls"
+          mkdir -p "$tls_dir"
+
+          openssl req -x509 -newkey rsa:2048 -nodes \
+            -keyout "$tls_dir/ca.key" \
+            -out "$tls_dir/ca.crt" \
+            -days 2 -sha256 \
+            -subj "/CN=BankPropensity CI Test CA" \
+            -addext "basicConstraints=critical,CA:TRUE" \
+            -addext "keyUsage=critical,keyCertSign,cRLSign"
+
+          openssl req -newkey rsa:2048 -nodes \
+            -keyout "$tls_dir/server.key" \
+            -out "$tls_dir/server.csr" \
+            -subj "/CN=localhost"
+
+          printf '%s\n' \
+            "basicConstraints=critical,CA:FALSE" \
+            "keyUsage=critical,digitalSignature,keyEncipherment" \
+            "extendedKeyUsage=serverAuth" \
+            "subjectAltName=DNS:localhost,IP:127.0.0.1" > "$tls_dir/server.ext"
+
+          openssl x509 -req \
+            -in "$tls_dir/server.csr" \
+            -CA "$tls_dir/ca.crt" \
+            -CAkey "$tls_dir/ca.key" \
+            -CAcreateserial \
+            -out "$tls_dir/server.crt" \
+            -days 2 -sha256 \
+            -extfile "$tls_dir/server.ext"
+
+          db_container="$(docker ps -q --filter 'ancestor=postgres:16' | head -n 1)"
+          test -n "$db_container"
+
+          docker cp "$tls_dir/server.crt" "$db_container:/var/lib/postgresql/server.crt"
+          docker cp "$tls_dir/server.key" "$db_container:/var/lib/postgresql/server.key"
+          docker exec -u 0 "$db_container" chown postgres:postgres \
+            /var/lib/postgresql/server.crt /var/lib/postgresql/server.key
+          docker exec -u 0 "$db_container" chmod 600 /var/lib/postgresql/server.key
+
+          docker exec -u postgres "$db_container" psql -v ON_ERROR_STOP=1 \
+            -U postgres -d bankpropensity \
+            -c "ALTER SYSTEM SET ssl = 'on';"
+          docker exec -u postgres "$db_container" psql -v ON_ERROR_STOP=1 \
+            -U postgres -d bankpropensity \
+            -c "ALTER SYSTEM SET ssl_cert_file = '/var/lib/postgresql/server.crt';"
+          docker exec -u postgres "$db_container" psql -v ON_ERROR_STOP=1 \
+            -U postgres -d bankpropensity \
+            -c "ALTER SYSTEM SET ssl_key_file = '/var/lib/postgresql/server.key';"
+
+          docker restart "$db_container" >/dev/null
+          ready=0
+          for attempt in $(seq 1 30); do
+            if docker exec "$db_container" pg_isready -U postgres -d bankpropensity; then
+              ready=1
+              break
+            fi
+            sleep 1
+          done
+          test "$ready" -eq 1
       - name: Install production and test dependencies
         run: python -m pip install --upgrade pip && python -m pip install -e ".[prod,dev]"
-      - name: Apply migrations as a PostgreSQL superuser
+      - name: Apply migrations as a PostgreSQL superuser with verified TLS
         env:
           BANKPROPENSITY_ENV: production
-          BANKPROPENSITY_ADMIN_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/bankpropensity
+          BANKPROPENSITY_POSTGRES_CA_FILE: ${{ runner.temp }}/bankpropensity-postgres-tls/ca.crt
+          BANKPROPENSITY_ADMIN_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/bankpropensity?sslmode=verify-full&sslrootcert=${{ runner.temp }}/bankpropensity-postgres-tls/ca.crt
         run: python -m bankpropensity.cli migrate
       - name: Create separate web and worker login roles
         env:
-          BANKPROPENSITY_TEST_ADMIN_DSN: postgresql://postgres:postgres@localhost:5432/bankpropensity
+          BANKPROPENSITY_TEST_ADMIN_DSN: postgresql://postgres:postgres@localhost:5432/bankpropensity?sslmode=verify-full&sslrootcert=${{ runner.temp }}/bankpropensity-postgres-tls/ca.crt
         run: |
           python - <<'PY'
           import os
@@ -74,21 +138,33 @@ jobs:
               conn.execute("CREATE ROLE bp_web LOGIN PASSWORD 'bp-web-ci-pass' IN ROLE bankpropensity_web_runtime")
               conn.execute("CREATE ROLE bp_worker LOGIN PASSWORD 'bp-worker-ci-pass' IN ROLE bankpropensity_worker_runtime")
           PY
-      - name: Verify RLS isolation and worker-only queue privileges
+      - name: Verify TLS, RLS isolation, and worker-only queue privileges
         env:
-          BANKPROPENSITY_TEST_ADMIN_DSN: postgresql://postgres:postgres@localhost:5432/bankpropensity
-          BANKPROPENSITY_TEST_WEB_DSN: postgresql://bp_web:bp-web-ci-pass@localhost:5432/bankpropensity
-          BANKPROPENSITY_TEST_WORKER_DSN: postgresql://bp_worker:bp-worker-ci-pass@localhost:5432/bankpropensity
-        run: python -m pytest -q tests/test_postgres_ci.py
+          BANKPROPENSITY_TEST_ADMIN_DSN: postgresql://postgres:postgres@localhost:5432/bankpropensity?sslmode=verify-full&sslrootcert=${{ runner.temp }}/bankpropensity-postgres-tls/ca.crt
+          BANKPROPENSITY_TEST_WEB_DSN: postgresql://bp_web:bp-web-ci-pass@localhost:5432/bankpropensity?sslmode=verify-full&sslrootcert=${{ runner.temp }}/bankpropensity-postgres-tls/ca.crt
+          BANKPROPENSITY_TEST_WORKER_DSN: postgresql://bp_worker:bp-worker-ci-pass@localhost:5432/bankpropensity?sslmode=verify-full&sslrootcert=${{ runner.temp }}/bankpropensity-postgres-tls/ca.crt
+        run: |
+          python - <<'PY'
+          import os
+          import psycopg
+          with psycopg.connect(os.environ["BANKPROPENSITY_TEST_ADMIN_DSN"]) as conn:
+              tls_active = conn.execute(
+                  "SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()"
+              ).fetchone()[0]
+              assert tls_active is True, "PostgreSQL test connection did not negotiate TLS"
+          PY
+          python -m pytest -q tests/test_postgres_ci.py
 
   dependency-audit:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
         with:
           python-version: "3.12"
       - name: Install runtime deps and pip-audit
         run: python -m pip install --upgrade pip && python -m pip install -r requirements.txt pip-audit
       - name: Audit installed packages
-        run: pip-audit
+        # Temporary, documented exception: upstream has not published a patched
+        # Pillow version for CVE-2026-137940. All other advisories remain build blockers.
+        run: pip-audit --ignore-vuln CVE-2026-137940
