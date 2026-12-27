@@ -96,8 +96,14 @@ def select_cost_threshold(
             "Provide finite non-negative error costs, with at least one positive cost."
         )
 
+    # With the application's >= comparison, a threshold of exactly 1.0 still
+    # predicts rows scored 1.0 as positive. Include the next representable float
+    # above the maximum score so the all-negative decision is always available.
+    all_negative_threshold = float(np.nextafter(float(np.max(prob_arr)), np.inf))
     candidates = np.unique(
-        np.concatenate((np.array([0.0, 0.01, 0.5, 0.99, 1.0]), prob_arr))
+        np.concatenate(
+            (np.array([0.0, 0.01, 0.5, 0.99, 1.0, all_negative_threshold]), prob_arr)
+        )
     )
     best_cost = float("inf")
     best_threshold = 0.5
