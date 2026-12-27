@@ -48,7 +48,8 @@ POTENTIAL_OUTCOME_FIELDS = {
     "y",
 }
 
-# Post-interaction fields flagged by profiler; warned prominently during training.
+# Fields that are only known after contact and must not enter a pre-contact model.
+# Keep this conservative: campaign teams must still review every feature's availability.
 POST_OUTCOME_LEAKAGE_FIELDS = {
     "duration",
     "call_duration",
@@ -326,6 +327,16 @@ def train_models(
     if columns_to_drop:
         X = X.drop(columns=[column for column in columns_to_drop if column in X.columns])
 
+    excluded_post_outcome_columns = [
+        str(column)
+        for column in X.columns
+        if str(column).strip().lower() in POST_OUTCOME_LEAKAGE_FIELDS
+    ]
+    if excluded_post_outcome_columns:
+        X = X.drop(columns=excluded_post_outcome_columns)
+
+    # This should be empty for the known post-contact field set. Keep the metadata
+    # contract for backwards-compatible rendering of older model bundles.
     leakage_warnings = [
         str(column)
         for column in X.columns
@@ -614,6 +625,7 @@ def train_models(
         "input_columns": [str(column) for column in X.columns],
         "excluded_outcome_columns": excluded_outcome_columns,
         "excluded_identifier_columns": excluded_identifier_columns,
+        "excluded_post_outcome_columns": excluded_post_outcome_columns,
         "leakage_warning_columns": leakage_warnings,
         "numeric_columns": numeric_columns,
         "categorical_columns": categorical_columns,
