@@ -59,7 +59,7 @@ def _prepare_legacy_dataset(
     if data_path.stat().st_size > 20 * 1024 * 1024:
         raise ValueError("Legacy dataset exceeds the 20 MiB upload/import limit.")
 
-    legacy_metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    legacy_metadata = json.loads(store.read_secure_file(metadata_path).decode("utf-8"))
     if not isinstance(legacy_metadata, dict):
         raise ValueError("Legacy metadata is not a JSON object.")
 
