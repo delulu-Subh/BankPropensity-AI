@@ -42,9 +42,9 @@ from bankpropensity.artifacts import (
     resolve_signing_key,
 )
 from bankpropensity.auth import (
+    GuestWorkspaceRateLimitError,
     authenticate_user,
     create_guest_workspace_context,
-    GuestWorkspaceRateLimitError,
     hash_identifier_for_rate_limit,
     load_authenticated_context,
     load_local_workspace_context,
