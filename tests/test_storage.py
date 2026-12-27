@@ -110,13 +110,13 @@ def test_storage_encrypts_dataset_metadata_models_and_exports(tmp_path):
 def test_storage_rejects_wrong_encryption_key_and_modified_ciphertext(tmp_path):
     from bankpropensity.artifacts import ArtifactIntegrityError
 
-    first = Storage(tmp_path, encryption_key="first-encryption-key-0123456789")
+    first = Storage(tmp_path, encryption_key="first-encryption-key-01234567890")
     dataset_id = first.save_dataset(
         pd.DataFrame({"customer": ["private"], "target": ["yes"]}),
         {"filename": "private.csv"},
     )
     path = first.dataset_dir(dataset_id) / "data.csv"
-    second = Storage(tmp_path, encryption_key="second-encryption-key-0123456789")
+    second = Storage(tmp_path, encryption_key="second-encryption-key-01234567890")
     with pytest.raises(ArtifactIntegrityError, match="authentication failed"):
         second.load_dataset(dataset_id)
 
