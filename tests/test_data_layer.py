@@ -108,3 +108,25 @@ def test_profile_detects_dates_separately_from_identifiers():
     assert profile["date_columns"] == ["signup_date"]
     assert "signup_date" not in profile["categorical_columns"]
     assert "monthly_spend" in profile["numeric_columns"]
+
+
+def test_csv_reader_accepts_seekable_stream_without_seekable_method():
+    class SeekableStreamProxy:
+        """Expose seek/read methods while omitting the optional seekable() method."""
+
+        def __init__(self, payload):
+            self._stream = BytesIO(payload)
+
+        def __getattr__(self, name):
+            if name == "seekable":
+                raise AttributeError(name)
+            return getattr(self._stream, name)
+
+    source = SeekableStreamProxy(b"age,outcome\\n25,yes\\n30,no\\n")
+
+    frame = read_dataset(source, "stream-without-seekable.csv")
+
+    assert frame.to_dict(orient="records") == [
+        {"age": 25, "outcome": "yes"},
+        {"age": 30, "outcome": "no"},
+    ]
