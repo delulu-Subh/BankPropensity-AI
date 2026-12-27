@@ -630,16 +630,33 @@ def cleanup_expired_guest_workspaces(
     cutoff_epoch = (current - timedelta(hours=safe_hours)).timestamp()
     with db.transaction() as session:
         organizations = session.fetchall(
-            "SELECT id FROM organizations "
-            "WHERE slug LIKE 'guest-%' AND disabled_at IS NULL AND created_at < ? "
-            "ORDER BY created_at LIMIT 500",
+            "SELECT o.id FROM organizations o "
+            "WHERE o.slug LIKE 'guest-%' "
+            "AND COALESCE(o.last_activity_at, o.created_at) < ? "
+            "AND NOT EXISTS ("
+            "SELECT 1 FROM audit_events a WHERE a.organization_id = o.id "
+            "AND a.action = 'workspace.guest_expired'"
+            ") ORDER BY COALESCE(o.last_activity_at, o.created_at) LIMIT 500",
             (cutoff,),
         )
 
     expired_count = 0
     for organization in organizations:
         org_id = str(organization["id"])
-        with db.transaction(org_id=org_id) as session:
+        with db.transaction(org_id=org_id, immediate=True) as session:
+            # Recheck activity under the SQLite write lock. If a browser request
+            # refreshed the timestamp first, this workspace is not expired.
+            still_expired = session.fetchone(
+                "SELECT id FROM organizations WHERE id = ? AND slug LIKE 'guest-%' "
+                "AND COALESCE(last_activity_at, created_at) < ? "
+                "AND NOT EXISTS ("
+                "SELECT 1 FROM audit_events a WHERE a.organization_id = organizations.id "
+                "AND a.action = 'workspace.guest_expired'"
+                ")",
+                (org_id, cutoff),
+            )
+            if still_expired is None:
+                continue
             active_jobs = int(
                 session.scalar(
                     "SELECT COUNT(*) FROM jobs WHERE organization_id = ? "
@@ -649,6 +666,12 @@ def cleanup_expired_guest_workspaces(
             )
             if active_jobs:
                 continue
+            # Disable the stale guest identity before deleting files. A concurrent
+            # request must refresh activity before it can use this workspace.
+            session.execute(
+                "UPDATE organizations SET disabled_at = COALESCE(disabled_at, ?) WHERE id = ?",
+                (current.isoformat(), org_id),
+            )
             datasets = session.fetchall(
                 "SELECT id FROM datasets WHERE organization_id = ?",
                 (org_id,),
