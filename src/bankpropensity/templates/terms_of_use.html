@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block title %}Terms of use · BankPropensity AI{% endblock %}
+{% block content %}
+<header class="page-header">
+  <p class="eyebrow">PUBLIC DEMO TERMS</p>
+  <h1>Terms of use</h1>
+  <p>Effective 27 December 2026. By using this free demo, you agree to the limitations below.</p>
+</header>
+<section class="panel">
+  <h2>Demo-only service</h2>
+  <p>BankPropensity AI is an experimental, no-charge portfolio demonstration for dataset profiling, binary propensity modelling, customer scoring, and report generation. It is provided without an uptime, support, data durability, or service-level commitment. The service may change, become unavailable, or be reset without notice.</p>
+</section>
+<section class="panel">
+  <h2>Data you may submit</h2>
+  <p>Use synthetic, public, or appropriately de-identified data only. You must have the rights and legal authority needed to upload and process every file you submit. Do not upload personal information, bank customer records, credentials, confidential business data, payment information, regulated data, or any dataset for which you require guaranteed security, confidentiality, retention, residency, or deletion.</p>
+  <p>You are responsible for keeping your own copies of files and reports. Demo data may be deleted after 24 hours without browser activity or lost earlier because the free hosting filesystem is ephemeral. The service has no managed backup or recovery guarantee.</p>
+</section>
+<section class="panel">
+  <h2>Permitted use and rate limits</h2>
+  <p>Use the service lawfully and for ordinary evaluation of the published features. Do not attempt to bypass workspace isolation, probe or attack other users, interfere with the service, automate excessive requests, upload malicious files, or evade abuse controls. Requests may be rate-limited and abusive activity may be blocked.</p>
+</section>
+<section class="panel">
+  <h2>Model and decision limitations</h2>
+  <p>The modelling workflow estimates historical binary outcome propensity. It is not a creditworthiness, credit approval, loan default, fraud, solvency, or causal-uplift model. A propensity score does not estimate the incremental effect of contacting a person. Expected-cost thresholds rely on assumptions supplied by the operator; they are not measured business costs.</p>
+  <p>Metrics, explanations, and subgroup diagnostics can be incomplete, biased, unstable, or wrong. They are not a fairness certification or a substitute for independent validation, domain expertise, legal review, or meaningful human oversight. Do not use the output as the sole basis for a consequential financial, employment, insurance, housing, or other high-impact decision.</p>
+</section>
+<section class="panel">
+  <h2>No warranty or professional service</h2>
+  <p>The demo is provided on an “as is” and “as available” basis, to the extent permitted by applicable law. No warranty is made that results are accurate, complete, secure, available, or fit for a particular purpose. The project does not provide financial, legal, compliance, or professional advice, and does not offer a data-processing agreement or service-level agreement.</p>
+  <p>The source code is published under the licence identified in the repository. That source-code licence does not create a hosting, support, confidentiality, or data-retention commitment for this public demo.</p>
+</section>
+<section class="panel">
+  <h2>Related notice</h2>
+  <p>Read the <a href="{{ url_for('main.privacy_notice') }}">privacy notice</a> for details about uploaded data, guest-session handling, IP-hash audit records, and retention. Do not post uploaded files or confidential information in the public <a href="https://github.com/delulu-Subh/BankPropensity-AI/issues">GitHub issue tracker</a>.</p>
+</section>
+{% endblock %}
