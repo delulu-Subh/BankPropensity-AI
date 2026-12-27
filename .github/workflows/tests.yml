@@ -36,8 +36,14 @@ jobs:
       - name: Run full test suite
         run: python -m pytest -q
 
-  postgres-integration:
+  container-build:
     runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Build the production Docker image
+        run: docker build --pull --tag bankpropensity-ai:ci .
+
+  postgres-integration:    runs-on: ubuntu-latest
     services:
       postgres:
         image: postgres:16
