@@ -14,10 +14,10 @@ This Blueprint deploys BankPropensity AI as a public, browser-based utility webs
 
 - Guest workspace creation is limited by source IP and by an overall service budget; clearing a browser cookie does not reset the database-backed creation budget.
 - Upload, training, single scoring, and batch scoring also use per-session and additional IP/service rate limits.
-- The worker expires inactive guest workspaces after 24 hours. It removes their uploaded datasets, trained model files, exports, staged batch inputs, and job payload/result references. Append-only audit events remain.
+- The worker expires guest workspaces after 24 hours without browser activity. Guest requests refresh a database-backed last-activity timestamp; the worker rechecks the timestamp under a write lock before disabling the workspace. It removes dataset/model files, exports, staged inputs, and job payload/result references. Append-only audit events and deletion-status metadata remain.
 - A cleanup run is skipped when the workspace still has queued or running jobs. Failed file cleanup is logged and retried on a later worker cycle.
 - In-memory rate-limit counters are process-local and reset when the process restarts; the database-backed guest-creation budget remains until the ephemeral database is lost.
-- Source IPs are converted to one-way SHA-256 hashes before being stored in guest-creation audit events for rate-limit enforcement. Raw client IP addresses are not persisted by this mechanism.
+- Guest-creation audit events store a deterministic SHA-256 digest of the client IP rather than its raw value. This is pseudonymization, not anonymity: candidate IP addresses can potentially be tested against the digest.
 
 ## Important limitations
 
