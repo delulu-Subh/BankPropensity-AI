@@ -31,7 +31,8 @@ def test_sqlite_upgrade_preserves_model_rows_and_foreign_key_integrity(tmp_path)
             (org_id, 'Migration Test', 'migration-test', created),
         )
         session.execute(
-            'INSERT INTO users (id, email, password_hash, display_name, password_changed_at, created_at) '
+            'INSERT INTO users '
+            '(id, email, password_hash, display_name, password_changed_at, created_at) '
             'VALUES (?, ?, ?, ?, ?, ?)',
             (user_id, 'migration@example.test', 'x' * 64, 'Migration User', created, created),
         )
@@ -42,12 +43,14 @@ def test_sqlite_upgrade_preserves_model_rows_and_foreign_key_integrity(tmp_path)
         )
         session.execute(
             'INSERT INTO datasets '
-            '(id, organization_id, created_by, filename, extension, object_key, row_count, column_count, status, created_at) '
+            '(id, organization_id, created_by, filename, extension, object_key, '
+            'row_count, column_count, status, created_at) '
             "VALUES (?, ?, ?, 'migration.csv', '.csv', ?, 1, 1, 'ready', ?)",
             (dataset_id, org_id, user_id, f'datasets/{dataset_id}/data.csv', created),
         )
         session.execute(
-            'INSERT INTO model_runs (id, organization_id, dataset_id, created_by, status, created_at) '
+            'INSERT INTO model_runs '
+            '(id, organization_id, dataset_id, created_by, status, created_at) '
             "VALUES (?, ?, ?, ?, 'succeeded', ?)",
             (model_id, org_id, dataset_id, user_id, created),
         )
