@@ -28,7 +28,6 @@ from bankpropensity.artifacts import (
     ArtifactIntegrityError,
     build_manifest,
     is_placeholder_secret,
-    sha256_file,
     verify_manifest,
 )
 
@@ -229,9 +228,8 @@ class Storage:
             csv_data = frame.to_csv(index=False).encode("utf-8")
             data_path = directory / "data.csv"
             self.write_secure_file(data_path, csv_data)
-            digest, size_bytes = sha256_file(data_path)
-            enriched_metadata["sha256"] = digest
-            enriched_metadata["size_bytes"] = size_bytes
+            enriched_metadata["sha256"] = hashlib.sha256(csv_data).hexdigest()
+            enriched_metadata["size_bytes"] = len(csv_data)
             self._write_json(directory / "metadata.json", enriched_metadata)
             return final_id
         except Exception:
@@ -264,8 +262,10 @@ class Storage:
                     "Could not read dataset dtype metadata for dataset_id=%s", dataset_id
                 )
         csv_data = self.read_secure_file(path, migrate_legacy=True)
-        if metadata is not None:
-            digest, size_bytes = sha256_file(path)
+        if metadata is not None and self.encryption_key is not None:
+            # Hash logical CSV content, not the ciphertext envelope on disk.
+            digest = hashlib.sha256(csv_data).hexdigest()
+            size_bytes = len(csv_data)
             if metadata.get("sha256") != digest or metadata.get("size_bytes") != size_bytes:
                 metadata["sha256"] = digest
                 metadata["size_bytes"] = size_bytes
@@ -283,11 +283,12 @@ class Storage:
         metadata_path = directory / "metadata.json"
         metadata = self._read_json(metadata_path, migrate_legacy=True)
         data_path = directory / "data.csv"
-        if data_path.is_file():
-            # Listing a dataset also upgrades its legacy CSV so old local workspaces
-            # do not leave customer records in plaintext after encryption is enabled.
-            self.read_secure_file(data_path, migrate_legacy=True)
-            digest, size_bytes = sha256_file(data_path)
+        if data_path.is_file() and self.encryption_key is not None:
+            # Listing a dataset also upgrades its legacy CSV but preserves the dry-run
+            # and read-only metadata contracts when encryption is not enabled.
+            csv_data = self.read_secure_file(data_path, migrate_legacy=True)
+            digest = hashlib.sha256(csv_data).hexdigest()
+            size_bytes = len(csv_data)
             if metadata.get("sha256") != digest or metadata.get("size_bytes") != size_bytes:
                 metadata["sha256"] = digest
                 metadata["size_bytes"] = size_bytes
