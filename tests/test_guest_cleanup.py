@@ -43,7 +43,8 @@ def test_expired_guest_cleanup_removes_files_and_leaves_disabled_tombstones(tmp_
         session.execute(
             'INSERT INTO datasets '
             '(id, organization_id, created_by, filename, extension, object_key, metadata, '
-            'metadata_schema_version, row_count, column_count, size_bytes, sha256, status, created_at) '
+            'metadata_schema_version, row_count, column_count, size_bytes, sha256, '
+            'status, created_at) '
             "VALUES (?, ?, ?, ?, '.csv', ?, '{}', 2, 1, 2, 20, NULL, 'ready', ?)",
             (dataset_id, org_id, user_id, 'guest.csv', f'datasets/{dataset_id}/data.csv', old),
         )
@@ -51,6 +52,10 @@ def test_expired_guest_cleanup_removes_files_and_leaves_disabled_tombstones(tmp_
     assert cleanup_expired_guest_workspaces(db, store, retention_hours=24) == 1
     assert not dataset_dir.exists()
     with db.transaction() as session:
-        assert session.scalar('SELECT COUNT(*) FROM datasets WHERE organization_id = ?', (org_id,)) == 0
+        remaining_datasets = session.scalar(
+            'SELECT COUNT(*) FROM datasets WHERE organization_id = ?',
+            (org_id,),
+        )
+        assert remaining_datasets == 0
         assert session.scalar('SELECT is_active FROM users WHERE id = ?', (user_id,)) == 0
         assert session.scalar('SELECT disabled_at FROM organizations WHERE id = ?', (org_id,))
