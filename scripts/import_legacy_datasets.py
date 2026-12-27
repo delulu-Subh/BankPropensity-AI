@@ -12,14 +12,12 @@ import hashlib
 import io
 import json
 import os
-import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from bankpropensity.auth import record_audit_event
-from bankpropensity.data.io import validate_and_sanitize_filename
-from bankpropensity.data.io import read_dataset
+from bankpropensity.data.io import read_dataset, validate_and_sanitize_filename
 from bankpropensity.data.profiling import profile_dataset
 from bankpropensity.db import Database, json_dumps, utcnow_iso
 from bankpropensity.storage import ID_PATTERN, Storage, _assert_no_symlink_ancestors
