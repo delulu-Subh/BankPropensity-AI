@@ -353,3 +353,38 @@ def test_subscription_target_is_not_excluded_as_a_predictor_label():
 
     assert bundle["excluded_outcome_columns"] == []
     assert "subscribed" not in bundle["input_columns"]
+
+
+def test_training_excludes_identifier_fields_and_parses_date_fields():
+    frame = make_frame(520)
+    frame["customer_id"] = [f"C-{index:05d}" for index in range(len(frame))]
+    frame["signup_date"] = (
+        pd.date_range("2022-01-01", periods=len(frame), freq="D").astype(str)
+    )
+
+    bundle = train_models(
+        frame,
+        "subscribed",
+        "yes",
+        scratch_epochs=250,
+        rf_estimators=25,
+    )
+
+    assert "customer_id" not in bundle["input_columns"]
+    assert "customer_id" in bundle["excluded_identifier_columns"]
+    assert "signup_date" in bundle["input_columns"]
+    assert bundle["date_columns"] == ["signup_date"]
+    assert "signup_date" in bundle["numeric_columns"]
+    assert "signup_date" not in bundle["categorical_columns"]
+    assert next(
+        field for field in bundle["feature_schema"] if field["name"] == "signup_date"
+    )["kind"] == "date"
+
+    scoring_frame = frame.drop(columns=["subscribed"]).head(8)
+    scored = score_frame(bundle, scoring_frame)
+    assert len(scored) == 8
+    assert scored["propensity_probability"].between(0, 1).all()
+
+    record = {str(column): value for column, value in scoring_frame.iloc[0].items()}
+    explanation = explain_record(bundle, record)
+    assert all(item["feature"] != "customer_id" for item in explanation["impacts"])
