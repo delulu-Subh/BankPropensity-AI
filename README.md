@@ -100,7 +100,7 @@ The included Docker Compose file is a reference single-node stack. Configure TLS
 
 - PostgreSQL RLS, role separation, migration execution, connection pooling and queue-function grants must be tested against a real PostgreSQL instance using the required superuser migration role, restricted web role and restricted worker role. The runtime performs fail-closed checks on these role attributes at startup.
 - Redis rate-limit outage behaviour must be validated against a real Redis/Valkey service.
-- Browser E2E and sustained load tests must be run in CI/staging; the included lightweight smoke test is not a 100,000-concurrent-user benchmark.
+- Sustained load, soak, failover, and 100,000-concurrent-user capacity tests still require a dedicated staging environment; the browser E2E workflow is not a capacity benchmark.
 - Local filesystem artifact storage is single-node only. Use encrypted tenant-aware object storage before horizontal scaling.
 - joblib/pickle deserialization remains a trust boundary. HMAC verification does not protect against compromise of the signing key or runtime.
 - SSO, MFA, self-service password reset, automated drift monitoring, formal fairness certification, and a full campaign ROI/uplift workflow are not implemented. Chronological/group validation and descriptive subgroup diagnostics are available but do not replace operational model governance.

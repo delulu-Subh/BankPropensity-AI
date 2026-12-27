@@ -110,7 +110,6 @@ The CI workflow builds the production Docker image, exercises upload/profile/del
 - Execute PostgreSQL migrations 0001-0009 and cross-tenant negative tests against the exact production PostgreSQL version and dedicated web/worker runtime roles. Existing web logins must be granted membership in `bankpropensity_web_runtime` before deploying this revision.
 - Validate Redis/Valkey outage handling and shared rate-limit behaviour.
 - Verify web and worker logins are distinct, the web login cannot execute cross-tenant queue functions, and the worker login can execute only the maintenance routines it requires.
-- Build and run the Docker image in CI.
 - Run browser E2E tests and repeatable load tests in staging.
 - Configure encrypted object storage before multi-replica deployment.
 - Establish backups, restore drills, retention/deletion, key rotation, alerting, and incident response.

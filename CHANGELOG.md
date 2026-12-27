@@ -18,8 +18,6 @@
 
 ## 2.3.18 — 2026-12-26 · Security and reliability remediation
 
-## 2.3.18 — 2026-12-26 · Security and reliability remediation
-
 - Normalize PostgreSQL datetime/UUID values at the database result boundary for template/API compatibility.
 - Fail readiness when the migration directory is missing or empty; include SQL migrations in wheel package data.
 - Strictly pre-validate every CSV row width, cell length, and row count before pandas parsing.
