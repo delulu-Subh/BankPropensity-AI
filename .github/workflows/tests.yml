@@ -201,6 +201,10 @@ jobs:
               curl --fail --silent http://127.0.0.1:8000/privacy >/dev/null
               curl --fail --silent http://127.0.0.1:8000/terms >/dev/null
               curl --fail --silent http://127.0.0.1:8000/ >/dev/null
+              if docker logs bankpropensity-demo-ci 2>&1 | grep -q "Control server error"; then
+                docker logs bankpropensity-demo-ci
+                exit 1
+              fi
               exit 0
             fi
             sleep 2

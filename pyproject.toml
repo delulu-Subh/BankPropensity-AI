@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "bankpropensity-ai"
-version = "2.3.20"
+version = "2.3.21"
 description = "Customer data profiling, propensity modelling, scoring, explainability, and reporting"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -22,7 +22,7 @@ dependencies = [
 
 [project.optional-dependencies]
 prod = [
-  "gunicorn>=23.0,<28",
+  "gunicorn>=25.1.0,<28",
   "psycopg[binary]>=3.2,<4",
   "psycopg-pool>=3.2,<4",
 ]
