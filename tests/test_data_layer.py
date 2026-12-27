@@ -110,7 +110,7 @@ def test_profile_detects_dates_separately_from_identifiers():
     assert "monthly_spend" in profile["numeric_columns"]
 
 
-def test_csv_reader_accepts_seekable_stream_without_seekable_method():
+def test_csv_reader_accepts_stream_without_readable_or_seekable_methods():
     class SeekableStreamProxy:
         """Expose seek/read methods while omitting the optional seekable() method."""
 
@@ -122,7 +122,7 @@ def test_csv_reader_accepts_seekable_stream_without_seekable_method():
                 raise AttributeError(name)
             return getattr(self._stream, name)
 
-    source = SeekableStreamProxy(b"age,outcome\\n25,yes\\n30,no\\n")
+    source = SeekableStreamProxy(b"age,outcome\n25,yes\n30,no\n")
 
     frame = read_dataset(source, "stream-without-seekable.csv")
 
