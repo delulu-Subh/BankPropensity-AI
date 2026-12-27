@@ -358,6 +358,59 @@ def load_authenticated_context(db: Database) -> dict[str, Any] | None:
     }
 
 
+def create_guest_workspace_context(db: Database) -> dict[str, Any]:
+    """Create an isolated anonymous workspace for one signed browser session."""
+    if db.backend != "sqlite":
+        raise RuntimeError("Anonymous guest workspaces are supported only with SQLite.")
+
+    organization_id = str(uuid.uuid4())
+    user_id = str(uuid.uuid4())
+    guest_key = uuid.uuid4().hex
+    email = f"guest+{guest_key}@guest.bankpropensity.invalid"
+    password_hash = hash_password(secrets.token_urlsafe(64))
+    now = utcnow_iso()
+    organization_name = "Private Guest Workspace"
+    organization_slug = f"guest-{guest_key[:24]}"
+
+    with db.transaction(org_id=organization_id, user_id=user_id, immediate=True) as s:
+        s.execute(
+            "INSERT INTO organizations (id, name, slug, created_at) VALUES (?, ?, ?, ?)",
+            (organization_id, organization_name, organization_slug, now),
+        )
+        s.execute(
+            "INSERT INTO users (id, email, password_hash, display_name, is_active, "
+            "password_changed_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (user_id, email, password_hash, "Guest", 1, now, now),
+        )
+        s.execute(
+            "INSERT INTO memberships (organization_id, user_id, role, created_at) "
+            "VALUES (?, ?, 'owner', ?)",
+            (organization_id, user_id, now),
+        )
+        record_audit_event(
+            s,
+            organization_id=organization_id,
+            actor_user_id=None,
+            action="workspace.guest_created",
+            resource_type="workspace",
+            resource_id=organization_id,
+            outcome="success",
+        )
+
+    return {
+        "user_id": user_id,
+        "email": email,
+        "display_name": "Guest",
+        "organization_id": organization_id,
+        "organization_name": organization_name,
+        "organization_slug": organization_slug,
+        "role": "owner",
+        "password_changed_at": now,
+        "session_version": 1,
+        "guest": True,
+    }
+
+
 def load_local_workspace_context(db: Database) -> dict[str, Any]:
     """Return a local SQLite workspace identity, provisioning a private owner if empty.
 

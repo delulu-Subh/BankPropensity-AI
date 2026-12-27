@@ -13,6 +13,8 @@ services:
     envVars:
       - key: BANKPROPENSITY_ENV
         value: demo
+      - key: BANKPROPENSITY_GUEST_ACCESS
+        value: "1"
       - key: BANKPROPENSITY_INSTANCE
         value: /var/lib/bankpropensity
       - key: BANKPROPENSITY_COOKIE_SECURE
@@ -27,12 +29,6 @@ services:
         value: INFO
       - key: BANKPROPENSITY_LOG_FORMAT
         value: json
-      - key: BANKPROPENSITY_DEMO_ADMIN_EMAIL
-        value: owner@bankpropensity-demo.invalid
-      - key: BANKPROPENSITY_DEMO_ADMIN_NAME
-        value: Demo Owner
-      - key: BANKPROPENSITY_DEMO_ADMIN_PASSWORD
-        generateValue: true
       - key: BANKPROPENSITY_SECRET_KEY
         generateValue: true
       - key: BANKPROPENSITY_ARTIFACT_SIGNING_KEY

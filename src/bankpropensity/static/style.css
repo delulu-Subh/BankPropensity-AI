@@ -1462,3 +1462,82 @@ td small {
 .stack-label-spaced { margin-top: 14px; }
 .error-actions { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
 .inline-form { display: inline; }
+
+
+/* Public utility / iLovePDF-inspired tool landing page */
+.guest-session {
+  display: inline-flex; align-items: center; padding: 6px 10px;
+  border: 1px solid #b9d6cd; border-radius: 999px; color: #18584a;
+  background: #edf7f3; font-size: 11px; font-weight: 700; white-space: nowrap;
+}
+.utility-hero {
+  display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(270px, 0.7fr);
+  align-items: center; gap: 42px; padding: clamp(28px, 5vw, 58px);
+  border: 1px solid #d5e0e3; border-radius: 18px; background: #fff; box-shadow: var(--shadow);
+}
+.utility-hero-copy h1 {
+  margin: 0 0 16px; max-width: 720px; font-size: clamp(34px, 5vw, 54px);
+  line-height: 1.08; letter-spacing: -1.8px;
+}
+.utility-hero-copy h1 em { color: var(--teal); font-style: normal; }
+.utility-hero-copy > p:not(.eyebrow):not(.utility-note) {
+  max-width: 600px; color: var(--muted); font-size: 16px; margin: 0 0 24px;
+}
+.utility-note { color: var(--muted); font-size: 12px; margin: 13px 0 0; }
+.utility-hero-panel {
+  padding: 24px; border: 1px solid var(--line-soft); border-radius: 14px; background: #f7fafb;
+}
+.workflow-step { display: flex; align-items: center; gap: 14px; }
+.workflow-step > span {
+  display: grid; place-items: center; width: 36px; height: 36px; flex: 0 0 36px;
+  border-radius: 10px; background: #e3f1ed; color: var(--teal); font: 700 12px var(--font-mono);
+}
+.workflow-step b, .workflow-step small { display: block; }
+.workflow-step b { font-size: 14px; }
+.workflow-step small { color: var(--muted); font-size: 12px; }
+.workflow-line { height: 19px; margin: 0 0 0 17px; border-left: 1px dashed #a8c5bd; }
+.tools-section { margin: 42px 0 26px; }
+.tools-heading {
+  display: flex; justify-content: space-between; align-items: flex-end; gap: 18px; margin: 0 0 16px;
+}
+.tools-heading h2 { margin: 0; font-size: 24px; letter-spacing: -0.5px; }
+.tool-count { color: var(--muted); font-size: 12px; }
+.tool-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+.tool-card {
+  position: relative; display: flex; min-height: 218px; flex-direction: column; align-items: flex-start;
+  padding: 22px; border: 1px solid var(--line); border-radius: 13px; background: #fff; color: var(--ink);
+  text-decoration: none; box-shadow: 0 4px 14px rgba(19, 40, 56, 0.035);
+  transition: border-color 0.15s ease, transform 0.15s ease, box-shadow 0.15s ease;
+}
+.tool-card:hover { border-color: #80aaa0; transform: translateY(-2px); box-shadow: var(--shadow); }
+.tool-card-featured { border-color: #8bb9ad; background: #f5faf8; }
+.tool-number { position: absolute; top: 20px; right: 20px; color: #82929a; font: 600 10px var(--font-mono); }
+.tool-card-icon {
+  display: grid; place-items: center; width: 42px; height: 42px; margin-bottom: 16px;
+  border-radius: 11px; background: #e7f2ee; color: var(--teal); font-size: 23px; font-weight: 700;
+}
+.tool-card h3 { margin: 0 0 7px; font-size: 16px; letter-spacing: -0.2px; }
+.tool-card p { margin: 0 0 18px; color: var(--muted); font-size: 13px; line-height: 1.5; }
+.tool-action {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%;
+  margin-top: auto; padding-top: 12px; border-top: 1px solid var(--line-soft);
+  color: var(--teal); font-size: 12px; font-weight: 700;
+}
+.utility-privacy {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px;
+  margin: 26px 0 34px; padding: 19px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line);
+}
+.utility-privacy > div { display: grid; gap: 3px; }
+.utility-privacy b { font-size: 12px; }
+.utility-privacy span { color: var(--muted); font-size: 12px; }
+@media (max-width: 850px) {
+  .utility-hero { grid-template-columns: 1fr; gap: 26px; }
+  .tool-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 600px) {
+  .topbar { align-items: flex-start; flex-direction: column; }
+  .topbar nav { gap: 12px; }
+  .utility-hero { padding: 26px 22px; }
+  .tool-grid, .utility-privacy { grid-template-columns: 1fr; }
+  .tools-heading { align-items: flex-start; flex-direction: column; }
+}

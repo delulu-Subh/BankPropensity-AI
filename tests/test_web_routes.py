@@ -252,3 +252,65 @@ def test_alternative_target_requires_explicit_confirmation_and_excludes_other_ou
     model_page = client.get(f"/models/{run_id}")
     assert model_page.status_code == 200
     assert b"subscribed were excluded" in model_page.data
+
+
+
+def test_public_guest_mode_has_no_login_gate_and_isolates_browser_workspaces(tmp_path):
+    app = create_app(
+        {
+            "TESTING": True,
+            "ENVIRONMENT": "demo",
+            "GUEST_ACCESS_ENABLED": True,
+            "CSRF_ENABLED": True,
+            "SECRET_KEY": "guest-test-secret-key-with-at-least-32-bytes",
+            "ARTIFACT_SIGNING_KEY": "guest-test-signing-key-with-at-least-32-bytes",
+            "DATA_ROOT": tmp_path,
+            "DATABASE_URL": f"sqlite:///{(tmp_path / 'guest.db').as_posix()}",
+            "AUTO_MIGRATE": True,
+        }
+    )
+    first_browser = app.test_client()
+    second_browser = app.test_client()
+
+    first_home = first_browser.get("/")
+    second_home = second_browser.get("/")
+    assert first_home.status_code == 200
+    assert second_home.status_code == 200
+    assert b"No sign-up" in first_home.data
+    assert b"Private guest session" in first_home.data
+
+    with first_browser.session_transaction() as first_session:
+        first_org = first_session["org_id"]
+        first_user = first_session["user_id"]
+        assert first_session["guest_workspace"] is True
+    with second_browser.session_transaction() as second_session:
+        second_org = second_session["org_id"]
+        second_user = second_session["user_id"]
+        assert second_session["guest_workspace"] is True
+
+    assert first_org != second_org
+    assert first_user != second_user
+    assert first_browser.get("/login").status_code == 302
+
+    upload_page = first_browser.get("/datasets/upload")
+    assert upload_page.status_code == 200
+    csrf_match = re.search(
+        r'name="csrf_token" value="([^"]+)"',
+        upload_page.get_data(as_text=True),
+    )
+    assert csrf_match
+    uploaded = first_browser.post(
+        "/datasets/upload",
+        data={
+            "csrf_token": csrf_match.group(1),
+            "file": (BytesIO(sample_csv()), "guest-private.csv"),
+        },
+        content_type="multipart/form-data",
+        follow_redirects=False,
+    )
+    assert uploaded.status_code == 302
+    dataset_url = uploaded.headers["Location"]
+    assert first_browser.get(dataset_url).status_code == 200
+
+    dataset_id = dataset_url.rstrip("/").split("/")[-1]
+    assert second_browser.get(f"/datasets/{dataset_id}").status_code == 404

@@ -1,19 +1,13 @@
 #!/usr/bin/env bash
-# Free Render portfolio deployment: ephemeral SQLite + local worker.
-# This profile is for demos only. Render's free filesystem is ephemeral.
+# Public free Render deployment: anonymous guest workspaces on ephemeral SQLite.
+# This profile is for portfolio demos only; Render's free filesystem is ephemeral.
 set -Eeuo pipefail
 
-: "${BANKPROPENSITY_DEMO_ADMIN_EMAIL:?Set BANKPROPENSITY_DEMO_ADMIN_EMAIL in Render}"
-: "${BANKPROPENSITY_DEMO_ADMIN_PASSWORD:?Set BANKPROPENSITY_DEMO_ADMIN_PASSWORD in Render}"
 : "${BANKPROPENSITY_SECRET_KEY:?Render must generate BANKPROPENSITY_SECRET_KEY}"
 : "${BANKPROPENSITY_ARTIFACT_SIGNING_KEY:?Render must generate BANKPROPENSITY_ARTIFACT_SIGNING_KEY}"
 
-if [[ "${#BANKPROPENSITY_DEMO_ADMIN_PASSWORD}" -lt 12 ]]; then
-  echo "BANKPROPENSITY_DEMO_ADMIN_PASSWORD must be at least 12 characters." >&2
-  exit 1
-fi
-
 export BANKPROPENSITY_ENV=demo
+export BANKPROPENSITY_GUEST_ACCESS=1
 export BANKPROPENSITY_INSTANCE="${BANKPROPENSITY_INSTANCE:-/var/lib/bankpropensity}"
 export BANKPROPENSITY_DATABASE_URL="sqlite:///${BANKPROPENSITY_INSTANCE}/bankpropensity.db"
 export BANKPROPENSITY_RATE_LIMIT_STORAGE_URI="${BANKPROPENSITY_RATE_LIMIT_STORAGE_URI:-memory://}"
@@ -22,12 +16,8 @@ export BANKPROPENSITY_TRUSTED_PROXIES="${BANKPROPENSITY_TRUSTED_PROXIES:-1}"
 
 mkdir -p "$BANKPROPENSITY_INSTANCE"
 
-echo "Initializing the demo workspace and owner account..."
-bankpropensity-cli bootstrap-dev \
-  --org-name "BankPropensity AI Demo" \
-  --email "$BANKPROPENSITY_DEMO_ADMIN_EMAIL" \
-  --name "${BANKPROPENSITY_DEMO_ADMIN_NAME:-Demo Owner}" \
-  --password-env BANKPROPENSITY_DEMO_ADMIN_PASSWORD
+echo "Applying database migrations for public guest workspaces..."
+bankpropensity-cli migrate
 
 worker_pid=""
 web_pid=""

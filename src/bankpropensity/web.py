@@ -43,6 +43,7 @@ from bankpropensity.artifacts import (
 )
 from bankpropensity.auth import (
     authenticate_user,
+    create_guest_workspace_context,
     hash_identifier_for_rate_limit,
     load_authenticated_context,
     load_local_workspace_context,
@@ -329,6 +330,25 @@ def request_context_setup() -> None:
             g.user = load_local_workspace_context(_db())
         else:
             g.user = load_authenticated_context(_db())
+            if g.user is None and current_app.config.get("GUEST_ACCESS_ENABLED"):
+                if _db().backend != "sqlite":
+                    abort(503, description="Guest workspaces are unavailable on this database.")
+                csrf_token = session.get("csrf_token")
+                guest = create_guest_workspace_context(_db())
+                session["user_id"] = guest["user_id"]
+                session["org_id"] = guest["organization_id"]
+                session["pw_changed_at"] = guest["password_changed_at"]
+                session["session_version"] = guest["session_version"]
+                session["guest_workspace"] = True
+                session.permanent = True
+                if csrf_token:
+                    session["csrf_token"] = csrf_token
+                g.user = {
+                    key: value for key, value in guest.items()
+                    if key not in {"password_changed_at", "session_version"}
+                }
+            elif g.user is not None and session.get("guest_workspace"):
+                g.user["guest"] = True
 
 
 @bp.app_context_processor
@@ -1607,6 +1627,7 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         METRICS_TOKEN=os.environ.get("BANKPROPENSITY_METRICS_TOKEN"),
         AUTO_MIGRATE=environment != "production",
         LOCAL_AUTO_AUTH=environment == "development",
+        GUEST_ACCESS_ENABLED=os.environ.get("BANKPROPENSITY_GUEST_ACCESS", "0") == "1",
         DATABASE_POOL_REQUIRED=environment == "production",
     )
     if test_config:
@@ -1687,6 +1708,11 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
     ):
         raise RuntimeError(
             "LOCAL_AUTO_AUTH is permitted only in development with a SQLite database."
+        )
+    if app.config.get("GUEST_ACCESS_ENABLED") and db.backend != "sqlite":
+        raise RuntimeError(
+            "GUEST_ACCESS_ENABLED requires SQLite; do not expose anonymous workspaces "
+            "through the PostgreSQL production role model."
         )
     if (
         app.config.get("DATABASE_POOL_REQUIRED")
