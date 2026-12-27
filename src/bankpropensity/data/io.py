@@ -6,7 +6,7 @@ import csv
 import re
 import zipfile
 from contextlib import contextmanager
-from io import StringIO, TextIOWrapper
+from io import StringIO, TextIOWrapper, UnsupportedOperation
 from pathlib import Path
 from typing import BinaryIO
 
@@ -58,9 +58,30 @@ def validate_and_sanitize_filename(raw_filename: str | None) -> tuple[str, str]:
 def _reset_source(source: str | Path | BinaryIO) -> None:
     if isinstance(source, (str, Path)):
         return
-    if not source.seekable():
+
+    # Some Python/Werkzeug upload streams implement seek() but omit seekable().
+    # Test the actual operation rather than requiring that optional capability method.
+    seekable = getattr(source, "seekable", None)
+    if callable(seekable):
+        try:
+            if not seekable():
+                raise DatasetReadError(
+                    "The uploaded file stream must support safe seeking."
+                )
+        except (OSError, ValueError, AttributeError, UnsupportedOperation) as exc:
+            raise DatasetReadError(
+                "The uploaded file stream must support safe seeking."
+            ) from exc
+
+    seek = getattr(source, "seek", None)
+    if not callable(seek):
         raise DatasetReadError("The uploaded file stream must support safe seeking.")
-    source.seek(0)
+    try:
+        seek(0)
+    except (OSError, ValueError, AttributeError, UnsupportedOperation) as exc:
+        raise DatasetReadError(
+            "The uploaded file stream must support safe seeking."
+        ) from exc
 
 
 def _check_csv_header(source: str | Path | BinaryIO) -> list[str]:
