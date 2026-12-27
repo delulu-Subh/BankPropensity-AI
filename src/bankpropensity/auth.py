@@ -416,8 +416,9 @@ def create_guest_workspace_context(
                     "Too many new demo sessions were created from this network. Try again later."
                 )
         s.execute(
-            "INSERT INTO organizations (id, name, slug, created_at) VALUES (?, ?, ?, ?)",
-            (organization_id, organization_name, organization_slug, now),
+            "INSERT INTO organizations (id, name, slug, created_at, last_activity_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (organization_id, organization_name, organization_slug, now, now),
         )
         s.execute(
             "INSERT INTO users (id, email, password_hash, display_name, is_active, "
