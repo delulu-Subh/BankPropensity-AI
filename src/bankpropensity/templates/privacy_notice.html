@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block title %}Privacy notice · BankPropensity AI{% endblock %}
+{% block content %}
+<header class="page-header">
+  <p class="eyebrow">PUBLIC DEMO TRANSPARENCY</p>
+  <h1>Privacy notice</h1>
+  <p>Effective 27 December 2026. This notice describes the current free portfolio demo, not a commercial or regulated data-processing service.</p>
+</header>
+<section class="panel">
+  <h2>What this service processes</h2>
+  <p>When you use the demo, the application receives the CSV/XLSX files you upload and processes their contents on the application server for validation, profiling, model training, customer scoring, and report generation. The service may retain the original uploaded file temporarily, dataset filename and metadata, aggregate profile statistics, trained model artifacts, job status, prediction results, and generated exports within your isolated guest workspace.</p>
+  <p>The demo also uses a signed browser-session cookie to reconnect you to that workspace. It does not require visitor registration or an email address. Clearing or losing the cookie may make the workspace inaccessible.</p>
+  <p>For abuse prevention, the application uses the client IP address for rate limiting and stores a deterministic SHA-256 hash of that address in guest-creation audit events. The hash is pseudonymous, not anonymous; a party with the relevant address range may be able to guess candidate IP addresses. The application audit record does not retain the raw IP field for new guest-creation events.</p>
+</section>
+<section class="panel">
+  <h2>Purpose and hosting</h2>
+  <p>Uploaded data is used to provide the functions you request and to maintain isolated guest workspaces, protect the public demo from abuse, and troubleshoot service failures. The public demo is hosted on Render in the Singapore region. The hosting provider may process connection and infrastructure metadata under its own service terms.</p>
+  <p>Uploaded datasets and derived artifacts are processed by the server; this is not client-only or end-to-end encrypted processing. HTTPS protects network transport to the hosted service, but the application does not encrypt uploaded files or SQLite database pages at rest.</p>
+</section>
+<section class="panel">
+  <h2>Retention and deletion</h2>
+  <p>Guest workspace retention is based on last browser activity. The application refreshes a last-activity timestamp for an active guest session. When a workspace has had no browser activity for 24 hours, the background worker disables it and removes uploaded dataset files, trained model files, generated exports, staged batch inputs, and job payload/result references. Cleanup runs periodically while the worker and service are operating.</p>
+  <p>Minimal audit history and database deletion-status metadata may remain after file cleanup. The free Render filesystem is ephemeral, so data may also be lost earlier after a restart, spin-down, or redeployment. There are no managed backups or restoration guarantees for demo workspaces.</p>
+  <p>You can delete datasets and models from within the application. Deletion removes the associated stored files when successful; minimal audit and status metadata may remain. The demo does not provide a guaranteed immediate-erasure workflow for every infrastructure log or backup copy.</p>
+</section>
+<section class="panel">
+  <h2>Do not submit sensitive data</h2>
+  <p>This is a public portfolio demonstration, not a production banking service, secure data room, or contracted processor. Do not upload bank customer records, personal information, credentials, confidential business data, payment details, regulated information, or any dataset that requires guaranteed confidentiality, retention, residency, or deletion controls.</p>
+</section>
+<section class="panel">
+  <h2>Contact and scope</h2>
+  <p>This is a personal open-source portfolio project, not a separately incorporated service. The project does not currently provide a dedicated private privacy-request channel, a data-processing agreement, a service-level agreement, or a formal support commitment. General project issues can be raised in the <a href="https://github.com/delulu-Subh/BankPropensity-AI/issues">public GitHub issue tracker</a>; do not post personal information, uploaded files, or confidential details there.</p>
+  <p>This notice is a plain-language description of the demo as currently configured. It is not legal advice or a representation that the service is suitable for processing personal or regulated data.</p>
+</section>
+{% endblock %}
