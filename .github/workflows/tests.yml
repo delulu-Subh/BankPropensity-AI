@@ -43,7 +43,8 @@ jobs:
       - name: Build the production Docker image
         run: docker build --pull --tag bankpropensity-ai:ci .
 
-  postgres-integration:    runs-on: ubuntu-latest
+  postgres-integration:
+    runs-on: ubuntu-latest
     services:
       postgres:
         image: postgres:16
