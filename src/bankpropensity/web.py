@@ -1814,7 +1814,11 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         and (effective_environment == "production" or app.config.get("GUEST_ACCESS_ENABLED"))
     ):
         encryption_key = app.config.get("STORAGE_ENCRYPTION_KEY")
-        if not isinstance(encryption_key, str) or len(encryption_key) < 32:
+        if (
+            not isinstance(encryption_key, str)
+            or len(encryption_key) < 32
+            or is_placeholder_secret(encryption_key)
+        ):
             raise RuntimeError(
                 "Production and public guest-demo deployments require "
                 "BANKPROPENSITY_STORAGE_ENCRYPTION_KEY with at least 32 characters."
