@@ -345,7 +345,6 @@ class Storage:
         *,
         run_id: str,
         organization_id: str,
-        directory: Path,
         artifact_path: Path,
         metadata_path: Path,
         manifest_path: Path,
@@ -439,7 +438,6 @@ class Storage:
                 self._resume_model_encryption_migration(
                     run_id=run_id,
                     organization_id=organization_id,
-                    directory=directory,
                     artifact_path=artifact_path,
                     metadata_path=metadata_path,
                     manifest_path=manifest_path,
@@ -481,7 +479,6 @@ class Storage:
                     self._resume_model_encryption_migration(
                         run_id=run_id,
                         organization_id=organization_id,
-                        directory=directory,
                         artifact_path=artifact_path,
                         metadata_path=metadata_path,
                         manifest_path=manifest_path,
