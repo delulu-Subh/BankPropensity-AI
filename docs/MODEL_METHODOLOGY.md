@@ -42,7 +42,7 @@ Each estimator is trained on training rows. The champion is selected by validati
 2. Scikit-learn LogisticRegression: reference implementation.
 3. RandomForestClassifier: nonlinear tree ensemble.
 
-The initial prototype uses fixed hyperparameters. No automated hyperparameter search is performed.
+The initial prototype uses fixed hyperparameters. No automated hyperparameter search is performed. Known post-contact fields, including call duration and result-after-call fields, are excluded from pre-contact predictors. This is a limited known-field safeguard, not a general-purpose leakage detector; review all features against the timestamp when a prediction would be made.
 
 ## Metrics and subgroup diagnostics
 
