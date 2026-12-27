@@ -55,6 +55,14 @@ def build_worker_dependencies() -> tuple[Database, Storage]:
         environment=environment,
         key_path=data_root / ".artifact-signing-key",
     )
+    encryption_key = os.environ.get("BANKPROPENSITY_STORAGE_ENCRYPTION_KEY")
+    if environment in {"production", "demo"} and (
+        not isinstance(encryption_key, str) or len(encryption_key) < 32
+    ):
+        raise RuntimeError(
+            "Production and public demo workers require "
+            "BANKPROPENSITY_STORAGE_ENCRYPTION_KEY with at least 32 characters."
+        )
     db = Database(
         db_url,
         require_tls=environment == "production",
@@ -69,7 +77,11 @@ def build_worker_dependencies() -> tuple[Database, Storage]:
         )
     if environment == "production":
         validate_postgres_runtime_role(db, worker=True)
-    return db, Storage(data_root, signing_key=signing_key)
+    return db, Storage(
+        data_root,
+        signing_key=signing_key,
+        encryption_key=encryption_key,
+    )
 
 
 def run_worker_loop(

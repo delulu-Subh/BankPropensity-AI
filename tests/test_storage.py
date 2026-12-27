@@ -58,3 +58,120 @@ def test_storage_rejects_parent_traversal_in_root_path(tmp_path):
 
     with pytest.raises(ArtifactIntegrityError, match="parent traversal"):
         _assert_no_symlink_ancestors(tmp_path / "safe" / ".." / "outside")
+
+
+
+def test_storage_encrypts_dataset_metadata_models_and_exports(tmp_path):
+    from bankpropensity.storage import STORAGE_ENCRYPTION_MAGIC
+
+    key = "storage-encryption-test-secret-0123456789"
+    signing_key = "model-signing-test-secret-0123456789"
+    store = Storage(tmp_path, signing_key=signing_key, encryption_key=key)
+    private_marker = "CUSTOMER-PRIVATE-MARKER-93726"
+    frame = pd.DataFrame({"customer_note": [private_marker], "subscribed": ["yes"]})
+    dataset_id = store.save_dataset(
+        frame, {"filename": "private.csv", "created_at": "2026-12-27T00:00:00Z"}
+    )
+    dataset_path = store.dataset_dir(dataset_id) / "data.csv"
+    metadata_path = store.dataset_dir(dataset_id) / "metadata.json"
+
+    assert dataset_path.read_bytes().startswith(STORAGE_ENCRYPTION_MAGIC)
+    assert metadata_path.read_bytes().startswith(STORAGE_ENCRYPTION_MAGIC)
+    assert private_marker.encode() not in dataset_path.read_bytes()
+    assert store.load_dataset(dataset_id).equals(frame)
+    assert store.dataset_metadata(dataset_id)["filename"] == "private.csv"
+
+    run_id = new_id()
+    manifest = store.save_model(
+        run_id,
+        {"sensitive_training_marker": private_marker},
+        {"target_column": "subscribed", "private_marker": private_marker},
+        organization_id="tenant-test",
+    )
+    assert manifest is not None
+    model_path = store.model_dir(run_id) / "model.joblib"
+    model_metadata_path = store.model_dir(run_id) / "metadata.json"
+    assert model_path.read_bytes().startswith(STORAGE_ENCRYPTION_MAGIC)
+    assert model_metadata_path.read_bytes().startswith(STORAGE_ENCRYPTION_MAGIC)
+    assert private_marker.encode() not in model_path.read_bytes()
+    assert store.load_model(run_id, organization_id="tenant-test") == {
+        "sensitive_training_marker": private_marker
+    }
+    assert store.model_metadata(run_id)["private_marker"] == private_marker
+
+    export_id = new_id()
+    export = f"private-export,{private_marker}\\n".encode()
+    export_path = store.save_export(export_id, ".csv", export)
+    assert export_path.read_bytes().startswith(STORAGE_ENCRYPTION_MAGIC)
+    assert private_marker.encode() not in export_path.read_bytes()
+    assert store.load_export(export_id, ".csv") == export
+
+
+def test_storage_rejects_wrong_encryption_key_and_modified_ciphertext(tmp_path):
+    from bankpropensity.artifacts import ArtifactIntegrityError
+
+    first = Storage(tmp_path, encryption_key="first-encryption-key-0123456789")
+    dataset_id = first.save_dataset(
+        pd.DataFrame({"customer": ["private"], "target": ["yes"]}),
+        {"filename": "private.csv"},
+    )
+    path = first.dataset_dir(dataset_id) / "data.csv"
+    second = Storage(tmp_path, encryption_key="second-encryption-key-0123456789")
+    with pytest.raises(ArtifactIntegrityError, match="authentication failed"):
+        second.load_dataset(dataset_id)
+
+    encrypted = bytearray(path.read_bytes())
+    encrypted[-1] ^= 0x01
+    path.write_bytes(encrypted)
+    with pytest.raises(ArtifactIntegrityError, match="authentication failed"):
+        first.load_dataset(dataset_id)
+
+
+def test_legacy_plaintext_dataset_is_migrated_on_read(tmp_path):
+    from bankpropensity.storage import STORAGE_ENCRYPTION_MAGIC
+
+    legacy = Storage(tmp_path)
+    dataset_id = legacy.save_dataset(
+        pd.DataFrame({"customer": ["legacy-private"], "target": ["yes"]}),
+        {"filename": "legacy.csv"},
+    )
+    data_path = legacy.dataset_dir(dataset_id) / "data.csv"
+    assert not data_path.read_bytes().startswith(STORAGE_ENCRYPTION_MAGIC)
+
+    encrypted = Storage(tmp_path, encryption_key="migration-encryption-key-0123456789")
+    loaded = encrypted.load_dataset(dataset_id)
+
+    assert loaded.loc[0, "customer"] == "legacy-private"
+    assert data_path.read_bytes().startswith(STORAGE_ENCRYPTION_MAGIC)
+
+
+def test_legacy_signed_model_is_verified_then_migrated_and_resigned(tmp_path):
+    from bankpropensity.storage import STORAGE_ENCRYPTION_MAGIC
+
+    signing_key = "legacy-model-signing-key-0123456789"
+    legacy = Storage(tmp_path, signing_key=signing_key)
+    run_id = new_id()
+    legacy.save_model(
+        run_id,
+        {"value": "legacy-private"},
+        {"target_column": "target"},
+        organization_id="tenant-test",
+    )
+    artifact_path = legacy.model_dir(run_id) / "model.joblib"
+    metadata_path = legacy.model_dir(run_id) / "metadata.json"
+    assert not artifact_path.read_bytes().startswith(STORAGE_ENCRYPTION_MAGIC)
+
+    encrypted = Storage(
+        tmp_path,
+        signing_key=signing_key,
+        encryption_key="legacy-model-encryption-key-0123456789",
+    )
+    assert encrypted.load_model(run_id, organization_id="tenant-test") == {
+        "value": "legacy-private"
+    }
+    assert artifact_path.read_bytes().startswith(STORAGE_ENCRYPTION_MAGIC)
+    assert metadata_path.read_bytes().startswith(STORAGE_ENCRYPTION_MAGIC)
+    # The rebuilt HMAC manifest remains verifiable on subsequent loads.
+    assert encrypted.load_model(run_id, organization_id="tenant-test") == {
+        "value": "legacy-private"
+    }
