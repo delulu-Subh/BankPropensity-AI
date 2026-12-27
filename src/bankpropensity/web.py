@@ -7,7 +7,6 @@ import hmac
 import json
 import os
 import secrets
-import shutil
 import time
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
@@ -124,6 +123,7 @@ def _storage() -> Storage:
         g.storage = Storage(
             current_app.config["DATA_ROOT"],
             signing_key=current_app.config["ARTIFACT_SIGNING_KEY"],
+            encryption_key=current_app.config["STORAGE_ENCRYPTION_KEY"],
         )
     return g.storage
 
@@ -1339,18 +1339,17 @@ def batch_score(run_id: str):
                 raise ValueError("Batch input storage path is not a regular directory.")
             staged_id = new_id()
             staged_path = staged_dir / f"{staged_id}{extension}"
-            with staged_path.open("wb") as handle:
-                shutil.copyfileobj(upload.stream, handle)
-            # Validate headers & bounds eagerly before enqueuing.
-            read_dataset(staged_path, display_name)
-            digest = hashlib.sha256()
-            with staged_path.open("rb") as staged_handle:
-                for chunk in iter(lambda: staged_handle.read(1024 * 1024), b""):
-                    digest.update(chunk)
+            staged_bytes = upload.stream.read()
+            if not staged_bytes:
+                raise DatasetReadError("The uploaded file is empty.")
+            # Validate in memory, then persist only the authenticated ciphertext.
+            read_dataset(BytesIO(staged_bytes), display_name)
+            digest = hashlib.sha256(staged_bytes).hexdigest()
+            _storage().write_secure_file(staged_path, staged_bytes)
             fingerprint_payload = {
                 "filename": display_name,
-                "sha256": digest.hexdigest(),
-                "size_bytes": staged_path.stat().st_size,
+                "sha256": digest,
+                "size_bytes": len(staged_bytes),
             }
             job = enqueue_job(
                 _db(),
@@ -1562,7 +1561,7 @@ def download_export(export_id: str):
         ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     }
     return send_file(
-        path,
+        BytesIO(_storage().read_secure_file(path, migrate_legacy=True)),
         mimetype=mimetype_map.get(extension, "application/octet-stream"),
         as_attachment=True,
         download_name=str(matched.get("download_name", f"export{extension}")),
@@ -1750,6 +1749,7 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
             or (None if environment == "production" else secrets.token_urlsafe(48))
         ),
         ARTIFACT_SIGNING_KEY=os.environ.get("BANKPROPENSITY_ARTIFACT_SIGNING_KEY"),
+        STORAGE_ENCRYPTION_KEY=os.environ.get("BANKPROPENSITY_STORAGE_ENCRYPTION_KEY"),
         DATA_ROOT=instance_root,
         DATABASE_URL=db_url,
         MAX_CONTENT_LENGTH=20 * 1024 * 1024,
@@ -1806,6 +1806,22 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         environment=str(app.config.get("ENVIRONMENT", environment)),
         key_path=Path(app.config["DATA_ROOT"]) / ".artifact-signing-key",
     )
+
+    effective_environment = str(app.config.get("ENVIRONMENT", environment))
+    if (
+        not app.testing
+        and (effective_environment == "production" or app.config.get("GUEST_ACCESS_ENABLED"))
+    ):
+        encryption_key = app.config.get("STORAGE_ENCRYPTION_KEY")
+        if (
+            not isinstance(encryption_key, str)
+            or len(encryption_key) < 32
+            or is_placeholder_secret(encryption_key)
+        ):
+            raise RuntimeError(
+                "Production and public guest-demo deployments require "
+                "BANKPROPENSITY_STORAGE_ENCRYPTION_KEY with at least 32 characters."
+            )
 
     if app.config.get("ENVIRONMENT") == "production":
         secret = app.config.get("SECRET_KEY")

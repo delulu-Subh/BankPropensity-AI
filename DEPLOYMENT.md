@@ -35,6 +35,7 @@ Production startup requires:
 | `BANKPROPENSITY_ENV` | `production` |
 | `BANKPROPENSITY_SECRET_KEY` | Secret-manager value, at least 32 characters |
 | `BANKPROPENSITY_ARTIFACT_SIGNING_KEY` | Separate secret-manager value, at least 32 characters |
+| `BANKPROPENSITY_STORAGE_ENCRYPTION_KEY` | Separate secret-manager value, at least 32 characters; keep stable and share with web and worker |
 | `BANKPROPENSITY_COOKIE_SECURE` | `1`; serve behind HTTPS |
 | `BANKPROPENSITY_TRUSTED_PROXIES` | Exact trusted hop count, `0`–`5` |
 | `BANKPROPENSITY_DATABASE_URL` | PostgreSQL DSN for the web-only restricted runtime login |
@@ -45,6 +46,8 @@ Production startup requires:
 | `BANKPROPENSITY_INSTANCE` | Persistent private single-node storage path |
 | `BANKPROPENSITY_MIGRATIONS_DIR` | Directory containing `sqlite/` and `postgres/` migration folders; Docker sets `/app/migrations` |
 | `BANKPROPENSITY_METRICS_TOKEN` | Optional scrape token for `/metrics` |
+
+`BANKPROPENSITY_STORAGE_ENCRYPTION_KEY` protects stored dataset CSVs/metadata, trained model artifacts/metadata, exports, and staged batch inputs using AES-256-GCM. It is a separate key from the Flask session and model-signing secrets and must be identical in the web and worker processes. Back it up in a secret manager. Loss of the key makes ciphertext unreadable; rotating it requires a controlled decrypt/re-encrypt procedure. The application does not encrypt SQLite database pages, so this is file-level encryption and not a complete database encryption-at-rest guarantee.
 
 `BANKPROPENSITY_ADMIN_DATABASE_URL` is for one-off CLI migration and provisioning commands only. Do not set it in the web/worker runtime. In production, `bankpropensity-cli` refuses to use the runtime DSN for administrative commands unless an admin DSN is supplied.
 

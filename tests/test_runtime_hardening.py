@@ -12,6 +12,8 @@ from bankpropensity.artifacts import (
     resolve_signing_key,
 )
 from bankpropensity.db import Database, DbSession, MigrationError, default_migrations_root
+from bankpropensity.web import create_app
+from bankpropensity.worker import build_worker_dependencies
 
 
 def test_development_signing_key_is_stable_across_process_initialization(tmp_path: Path) -> None:
@@ -232,3 +234,55 @@ def test_postgres_web_worker_identity_privileges_are_separated():
         "grant update (last_login_at, session_version) "
         "on users to bankpropensity_web_runtime"
     ) in normalized
+
+
+
+@pytest.mark.parametrize(
+    "encryption_key",
+    [
+        None,
+        "replace-with-random-string-at-least-32-characters",
+    ],
+)
+def test_public_guest_app_refuses_missing_or_placeholder_storage_key(
+    tmp_path: Path, encryption_key: str | None
+) -> None:
+    config = {
+        "ENVIRONMENT": "demo",
+        "TESTING": False,
+        "GUEST_ACCESS_ENABLED": True,
+        "SECRET_KEY": "public-demo-session-secret-value-0123456789",
+        "ARTIFACT_SIGNING_KEY": "public-demo-signing-secret-value-0123456789",
+        "STORAGE_ENCRYPTION_KEY": encryption_key,
+        "DATA_ROOT": tmp_path,
+        "DATABASE_URL": f"sqlite:///{(tmp_path / 'guest-key.db').as_posix()}",
+    }
+    with pytest.raises(RuntimeError, match="BANKPROPENSITY_STORAGE_ENCRYPTION_KEY"):
+        create_app(config)
+
+
+@pytest.mark.parametrize(
+    "encryption_key",
+    [
+        None,
+        "CHANGE_ME_storage_encryption_key_with_length",
+    ],
+)
+def test_public_demo_worker_refuses_missing_or_placeholder_storage_key(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    encryption_key: str | None,
+) -> None:
+    monkeypatch.setenv("BANKPROPENSITY_ENV", "demo")
+    monkeypatch.setenv("BANKPROPENSITY_INSTANCE", str(tmp_path))
+    monkeypatch.setenv(
+        "BANKPROPENSITY_ARTIFACT_SIGNING_KEY",
+        "public-demo-signing-secret-value-0123456789",
+    )
+    if encryption_key is None:
+        monkeypatch.delenv("BANKPROPENSITY_STORAGE_ENCRYPTION_KEY", raising=False)
+    else:
+        monkeypatch.setenv("BANKPROPENSITY_STORAGE_ENCRYPTION_KEY", encryption_key)
+
+    with pytest.raises(RuntimeError, match="BANKPROPENSITY_STORAGE_ENCRYPTION_KEY"):
+        build_worker_dependencies()

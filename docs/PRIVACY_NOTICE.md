@@ -16,13 +16,13 @@ The application uses the client's IP address for rate limiting and stores a dete
 
 Data is processed to provide the requested analytics, maintain workspace separation, prevent abuse, and troubleshoot failures. The public Render Blueprint is configured for the Singapore region. The hosting provider may separately process connection and infrastructure metadata under its own service terms.
 
-Uploaded data is processed on the server. HTTPS protects network transport to the hosted service, but the application does not encrypt uploaded files or SQLite database pages at rest.
+Uploaded data is processed on the server. HTTPS protects network transport to the hosted service. The application encrypts stored dataset contents and metadata, trained model artifacts and metadata, generated exports, and staged batch inputs using authenticated AES-256-GCM file encryption. The encryption key is separate from the session and model-signing keys and is shared by the web and worker processes. The key must remain available and stable; losing it makes encrypted files unreadable.
 
 ## Retention and deletion
 
 Guest retention is measured from last browser activity. The application refreshes a database-backed last-activity timestamp for active guest sessions. When a workspace has been inactive for 24 hours, the background worker disables it and removes the uploaded dataset files, model files, exports, staged batch inputs, and job payload/result references. Cleanup runs periodically while the demo worker is operating.
 
-Minimal append-only audit history and database deletion-status metadata may remain after file cleanup. The free Render filesystem is ephemeral; data may be lost earlier after spin-down, restart, or redeployment. No backup or restoration guarantee is provided.
+The SQLite database itself is not encrypted by the application and contains workspace identities, audit history, job metadata, and model/operational metadata. Minimal append-only audit history and database deletion-status metadata may remain after file cleanup. The free Render filesystem is ephemeral; data may be lost earlier after spin-down, restart, or redeployment. No backup or restoration guarantee is provided.
 
 Dataset/model delete actions remove associated stored files when successful. They do not promise immediate removal of all audit records, hosting logs, or infrastructure-level copies.
 

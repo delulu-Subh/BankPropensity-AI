@@ -33,5 +33,7 @@ services:
         generateValue: true
       - key: BANKPROPENSITY_ARTIFACT_SIGNING_KEY
         generateValue: true
+      - key: BANKPROPENSITY_STORAGE_ENCRYPTION_KEY
+        generateValue: true
       - key: PORT
         value: "8000"

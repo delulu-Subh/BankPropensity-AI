@@ -8,26 +8,35 @@ Deployment note:
 
 from __future__ import annotations
 
+import hashlib
+import hmac
+import io
 import json
 import logging
 import os
 import re
+import secrets
 import shutil
 import tempfile
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from bankpropensity.artifacts import (
     ArtifactIntegrityError,
     build_manifest,
-    sha256_file,
+    is_placeholder_secret,
+    sign_payload,
     verify_manifest,
 )
 
 ID_PATTERN = re.compile(r"^[a-f0-9]{32}$")
 LOCAL_ORG_PLACEHOLDER = "local"
+STORAGE_ENCRYPTION_MAGIC = b"BPSTOR1:"
+STORAGE_ENCRYPTION_AAD = b"BankPropensity-AI storage envelope v1"
 logger = logging.getLogger("bankpropensity.storage")
 
 
@@ -82,12 +91,27 @@ class Storage:
         root: str | Path,
         *,
         signing_key: str | None = None,
+        encryption_key: str | None = None,
     ) -> None:
         self.root = _assert_no_symlink_ancestors(Path(root))
         self.datasets = self.root / "datasets"
         self.models = self.root / "models"
         self.exports = self.root / "exports"
         self.signing_key = signing_key
+        if encryption_key is not None:
+            if (
+                not isinstance(encryption_key, str)
+                or len(encryption_key) < 32
+                or is_placeholder_secret(encryption_key)
+            ):
+                raise ArtifactIntegrityError(
+                    "Storage encryption key must contain at least 32 characters."
+                )
+            self.encryption_key = hashlib.sha256(
+                b"BankPropensity-AI storage key v1:" + encryption_key.encode("utf-8")
+            ).digest()
+        else:
+            self.encryption_key = None
         for path in (self.root, self.datasets, self.models, self.exports):
             _assert_not_symlink(path)
             path.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -105,6 +129,92 @@ class Storage:
             raise ValueError("Unsupported export extension.")
         return self.exports / f"{validate_id(export_id)}{safe_ext}"
 
+    def write_secure_file(self, path: str | Path, plaintext: bytes) -> Path:
+        """Atomically persist bytes using AES-256-GCM when a key is configured."""
+        target = Path(path)
+        _assert_not_symlink(target)
+        if not isinstance(plaintext, bytes):
+            raise TypeError("Secure storage accepts bytes only.")
+        payload = plaintext
+        if self.encryption_key is not None:
+            nonce = secrets.token_bytes(12)
+            ciphertext = AESGCM(self.encryption_key).encrypt(
+                nonce, plaintext, STORAGE_ENCRYPTION_AAD
+            )
+            payload = STORAGE_ENCRYPTION_MAGIC + nonce + ciphertext
+        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        temporary: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                dir=target.parent, prefix=".secure-", suffix=".tmp", delete=False
+            ) as handle:
+                temporary = Path(handle.name)
+                handle.write(payload)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary, target)
+            temporary = None
+            return target
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+
+    def read_secure_file(
+        self,
+        path: str | Path,
+        *,
+        migrate_legacy: bool = False,
+    ) -> bytes:
+        """Read an encrypted envelope, or upgrade legacy plaintext when requested."""
+        target = Path(path)
+        _assert_not_symlink(target)
+        if not target.is_file():
+            raise FileNotFoundError("Stored file was not found.")
+        payload = target.read_bytes()
+        if not payload.startswith(STORAGE_ENCRYPTION_MAGIC):
+            if migrate_legacy and self.encryption_key is not None:
+                self.write_secure_file(target, payload)
+            return payload
+        if self.encryption_key is None:
+            raise ArtifactIntegrityError(
+                "This file is encrypted. Configure BANKPROPENSITY_STORAGE_ENCRYPTION_KEY."
+            )
+        header_size = len(STORAGE_ENCRYPTION_MAGIC)
+        nonce = payload[header_size:header_size + 12]
+        ciphertext = payload[header_size + 12:]
+        if len(nonce) != 12 or not ciphertext:
+            raise ArtifactIntegrityError("Encrypted storage file has an invalid envelope.")
+        try:
+            return AESGCM(self.encryption_key).decrypt(
+                nonce, ciphertext, STORAGE_ENCRYPTION_AAD
+            )
+        except InvalidTag as exc:
+            raise ArtifactIntegrityError(
+                "Encrypted storage authentication failed; refusing to read modified data."
+            ) from exc
+
+    def _write_json(self, path: Path, payload: dict[str, Any]) -> None:
+        data = json.dumps(
+            payload, indent=2, ensure_ascii=False, default=_json_default
+        ).encode("utf-8")
+        self.write_secure_file(path, data)
+
+    def _read_json(
+        self, path: Path, *, migrate_legacy: bool = False
+    ) -> dict[str, Any]:
+        raw = self.read_secure_file(path, migrate_legacy=migrate_legacy)
+        try:
+            value = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ArtifactIntegrityError("Stored metadata could not be decoded.") from exc
+        if not isinstance(value, dict):
+            raise ArtifactIntegrityError("Stored metadata must contain a JSON object.")
+        return value
+
+    def write_metadata_file(self, path: str | Path, payload: dict[str, Any]) -> None:
+        """Persist JSON metadata using the same encryption policy as other stored files."""
+        self._write_json(Path(path), payload)
+
     def save_dataset(
         self,
         frame: pd.DataFrame,
@@ -117,36 +227,18 @@ class Storage:
         directory = self.dataset_dir(final_id)
         _assert_not_symlink(directory)
         directory.mkdir(mode=0o700, parents=True, exist_ok=False)
-        temporary: Path | None = None
         try:
             # Persist explicit column dtypes so string IDs like '00123' preserve leading zeros.
             dtypes_map = {str(col): str(dtype) for col, dtype in frame.dtypes.items()}
             enriched_metadata = {**metadata, "column_dtypes": dtypes_map}
-            with tempfile.NamedTemporaryFile(
-                mode="w",
-                encoding="utf-8",
-                newline="",
-                dir=directory,
-                prefix=".data-",
-                suffix=".tmp",
-                delete=False,
-            ) as handle:
-                temporary = Path(handle.name)
-                frame.to_csv(handle, index=False)
-                handle.flush()
-                os.fsync(handle.fileno())
-
+            csv_data = frame.to_csv(index=False).encode("utf-8")
             data_path = directory / "data.csv"
-            os.replace(temporary, data_path)
-            temporary = None
-            digest, size_bytes = sha256_file(data_path)
-            enriched_metadata["sha256"] = digest
-            enriched_metadata["size_bytes"] = size_bytes
-            self.atomic_json(directory / "metadata.json", enriched_metadata)
+            self.write_secure_file(data_path, csv_data)
+            enriched_metadata["sha256"] = hashlib.sha256(csv_data).hexdigest()
+            enriched_metadata["size_bytes"] = len(csv_data)
+            self._write_json(directory / "metadata.json", enriched_metadata)
             return final_id
         except Exception:
-            if temporary is not None:
-                temporary.unlink(missing_ok=True)
             shutil.rmtree(directory, ignore_errors=True)
             raise
 
@@ -159,11 +251,12 @@ class Storage:
         if not path.is_file():
             raise FileNotFoundError("Dataset was not found.")
         dtype_overrides: dict[str, Any] | None = None
+        metadata: dict[str, Any] | None = None
         meta_path = directory / "metadata.json"
         if meta_path.is_file():
             try:
-                meta = self.read_json(meta_path)
-                raw_dtypes = meta.get("column_dtypes")
+                metadata = self._read_json(meta_path, migrate_legacy=True)
+                raw_dtypes = metadata.get("column_dtypes")
                 if isinstance(raw_dtypes, dict):
                     dtype_overrides = {
                         str(col): str
@@ -174,13 +267,39 @@ class Storage:
                 logger.warning(
                     "Could not read dataset dtype metadata for dataset_id=%s", dataset_id
                 )
-        return pd.read_csv(path, dtype=dtype_overrides or None, low_memory=False)
+        csv_data = self.read_secure_file(path, migrate_legacy=True)
+        if metadata is not None and self.encryption_key is not None:
+            # Hash logical CSV content, not the ciphertext envelope on disk.
+            digest = hashlib.sha256(csv_data).hexdigest()
+            size_bytes = len(csv_data)
+            if metadata.get("sha256") != digest or metadata.get("size_bytes") != size_bytes:
+                metadata["sha256"] = digest
+                metadata["size_bytes"] = size_bytes
+                self._write_json(meta_path, metadata)
+        return pd.read_csv(
+            io.BytesIO(csv_data),
+            dtype=dtype_overrides or None,
+            low_memory=False,
+        )
 
     def dataset_metadata(self, dataset_id: str) -> dict[str, Any]:
         directory = self.dataset_dir(dataset_id)
         _assert_not_symlink(self.datasets)
         _assert_not_symlink(directory)
-        return self.read_json(directory / "metadata.json")
+        metadata_path = directory / "metadata.json"
+        metadata = self._read_json(metadata_path, migrate_legacy=True)
+        data_path = directory / "data.csv"
+        if data_path.is_file() and self.encryption_key is not None:
+            # Listing a dataset also upgrades its legacy CSV but preserves the dry-run
+            # and read-only metadata contracts when encryption is not enabled.
+            csv_data = self.read_secure_file(data_path, migrate_legacy=True)
+            digest = hashlib.sha256(csv_data).hexdigest()
+            size_bytes = len(csv_data)
+            if metadata.get("sha256") != digest or metadata.get("size_bytes") != size_bytes:
+                metadata["sha256"] = digest
+                metadata["size_bytes"] = size_bytes
+                self._write_json(metadata_path, metadata)
+        return metadata
 
     def save_model(
         self,
@@ -198,20 +317,13 @@ class Storage:
         directory.mkdir(mode=0o700, parents=True, exist_ok=False)
         temporary: Path | None = None
         try:
-            with tempfile.NamedTemporaryFile(
-                dir=directory, prefix=".model-", suffix=".joblib.tmp", delete=False
-            ) as handle:
-                temporary = Path(handle.name)
-
-            joblib.dump(bundle, temporary, compress=3)
-            with temporary.open("rb+") as handle:
-                os.fsync(handle.fileno())
+            artifact_buffer = io.BytesIO()
+            joblib.dump(bundle, artifact_buffer, compress=3)
             artifact_path = directory / "model.joblib"
-            os.replace(temporary, artifact_path)
-            temporary = None
+            self.write_secure_file(artifact_path, artifact_buffer.getvalue())
 
             metadata_path = directory / "metadata.json"
-            self.atomic_json(metadata_path, metadata)
+            self._write_json(metadata_path, metadata)
 
             manifest: dict[str, Any] | None = None
             if self.signing_key:
@@ -222,6 +334,8 @@ class Storage:
                     metadata_path=metadata_path,
                     signing_key=self.signing_key,
                 )
+                # The manifest contains integrity metadata, not customer records.
+                # Keep it readable so it can verify encrypted artifact/metadata files.
                 self.atomic_json(directory / "manifest.json", manifest)
             return manifest
         except Exception:
@@ -229,6 +343,77 @@ class Storage:
                 temporary.unlink(missing_ok=True)
             shutil.rmtree(directory, ignore_errors=True)
             raise
+
+    def _resume_model_encryption_migration(
+        self,
+        *,
+        run_id: str,
+        organization_id: str,
+        artifact_path: Path,
+        metadata_path: Path,
+        manifest_path: Path,
+        marker_path: Path,
+    ) -> None:
+        """Resume an interrupted legacy-model conversion from a signed progress marker."""
+        if not self.encryption_key or not self.signing_key:
+            raise ArtifactIntegrityError(
+                "Both storage-encryption and artifact-signing keys are required "
+                "to resume model encryption."
+            )
+        _assert_not_symlink(marker_path)
+        _assert_not_symlink(manifest_path)
+        marker = self._read_json(marker_path)
+        signature = marker.pop("signature", None)
+        if (
+            marker.get("version") != 1
+            or marker.get("run_id") != run_id
+            or marker.get("organization_id") != organization_id
+            or not isinstance(signature, str)
+            or not hmac.compare_digest(signature, sign_payload(marker, self.signing_key))
+        ):
+            raise ArtifactIntegrityError(
+                "Model encryption migration marker is invalid or belongs to another tenant."
+            )
+
+        for target, checksum_field in (
+            (artifact_path, "artifact_sha256"),
+            (metadata_path, "metadata_sha256"),
+        ):
+            _assert_not_symlink(target)
+            raw = target.read_bytes()
+            plaintext = (
+                self.read_secure_file(target)
+                if raw.startswith(STORAGE_ENCRYPTION_MAGIC)
+                else raw
+            )
+            if not hmac.compare_digest(
+                hashlib.sha256(plaintext).hexdigest(),
+                str(marker.get(checksum_field, "")),
+            ):
+                raise ArtifactIntegrityError(
+                    "A legacy model file changed during encryption migration; "
+                    "refusing to resume."
+                )
+            if not raw.startswith(STORAGE_ENCRYPTION_MAGIC):
+                self.write_secure_file(target, plaintext)
+
+        manifest = build_manifest(
+            run_id=run_id,
+            organization_id=organization_id,
+            artifact_path=artifact_path,
+            metadata_path=metadata_path,
+            signing_key=self.signing_key,
+        )
+        self.atomic_json(manifest_path, manifest)
+        verify_manifest(
+            manifest_path=manifest_path,
+            artifact_path=artifact_path,
+            metadata_path=metadata_path,
+            expected_run_id=run_id,
+            expected_organization_id=organization_id,
+            signing_key=self.signing_key,
+        )
+        marker_path.unlink(missing_ok=True)
 
     def load_model(
         self,
@@ -249,11 +434,73 @@ class Storage:
         if not artifact_path.is_file():
             raise FileNotFoundError("Model run was not found.")
 
-        if require_signature:
-            if not self.signing_key:
-                raise ArtifactIntegrityError(
-                    "Artifact signing key is not configured; refusing to deserialize model."
+        if require_signature and not self.signing_key:
+            raise ArtifactIntegrityError(
+                "Artifact signing key is not configured; refusing to deserialize model."
+            )
+
+        if self.encryption_key is not None:
+            marker_path = directory / ".encryption-migration.json"
+            if marker_path.is_file():
+                self._resume_model_encryption_migration(
+                    run_id=run_id,
+                    organization_id=organization_id,
+                    artifact_path=artifact_path,
+                    metadata_path=metadata_path,
+                    manifest_path=manifest_path,
+                    marker_path=marker_path,
                 )
+            else:
+                artifact_raw = artifact_path.read_bytes()
+                metadata_raw = metadata_path.read_bytes()
+                artifact_is_encrypted = artifact_raw.startswith(STORAGE_ENCRYPTION_MAGIC)
+                metadata_is_encrypted = metadata_raw.startswith(STORAGE_ENCRYPTION_MAGIC)
+                if not artifact_is_encrypted or not metadata_is_encrypted:
+                    if not self.signing_key:
+                        raise ArtifactIntegrityError(
+                            "A signing key is required to migrate legacy model files to encryption."
+                        )
+                    # Verify the old manifest before recording migration state or touching files.
+                    verify_manifest(
+                        manifest_path=manifest_path,
+                        artifact_path=artifact_path,
+                        metadata_path=metadata_path,
+                        expected_run_id=run_id,
+                        expected_organization_id=organization_id,
+                        signing_key=self.signing_key,
+                    )
+                    marker_body = {
+                        "version": 1,
+                        "run_id": run_id,
+                        "organization_id": organization_id,
+                        "artifact_sha256": hashlib.sha256(artifact_raw).hexdigest(),
+                        "metadata_sha256": hashlib.sha256(metadata_raw).hexdigest(),
+                    }
+                    self.atomic_json(
+                        marker_path,
+                        {
+                            **marker_body,
+                            "signature": sign_payload(marker_body, self.signing_key),
+                        },
+                    )
+                    self._resume_model_encryption_migration(
+                        run_id=run_id,
+                        organization_id=organization_id,
+                        artifact_path=artifact_path,
+                        metadata_path=metadata_path,
+                        manifest_path=manifest_path,
+                        marker_path=marker_path,
+                    )
+            if require_signature:
+                verify_manifest(
+                    manifest_path=manifest_path,
+                    artifact_path=artifact_path,
+                    metadata_path=metadata_path,
+                    expected_run_id=run_id,
+                    expected_organization_id=organization_id,
+                    signing_key=self.signing_key,
+                )
+        elif require_signature:
             verify_manifest(
                 manifest_path=manifest_path,
                 artifact_path=artifact_path,
@@ -262,33 +509,28 @@ class Storage:
                 expected_organization_id=organization_id,
                 signing_key=self.signing_key,
             )
-        return joblib.load(artifact_path)
+
+        return joblib.load(io.BytesIO(self.read_secure_file(artifact_path)))
 
     def model_metadata(self, run_id: str) -> dict[str, Any]:
         _assert_not_symlink(self.models)
         directory = self.model_dir(run_id)
         _assert_not_symlink(directory)
-        return self.read_json(directory / "metadata.json")
+        # Do not migrate this file independently: the model HMAC covers its on-disk bytes.
+        return self._read_json(directory / "metadata.json")
 
     def save_export(self, export_id: str, extension: str, data: bytes) -> Path:
         _assert_not_symlink(self.exports)
         path = self.export_path(export_id, extension)
         _assert_not_symlink(path)
-        temporary: Path | None = None
-        try:
-            with tempfile.NamedTemporaryFile(
-                dir=self.exports, prefix=".export-", suffix=".tmp", delete=False
-            ) as handle:
-                temporary = Path(handle.name)
-                handle.write(data)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(temporary, path)
-            temporary = None
-            return path
-        finally:
-            if temporary is not None:
-                temporary.unlink(missing_ok=True)
+        self.write_secure_file(path, data)
+        return path
+
+    def load_export(self, export_id: str, extension: str) -> bytes:
+        """Read a generated export, transparently migrating legacy plaintext files."""
+        return self.read_secure_file(
+            self.export_path(export_id, extension), migrate_legacy=True
+        )
 
     def delete_dataset_files(self, dataset_id: str) -> None:
         _assert_not_symlink(self.datasets)

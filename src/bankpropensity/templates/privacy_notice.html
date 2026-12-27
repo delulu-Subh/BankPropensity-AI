@@ -15,7 +15,8 @@
 <section class="panel">
   <h2>Purpose and hosting</h2>
   <p>Uploaded data is used to provide the functions you request and to maintain isolated guest workspaces, protect the public demo from abuse, and troubleshoot service failures. The public demo is hosted on Render in the Singapore region. The hosting provider may process connection and infrastructure metadata under its own service terms.</p>
-  <p>Uploaded datasets and derived artifacts are processed by the server; this is not client-only or end-to-end encrypted processing. HTTPS protects network transport to the hosted service, but the application does not encrypt uploaded files or SQLite database pages at rest.</p>
+  <p>Uploaded datasets and derived artifacts are processed by the server; this is not client-only or end-to-end encrypted processing. HTTPS protects network transport to the hosted service. The application encrypts stored dataset contents and metadata, trained model artifacts and metadata, generated exports, and staged batch inputs using authenticated AES-256-GCM file encryption. The separate storage key is shared by the web and worker processes and must remain stable; losing it makes encrypted files unreadable.</p>
+  <p>The SQLite database itself is not encrypted by the application. It contains workspace identities, audit history, job metadata, and model/operational metadata. File encryption is not a complete database encryption-at-rest guarantee.</p>
 </section>
 <section class="panel">
   <h2>Retention and deletion</h2>

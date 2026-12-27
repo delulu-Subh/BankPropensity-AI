@@ -20,6 +20,10 @@ The public demo uses SQLite and an anonymous guest workspace per browser session
 
 Guest workspace data is scheduled for deletion after 24 hours without browser activity while the demo worker is running. Guest requests refresh a database-backed last-activity timestamp, and cleanup rechecks it under a database write lock before disabling the workspace. Cleanup removes dataset files, model artifacts, exports, staged batch inputs, and job payload/result references; minimal append-only audit history and deletion-status metadata remain. Render's free filesystem is ephemeral, so demo data can disappear earlier after a restart, spin-down, or redeploy. In-memory rate-limit state is not durable across process restarts.
 
+Uploaded CSV contents, dataset metadata, trained model artifacts, model metadata, generated exports, and staged batch inputs are now encrypted with authenticated AES-256-GCM file envelopes using a separate `BANKPROPENSITY_STORAGE_ENCRYPTION_KEY`, shared by the web process and worker. Legacy plaintext files are migrated when accessed; legacy model manifests are verified before files are encrypted and manifests re-signed. The key must remain stable and safely backed up. Losing the key makes encrypted files unreadable; key rotation requires a controlled re-encryption procedure.
+
+**The SQLite database file itself is not encrypted by this application.** Database pages can contain workspace identities, audit history, job metadata, and model/operational metadata. File encryption is not a complete database encryption-at-rest or data-residency guarantee. Render's free filesystem is also ephemeral and has no backup/restore guarantee.
+
 The demo is for synthetic or non-sensitive data only. Do not upload real bank records, personal information, confidential business data, credentials, or regulated datasets.
 
 ### Production architecture

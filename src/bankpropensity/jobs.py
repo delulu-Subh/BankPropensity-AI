@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import logging
 import re
 import threading
@@ -484,7 +485,10 @@ def _execute_job_inner(
             display_name = str(payload.get("filename", "batch.csv"))
             _update_job_progress(db, organization_id=org_id, job_id=job_id, progress=15)
             bundle = store.load_model(run_id, organization_id=org_id, require_signature=True)
-            frame = read_dataset(input_path, display_name)
+            frame = read_dataset(
+                io.BytesIO(store.read_secure_file(input_path, migrate_legacy=True)),
+                display_name,
+            )
             _update_job_progress(db, organization_id=org_id, job_id=job_id, progress=55)
             scored = score_frame(bundle, frame)
             export_id = new_id()

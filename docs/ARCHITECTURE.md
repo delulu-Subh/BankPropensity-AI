@@ -43,9 +43,11 @@ The result bundle includes the fitted preprocessor and estimators so inference a
 
 All data/model/job/report routes require an authenticated user and organization-scoped authorization. PostgreSQL production deployments use RLS and a runtime role without `BYPASSRLS`. SQLite is used for local development, tests, and the disposable public guest demo; it does not provide database-level RLS. The demo adds guest creation budgets and periodic 24-hour cleanup, but remains ephemeral and is not production hosting.
 
+Dataset CSVs and metadata, model artifacts and metadata, generated exports, and staged batch inputs are encrypted as AES-256-GCM envelopes by the storage adapter. The storage-encryption key is independent of the Flask session and model-signing keys, and must be shared between web and worker processes. The SQLite database file itself is not application-encrypted; encrypted file payloads do not protect the database pages that contain operational metadata.
+
 Model artifacts are written by the application and verified against a signed manifest before joblib deserialization. The HMAC signing key must remain separate from the artifact store. Local development stores a persistent key under `instance/`; production must use an external secret manager.
 
-The included filesystem backend is single-node. Multi-replica production requires an encrypted object-storage implementation and explicit lifecycle, backup, restore, and access-control policies.
+The included filesystem backend is single-node. Multi-replica production requires a tenant-aware encrypted object-storage implementation and explicit lifecycle, backup, restore, and access-control policies. The free Render filesystem is ephemeral and does not provide backups or restore guarantees.
 
 ## Background job model
 
