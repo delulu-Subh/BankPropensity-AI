@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.3.20 — 2026-12-27 · Encrypted file storage
+
+- Encrypt dataset CSV contents and metadata, trained model artifacts and metadata, generated exports, and staged batch-scoring inputs with authenticated AES-256-GCM envelopes.
+- Require a separately generated storage-encryption key in public demo and production web/worker processes; share the same key across web and worker.
+- Verify legacy model HMAC manifests before encrypting old model files, then rebuild the manifest against the encrypted payloads.
+- Transparently migrate legacy dataset and export files on access; keep the SQLite database itself explicitly outside the application file-encryption claim.
+- Add regression tests for ciphertext privacy, wrong-key rejection, tamper detection, and legacy dataset/model migration.
+- Align the Docker health probe with the Render readiness endpoint.
+
 ## 2.3.19 — 2026-12-27 · Commercial-readiness remediation
 
 - Add forward-only SQLite and PostgreSQL migrations allowing model runs to enter the recoverable deleting state; fix dataset and model deletion workflows.
