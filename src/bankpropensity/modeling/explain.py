@@ -30,6 +30,7 @@ def explain_record(
         bundle["numeric_columns"],
         bundle["categorical_columns"],
         bundle.get("boolean_columns"),
+        bundle.get("date_columns"),
     )
     transformed = np.asarray(bundle["preprocessor"].transform(row), dtype=float)
     probability = float(estimator.predict_proba(transformed)[0, 1])
