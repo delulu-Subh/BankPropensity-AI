@@ -426,6 +426,19 @@ def test_cost_threshold_uses_explicit_validation_error_costs():
     assert low_false_positive_cost <= high_false_positive_cost
 
 
+def test_expected_cost_threshold_can_choose_all_negative_for_exact_one_scores():
+    y = np.array([0, 1, 1])
+    probabilities = np.array([1.0, 1.0, 1.0])
+    threshold = select_cost_threshold(
+        y,
+        probabilities,
+        false_positive_cost=1.0,
+        false_negative_cost=0.0,
+    )
+    assert threshold > 1.0
+    assert not np.any(probabilities >= threshold)
+
+
 def test_date_parser_handles_mixed_formats_and_numeric_timestamp_units():
     values = pd.Series(
         [
