@@ -7,6 +7,7 @@ import re
 import secrets
 import uuid
 from collections.abc import Callable
+from datetime import datetime, timedelta, timezone
 from functools import wraps
 from typing import Any
 
@@ -39,6 +40,10 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$")
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 MIN_PASSWORD_LENGTH = 12
+
+
+class GuestWorkspaceRateLimitError(RuntimeError):
+    """Raised when anonymous workspace creation exceeds its abuse-control budget."""
 
 
 def hash_password(password: str) -> str:
@@ -296,12 +301,14 @@ def record_audit_event(
         for k, v in (details or {}).items()
         if str(k).lower() not in {"password", "password_hash", "token", "secret", "rows", "record"}
     }
-    ip_value = source_ip if (source_ip and len(source_ip) <= 64) else None
+    # Store a one-way identifier in a dedicated text column. PostgreSQL's legacy
+    # source_ip column is inet and must remain NULL for hashed values.
+    source_ip_hash = hashlib.sha256(source_ip.encode("utf-8")).hexdigest() if source_ip else None
     db_session.execute(
         "INSERT INTO audit_events "
         "(organization_id, actor_user_id, action, resource_type, resource_id, "
-        "outcome, request_id, source_ip, details, created_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "outcome, request_id, source_ip, source_ip_hash, details, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             organization_id,
             actor_user_id,
@@ -310,7 +317,8 @@ def record_audit_event(
             resource_id[:128] if resource_id else None,
             outcome if outcome in {"success", "denied", "failure"} else "failure",
             request_id[:64] if request_id else None,
-            ip_value,
+            None,
+            source_ip_hash,
             json_dumps(safe_details),
             utcnow_iso(),
         ),
@@ -358,8 +366,14 @@ def load_authenticated_context(db: Database) -> dict[str, Any] | None:
     }
 
 
-def create_guest_workspace_context(db: Database) -> dict[str, Any]:
-    """Create an isolated anonymous workspace for one signed browser session."""
+def create_guest_workspace_context(
+    db: Database, *, source_ip: str | None = None
+) -> dict[str, Any]:
+    """Create an isolated anonymous workspace for one signed browser session.
+
+    The database-backed budget is deliberately independent of the browser cookie,
+    so clearing cookies cannot reset guest-creation limits. This path is SQLite-only.
+    """
     if db.backend != "sqlite":
         raise RuntimeError("Anonymous guest workspaces are supported only with SQLite.")
 
@@ -373,9 +387,38 @@ def create_guest_workspace_context(db: Database) -> dict[str, Any]:
     organization_slug = f"guest-{guest_key[:24]}"
 
     with db.transaction(org_id=organization_id, user_id=user_id, immediate=True) as s:
+        window_start = (
+            datetime.now(timezone.utc) - timedelta(hours=1)
+        ).isoformat()
+        global_count = int(
+            s.scalar(
+                "SELECT COUNT(*) FROM audit_events "
+                "WHERE action = 'workspace.guest_created' AND created_at >= ?",
+                (window_start,),
+            ) or 0
+        )
+        if global_count >= 200:
+            raise GuestWorkspaceRateLimitError(
+                "The public demo has reached its guest-session capacity. Try again later."
+            )
+        if source_ip:
+            source_ip_hash = hashlib.sha256(source_ip.encode("utf-8")).hexdigest()
+            ip_count = int(
+                s.scalar(
+                    "SELECT COUNT(*) FROM audit_events "
+                    "WHERE action = 'workspace.guest_created' AND source_ip_hash = ? "
+                    "AND created_at >= ?",
+                    (source_ip_hash, window_start),
+                ) or 0
+            )
+            if ip_count >= 10:
+                raise GuestWorkspaceRateLimitError(
+                    "Too many new demo sessions were created from this network. Try again later."
+                )
         s.execute(
-            "INSERT INTO organizations (id, name, slug, created_at) VALUES (?, ?, ?, ?)",
-            (organization_id, organization_name, organization_slug, now),
+            "INSERT INTO organizations (id, name, slug, created_at, last_activity_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (organization_id, organization_name, organization_slug, now, now),
         )
         s.execute(
             "INSERT INTO users (id, email, password_hash, display_name, is_active, "
@@ -395,6 +438,7 @@ def create_guest_workspace_context(db: Database) -> dict[str, Any]:
             resource_type="workspace",
             resource_id=organization_id,
             outcome="success",
+            source_ip=source_ip,
         )
 
     return {

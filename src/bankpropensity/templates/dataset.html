@@ -117,6 +117,55 @@
           <span>I understand this is a different prediction objective, not customer subscription propensity.</span>
         </span>
       </label>
+      <label for="split-strategy">Validation strategy
+        <select name="split_strategy" id="split-strategy">
+          <option value="random" {% if form_values.get('split_strategy', 'random') == 'random' %}selected{% endif %}>Stratified random split</option>
+          <option value="time" {% if form_values.get('split_strategy') == 'time' %}selected{% endif %}>Chronological / out-of-time split</option>
+          <option value="group" {% if form_values.get('split_strategy') == 'group' %}selected{% endif %}>Customer/group-disjoint split</option>
+        </select>
+        <small>Use chronological validation for future campaigns and group validation when customers have repeated rows.</small>
+      </label>
+      <label for="time-column">Date column (required for chronological split)
+        <select name="time_column" id="time-column">
+          <option value="">Select date field</option>
+          {% for name in metadata.profile.date_columns|default([]) %}
+            <option value="{{ name }}" {% if form_values.get('time_column') == name %}selected{% endif %}>{{ name }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label for="group-column">Customer/group column (required for grouped split)
+        <select name="group_column" id="group-column">
+          <option value="">Select customer/group field</option>
+          {% for column in metadata.profile.columns %}
+            {% if column.identifier_like or column.unique_pct >= 50 %}
+              <option value="{{ column.name }}" {% if form_values.get('group_column') == column.name %}selected{% endif %}>{{ column.name }}</option>
+            {% endif %}
+          {% endfor %}
+        </select>
+      </label>
+      <label for="subgroup-column">Optional subgroup diagnostics
+        <select name="subgroup_column" id="subgroup-column">
+          <option value="">Do not calculate subgroup metrics</option>
+          {% for column in metadata.profile.columns %}
+            {% if column.name != chosen_target and column.unique > 1 and column.unique <= 20 %}
+              <option value="{{ column.name }}" {% if form_values.get('subgroup_column') == column.name %}selected{% endif %}>{{ column.name }}{% if column.sensitive %} · sensitive-field warning{% endif %}</option>
+            {% endif %}
+          {% endfor %}
+        </select>
+        <small>Selected field is excluded from predictors. Groups with fewer than 20 test rows are suppressed.</small>
+      </label>
+      <label for="threshold-objective">Decision threshold objective
+        <select name="threshold_objective" id="threshold-objective">
+          <option value="f1" {% if form_values.get('threshold_objective', 'f1') == 'f1' %}selected{% endif %}>Maximise validation F1</option>
+          <option value="expected_cost" {% if form_values.get('threshold_objective') == 'expected_cost' %}selected{% endif %}>Minimise weighted validation error cost</option>
+        </select>
+      </label>
+      <label for="false-positive-cost">False-positive cost (relative units)
+        <input id="false-positive-cost" type="number" name="false_positive_cost" min="0" max="1000000" step="0.1" value="{{ form_values.get('false_positive_cost', '1') }}">
+      </label>
+      <label for="false-negative-cost">False-negative cost (relative units)
+        <input id="false-negative-cost" type="number" name="false_negative_cost" min="0" max="1000000" step="0.1" value="{{ form_values.get('false_negative_cost', '5') }}">
+      </label>
       <label for="test-size">Test-set fraction (0.15–0.35)
         <input id="test-size" type="number" name="test_size" min="0.15" max="0.35" step="0.05" value="{{ form_values.get('test_size', '0.2') }}" aria-describedby="test-hint" required>
         <small id="test-hint">Validation data is split separately for threshold and champion selection.</small>

@@ -6,6 +6,7 @@ BANKPROPENSITY_TEST_WORKER_DSN after applying all migrations as a PostgreSQL sup
 
 from __future__ import annotations
 
+import hashlib
 import os
 import uuid
 
@@ -22,6 +23,7 @@ if not (ADMIN_DSN and WEB_DSN and WORKER_DSN):
         allow_module_level=True,
     )
 
+from bankpropensity.auth import record_audit_event  # noqa: E402
 from bankpropensity.db import Database, validate_postgres_runtime_role  # noqa: E402
 
 
@@ -29,6 +31,7 @@ def test_postgres_tenant_rls_and_worker_role_separation():
     org_a, org_b = uuid.uuid4(), uuid.uuid4()
     user_a, user_b = uuid.uuid4(), uuid.uuid4()
     dataset_a, dataset_b = uuid.uuid4().hex, uuid.uuid4().hex
+    model_id = uuid.uuid4().hex
     job_id = uuid.uuid4()
     suffix = uuid.uuid4().hex[:10]
 
@@ -59,6 +62,12 @@ def test_postgres_tenant_rls_and_worker_role_separation():
             (dataset_a, org_a, user_a, dataset_b, org_b, user_b),
         )
         admin.execute(
+            "INSERT INTO model_runs "
+            "(id, organization_id, dataset_id, created_by, status, created_at) "
+            "VALUES (%s, %s, %s, %s, 'succeeded', now())",
+            (model_id, org_a, dataset_a, user_a),
+        )
+        admin.execute(
             "INSERT INTO jobs "
             "(id, organization_id, requested_by, kind, dataset_id, status, attempt_count, "
             "max_attempts, worker_id, heartbeat_at, created_at, started_at) "
@@ -84,10 +93,40 @@ def test_postgres_tenant_rls_and_worker_role_separation():
             )
         assert visible_identity is not None
         assert visible_identity["email"] == f"a-{suffix}@example.test"
+        with web_db.transaction(org_id=str(org_a), user_id=str(user_a)) as session:
+            record_audit_event(
+                session,
+                organization_id=str(org_a),
+                actor_user_id=str(user_a),
+                action="ci.source_ip_hash",
+                resource_type="test",
+                source_ip="192.0.2.123",
+            )
+            audit = session.fetchone(
+                "SELECT source_ip, source_ip_hash FROM audit_events "
+                "WHERE organization_id = ? AND action = ?",
+                (str(org_a), "ci.source_ip_hash"),
+            )
+        assert audit is not None
+        assert audit["source_ip"] is None
+        assert audit["source_ip_hash"] == hashlib.sha256(
+            b"192.0.2.123"
+        ).hexdigest()
         with web_db.transaction(org_id=str(org_b), user_id=str(user_b)) as session:
             visible_b = session.fetchall("SELECT id FROM datasets ORDER BY id")
         assert [row["id"].strip() for row in visible_a] == [dataset_a]
         assert [row["id"].strip() for row in visible_b] == [dataset_b]
+        with web_db.transaction(org_id=str(org_a), user_id=str(user_a)) as session:
+            session.execute(
+                "UPDATE model_runs SET status = 'deleting' "
+                "WHERE organization_id = ? AND id = ?",
+                (str(org_a), model_id),
+            )
+            deletion_state = session.fetchone(
+                "SELECT status FROM model_runs WHERE organization_id = ? AND id = ?",
+                (str(org_a), model_id),
+            )
+        assert deletion_state["status"] == "deleting"
         web_db.close()
 
         # The web login may authenticate users but cannot read password hashes directly
@@ -141,9 +180,17 @@ def test_postgres_tenant_rls_and_worker_role_separation():
                 (org_a, org_b),
             )
             admin.execute("DELETE FROM jobs WHERE organization_id IN (%s, %s)", (org_a, org_b))
+            admin.execute(
+                "DELETE FROM model_runs WHERE organization_id IN (%s, %s)",
+                (org_a, org_b),
+            )
             admin.execute("DELETE FROM datasets WHERE organization_id IN (%s, %s)", (org_a, org_b))
             admin.execute(
                 "DELETE FROM memberships WHERE organization_id IN (%s, %s)",
+                (org_a, org_b),
+            )
+            admin.execute(
+                "DELETE FROM audit_events WHERE organization_id IN (%s, %s)",
                 (org_a, org_b),
             )
             admin.execute("DELETE FROM users WHERE id IN (%s, %s)", (user_a, user_b))

@@ -1,6 +1,8 @@
 """Authenticated route and async background-job workflow tests."""
 
 import re
+import time
+from datetime import datetime, timedelta, timezone
 from io import BytesIO
 
 import pytest
@@ -8,6 +10,7 @@ import pytest
 pytest.importorskip("flask")
 
 from bankpropensity.auth import create_organization, provision_user
+from bankpropensity.jobs import cleanup_expired_guest_workspaces
 from bankpropensity.storage import Storage
 from bankpropensity.web import create_app
 from bankpropensity.worker import run_worker_loop
@@ -254,6 +257,31 @@ def test_alternative_target_requires_explicit_confirmation_and_excludes_other_ou
     assert b"subscribed were excluded" in model_page.data
 
 
+def test_privacy_and_terms_pages_are_public_without_creating_guest_workspaces(tmp_path):
+    app = create_app(
+        {
+            'TESTING': True,
+            'ENVIRONMENT': 'demo',
+            'GUEST_ACCESS_ENABLED': True,
+            'SECRET_KEY': 'guest-test-secret-key-with-at-least-32-bytes',
+            'ARTIFACT_SIGNING_KEY': 'guest-test-signing-key-with-at-least-32-bytes',
+            'DATA_ROOT': tmp_path,
+            'DATABASE_URL': f"sqlite:///{(tmp_path / 'public-docs.db').as_posix()}",
+            'AUTO_MIGRATE': True,
+        }
+    )
+    client = app.test_client()
+    privacy = client.get('/privacy')
+    terms = client.get('/terms')
+    assert privacy.status_code == 200
+    assert terms.status_code == 200
+    assert b'deterministic SHA-256 hash' in privacy.data
+    assert b'no browser activity for 24 hours' in privacy.data
+    assert b'causal-uplift model' in terms.data
+    with app.extensions['db'].transaction() as session:
+        organization_count = session.scalar('SELECT COUNT(*) FROM organizations')
+    assert organization_count == 0
+
 
 def test_public_guest_mode_has_no_login_gate_and_isolates_browser_workspaces(tmp_path):
     app = create_app(
@@ -314,3 +342,195 @@ def test_public_guest_mode_has_no_login_gate_and_isolates_browser_workspaces(tmp
 
     dataset_id = dataset_url.rstrip("/").split("/")[-1]
     assert second_browser.get(f"/datasets/{dataset_id}").status_code == 404
+
+def _upload_and_train_for_deletion(app, client, store, filename):
+    uploaded = client.post(
+        "/datasets/upload",
+        data={"file": (BytesIO(sample_csv()), filename)},
+        content_type="multipart/form-data",
+    )
+    assert uploaded.status_code == 302
+    dataset_id = uploaded.headers["Location"].rstrip("/").split("/")[-1]
+    queued = client.post(
+        f"/datasets/{dataset_id}/train",
+        data={
+            "target_column": "subscribed",
+            "positive_label": "yes",
+            "test_size": "0.2",
+            "scratch_epochs": "200",
+            "rf_estimators": "25",
+        },
+    )
+    assert queued.status_code == 302
+    job_id = queued.headers["Location"].rstrip("/").split("/")[-1]
+    assert run_worker_loop(app.extensions["db"], store, once=True) == 1
+    result = client.get(f"/api/v1/jobs/{job_id}").get_json()
+    assert result["status"] == "succeeded"
+    return dataset_id, result["result"]["model_run_id"]
+
+
+def test_dataset_and_model_deletion_state_transitions_are_valid(tmp_path):
+    app, _org, _user = _make_app_and_user(tmp_path, csrf_enabled=False)
+    client = _login(app.test_client())
+    store = Storage(tmp_path, signing_key=app.config["ARTIFACT_SIGNING_KEY"])
+
+    _dataset_id, model_id = _upload_and_train_for_deletion(
+        app, client, store, "delete-model.csv"
+    )
+    model_deleted = client.post(f"/models/{model_id}/delete")
+    assert model_deleted.status_code == 302
+    with app.extensions["db"].transaction() as session:
+        model = session.fetchone("SELECT status FROM model_runs WHERE id = ?", (model_id,))
+    assert model["status"] == "deleted"
+
+    dataset_id_2, model_id_2 = _upload_and_train_for_deletion(
+        app, client, store, "delete-dataset.csv"
+    )
+    dataset_deleted = client.post(f"/datasets/{dataset_id_2}/delete")
+    assert dataset_deleted.status_code == 302
+    with app.extensions["db"].transaction() as session:
+        dataset = session.fetchone("SELECT status FROM datasets WHERE id = ?", (dataset_id_2,))
+        model = session.fetchone("SELECT status FROM model_runs WHERE id = ?", (model_id_2,))
+    assert dataset["status"] == "deleted"
+    assert model["status"] == "deleted"
+    assert not store.dataset_dir(dataset_id_2).exists()
+    assert not store.model_dir(model_id_2).exists()
+
+
+def test_guest_creation_budget_survives_cookie_reset(tmp_path):
+    app = create_app(
+        {
+            "TESTING": True,
+            "ENVIRONMENT": "demo",
+            "GUEST_ACCESS_ENABLED": True,
+            "CSRF_ENABLED": True,
+            "SECRET_KEY": "guest-test-secret-key-with-at-least-32-bytes",
+            "ARTIFACT_SIGNING_KEY": "guest-test-signing-key-with-at-least-32-bytes",
+            "DATA_ROOT": tmp_path,
+            "DATABASE_URL": f"sqlite:///{(tmp_path / 'guest-budget.db').as_posix()}",
+            "AUTO_MIGRATE": True,
+        }
+    )
+    responses = [app.test_client().get("/") for _ in range(10)]
+    assert all(response.status_code == 200 for response in responses)
+    with app.extensions["db"].transaction() as session:
+        audit = session.fetchone(
+            "SELECT source_ip, source_ip_hash FROM audit_events "
+            "WHERE action = 'workspace.guest_created' ORDER BY id LIMIT 1"
+        )
+    assert audit is not None
+    assert audit["source_ip"] is None
+    assert len(audit["source_ip_hash"]) == 64
+    eleventh = app.test_client().get("/")
+    assert eleventh.status_code == 429
+
+
+def test_guest_request_refreshes_last_activity_timestamp(tmp_path):
+    app = create_app(
+        {
+            'TESTING': True,
+            'ENVIRONMENT': 'demo',
+            'GUEST_ACCESS_ENABLED': True,
+            'CSRF_ENABLED': True,
+            'SECRET_KEY': 'guest-test-secret-key-with-at-least-32-bytes',
+            'ARTIFACT_SIGNING_KEY': 'guest-test-signing-key-with-at-least-32-bytes',
+            'DATA_ROOT': tmp_path,
+            'DATABASE_URL': f"sqlite:///{(tmp_path / 'guest-activity.db').as_posix()}",
+            'AUTO_MIGRATE': True,
+        }
+    )
+    client = app.test_client()
+    assert client.get('/').status_code == 200
+    with client.session_transaction() as browser_session:
+        organization_id = browser_session['org_id']
+        browser_session['_guest_activity_touch_at'] = int(time.time()) - 600
+    old_activity = (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat()
+    with app.extensions['db'].transaction(immediate=True) as session:
+        session.execute(
+            'UPDATE organizations SET last_activity_at = ? WHERE id = ?',
+            (old_activity, organization_id),
+        )
+
+    response = client.get('/datasets/upload')
+    assert response.status_code == 200
+    with app.extensions['db'].transaction() as session:
+        row = session.fetchone(
+            'SELECT last_activity_at FROM organizations WHERE id = ?',
+            (organization_id,),
+        )
+    assert row is not None
+    assert row['last_activity_at'] > old_activity
+
+
+def test_expired_guest_workspace_removes_uploaded_dataset_and_artifacts(tmp_path):
+    app = create_app(
+        {
+            "TESTING": True,
+            "ENVIRONMENT": "demo",
+            "GUEST_ACCESS_ENABLED": True,
+            "CSRF_ENABLED": True,
+            "SECRET_KEY": "guest-test-secret-key-with-at-least-32-bytes",
+            "ARTIFACT_SIGNING_KEY": "guest-test-signing-key-with-at-least-32-bytes",
+            "DATA_ROOT": tmp_path,
+            "DATABASE_URL": f"sqlite:///{(tmp_path / 'guest-cleanup.db').as_posix()}",
+            "AUTO_MIGRATE": True,
+        }
+    )
+    client = app.test_client()
+    client.get("/")
+    with client.session_transaction() as browser_session:
+        organization_id = browser_session["org_id"]
+
+    upload_page = client.get("/datasets/upload")
+    token_match = re.search(
+        r'name="csrf_token" value="([^"]+)"', upload_page.get_data(as_text=True)
+    )
+    assert token_match
+    uploaded = client.post(
+        "/datasets/upload",
+        data={
+            "csrf_token": token_match.group(1),
+            "file": (BytesIO(sample_csv()), "expired-guest.csv"),
+        },
+        content_type="multipart/form-data",
+    )
+    assert uploaded.status_code == 302
+    dataset_id = uploaded.headers["Location"].rstrip("/").split("/")[-1]
+    store = Storage(tmp_path, signing_key=app.config["ARTIFACT_SIGNING_KEY"])
+    assert store.dataset_dir(dataset_id).exists()
+
+    current_time = datetime.now(timezone.utc)
+    expired_at = (current_time - timedelta(days=2)).isoformat()
+    with app.extensions["db"].transaction(immediate=True) as session:
+        session.execute(
+            "UPDATE organizations SET created_at = ?, last_activity_at = ? WHERE id = ?",
+            (expired_at, current_time.isoformat(), organization_id),
+        )
+
+    # A workspace may be older than the retention window but must survive while
+    # the visitor is still active.
+    removed = cleanup_expired_guest_workspaces(
+        app.extensions["db"], store, now=current_time
+    )
+    assert removed == 0
+    assert store.dataset_dir(dataset_id).exists()
+
+    # Once last activity is also beyond the retention window, cleanup should run.
+    with app.extensions["db"].transaction(immediate=True) as session:
+        session.execute(
+            "UPDATE organizations SET last_activity_at = ? WHERE id = ?",
+            (expired_at, organization_id),
+        )
+    removed = cleanup_expired_guest_workspaces(
+        app.extensions["db"], store, now=current_time
+    )
+    assert removed == 1
+    assert not store.dataset_dir(dataset_id).exists()
+    with app.extensions["db"].transaction() as session:
+        dataset = session.fetchone("SELECT status FROM datasets WHERE id = ?", (dataset_id,))
+        organization = session.fetchone(
+            "SELECT disabled_at FROM organizations WHERE id = ?", (organization_id,)
+        )
+    assert dataset["status"] == "deleted"
+    assert organization["disabled_at"] is not None
+

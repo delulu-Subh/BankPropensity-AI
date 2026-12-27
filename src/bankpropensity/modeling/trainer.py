@@ -10,11 +10,15 @@ import numpy as np
 import pandas as pd
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.linear_model import LogisticRegression
-from sklearn.model_selection import train_test_split
+from sklearn.model_selection import GroupShuffleSplit, train_test_split
 
 from bankpropensity.data.column_detection import infer_date_columns, infer_identifier_columns
 from bankpropensity.data.validation import validate_binary_target
-from bankpropensity.modeling.metrics import classification_metrics, select_f1_threshold
+from bankpropensity.modeling.metrics import (
+    classification_metrics,
+    select_cost_threshold,
+    select_f1_threshold,
+)
 from bankpropensity.modeling.preprocessing import (
     build_preprocessor,
     normalize_input_features,
@@ -26,6 +30,13 @@ from bankpropensity.models.logistic_regression import LogisticRegressionScratch
 POTENTIAL_OUTCOME_FIELDS = {
     "subscribed",
     "subscription_status",
+    "churn",
+    "churned",
+    "is_churned",
+    "churn_status",
+    "churn_flag",
+    "attrition",
+    "attrited",
     "converted",
     "conversion",
     "response",
@@ -37,7 +48,8 @@ POTENTIAL_OUTCOME_FIELDS = {
     "y",
 }
 
-# Post-interaction fields flagged by profiler; warned prominently during training.
+# Fields that are only known after contact and must not enter a pre-contact model.
+# Keep this conservative: campaign teams must still review every feature's availability.
 POST_OUTCOME_LEAKAGE_FIELDS = {
     "duration",
     "call_duration",
@@ -67,6 +79,159 @@ def _make_feature_map(
     return mapping
 
 
+def _has_both_classes(y: pd.Series, indices: np.ndarray) -> bool:
+    counts = y.iloc[indices].value_counts()
+    return len(counts) == 2 and int(counts.min()) >= 2
+
+
+def _validate_split_classes(y: pd.Series, indices: np.ndarray, name: str) -> None:
+    counts = y.iloc[indices].value_counts()
+    if len(counts) != 2 or int(counts.min()) < 2:
+        raise ValueError(
+            f"The {name} partition must contain at least two rows from each target class. "
+            "Choose a different validation strategy or provide more representative data."
+        )
+
+
+def _split_indices(
+    X: pd.DataFrame,
+    y: pd.Series,
+    *,
+    strategy: str,
+    test_size: float,
+    random_state: int,
+    time_column: str | None,
+    group_column: str | None,
+    group_values: pd.Series | None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Build leakage-aware train/validation/test indices for random, time, or group splits."""
+    indices = np.arange(len(X), dtype=int)
+    validation_fraction = test_size / (1.0 - test_size)
+
+    if strategy == "random":
+        train_val, test = train_test_split(
+            indices, test_size=test_size, random_state=random_state,
+            stratify=y.to_numpy(dtype=int)
+        )
+        train, validation = train_test_split(
+            train_val,
+            test_size=validation_fraction,
+            random_state=random_state,
+            stratify=y.iloc[train_val].to_numpy(dtype=int),
+        )
+    elif strategy == "time":
+        if not time_column or time_column not in X.columns:
+            raise ValueError("Choose a valid date column for chronological validation.")
+        # X is already normalized: date features are numeric UTC epoch days.
+        time_days = pd.to_numeric(X[time_column], errors="coerce")
+        if time_days.isna().any():
+            invalid = int(time_days.isna().sum())
+            raise ValueError(
+                f"The selected time column '{time_column}' contains {invalid} values "
+                "that cannot be parsed consistently. Correct them before training."
+            )
+        unique_times = np.sort(np.unique(time_days.to_numpy(dtype=float)))
+        if len(unique_times) < 10:
+            raise ValueError(
+                "Chronological validation requires at least 10 distinct time values "
+                "to create meaningful training, validation, and test windows."
+            )
+        train_boundary = max(1, int(np.floor(len(unique_times) * (1.0 - 2.0 * test_size))))
+        validation_boundary = max(
+            train_boundary + 1, int(np.floor(len(unique_times) * (1.0 - test_size)))
+        )
+        if validation_boundary >= len(unique_times):
+            raise ValueError("Not enough distinct time values for the selected test fraction.")
+        first_cut = unique_times[train_boundary]
+        second_cut = unique_times[validation_boundary]
+        time_values = time_days.to_numpy(dtype=float)
+        train = np.flatnonzero(time_values < first_cut)
+        validation = np.flatnonzero((time_values >= first_cut) & (time_values < second_cut))
+        test = np.flatnonzero(time_values >= second_cut)
+    elif strategy == "group":
+        if not group_column or group_values is None or len(group_values) != len(X):
+            raise ValueError("Choose a valid customer/group column for grouped validation.")
+        if group_values.isna().any():
+            raise ValueError(
+                f"The selected group column '{group_column}' contains missing values. "
+                "Resolve them before grouped validation."
+            )
+        group_array = group_values.astype(str).to_numpy()
+        if pd.Series(group_array).nunique() < 6:
+            raise ValueError(
+                "Grouped validation requires at least six distinct customer/group values."
+            )
+        train = validation = test = None
+        outer = GroupShuffleSplit(
+            n_splits=100, test_size=test_size, random_state=random_state
+        )
+        for train_val_candidate, test_candidate in outer.split(X, y, group_array):
+            if not _has_both_classes(y, train_val_candidate):
+                continue
+            if not _has_both_classes(y, test_candidate):
+                continue
+            inner = GroupShuffleSplit(
+                n_splits=100,
+                test_size=validation_fraction,
+                random_state=random_state + 1,
+            )
+            candidate_groups = group_array[train_val_candidate]
+            for train_candidate, validation_candidate in inner.split(
+                X.iloc[train_val_candidate],
+                y.iloc[train_val_candidate],
+                candidate_groups,
+            ):
+                train_candidate = train_val_candidate[train_candidate]
+                validation_candidate = train_val_candidate[validation_candidate]
+                if (
+                    _has_both_classes(y, train_candidate)
+                    and _has_both_classes(y, validation_candidate)
+                ):
+                    train = train_candidate
+                    validation = validation_candidate
+                    test = test_candidate
+                    break
+            if train is not None:
+                break
+        if train is None:
+            raise ValueError(
+                "Could not create group-disjoint train, validation, and test partitions "
+            "with at least two examples from each target class. Add more customers/groups "
+            "or use a different split."
+            )
+    else:
+        raise ValueError("Validation strategy must be random, time, or group.")
+
+    train = np.asarray(train, dtype=int)
+    validation = np.asarray(validation, dtype=int)
+    test = np.asarray(test, dtype=int)
+    _validate_split_classes(y, train, "training")
+    _validate_split_classes(y, validation, "validation")
+    _validate_split_classes(y, test, "test")
+
+    if strategy == "group" and group_values is not None:
+        groups = group_values.astype(str).to_numpy()
+        train_groups = set(groups[train])
+        validation_groups = set(groups[validation])
+        test_groups = set(groups[test])
+        if (
+            (train_groups & validation_groups)
+            or (train_groups & test_groups)
+            or (validation_groups & test_groups)
+        ):
+            raise RuntimeError(
+                "Grouped validation produced customer overlap between partitions."
+            )
+    if strategy == "time":
+        times = pd.to_numeric(X[time_column], errors="coerce").to_numpy(dtype=float)
+        if not (
+            times[train].max() < times[validation].min()
+            and times[validation].max() < times[test].min()
+        ):
+            raise RuntimeError("Chronological validation produced overlapping time windows.")
+    return train, validation, test
+
+
 def train_models(
     frame: pd.DataFrame,
     target_column: str,
@@ -79,14 +244,21 @@ def train_models(
     rf_estimators: int = 120,
     exclude_columns: list[str] | None = None,
     progress_callback: Any = None,
+    split_strategy: str = "random",
+    time_column: str | None = None,
+    group_column: str | None = None,
+    threshold_objective: str = "f1",
+    false_positive_cost: float = 1.0,
+    false_negative_cost: float = 5.0,
+    subgroup_column: str | None = None,
 ) -> dict[str, Any]:
     """Fit three classifiers without fitting preprocessing on held-out rows.
 
     The model champion is selected using validation ROC-AUC (never test metrics).
-    Each model's classification threshold is independently selected on validation
-    data by F1. The untouched test set is used only for final reporting.
+    Thresholds use validation F1 or explicitly supplied weighted error costs. The
+    untouched test set is used only for final reporting.
 
-    Note: Scores estimate historical outcome propensity, NOT causal uplift.
+    Scores estimate historical outcome propensity, NOT causal uplift.
     """
     if not 0.15 <= float(test_size) <= 0.35:
         raise ValueError("Test-set fraction must be between 0.15 and 0.35.")
@@ -102,8 +274,40 @@ def train_models(
     _report(5)
     X, y, negative_label = validate_binary_target(frame, target_column, str(positive_label))
 
-    # Exclude secondary outcome labels, explicit user exclusions, and identifiers.
-    # Date fields are retained but parsed into numeric temporal predictors below.
+    if split_strategy not in {"random", "time", "group"}:
+        raise ValueError("Choose random, chronological, or customer-group validation.")
+    if threshold_objective not in {"f1", "expected_cost"}:
+        raise ValueError("Choose F1 or expected-cost threshold selection.")
+    try:
+        fp_cost = float(false_positive_cost)
+        fn_cost = float(false_negative_cost)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Error costs must be finite non-negative numbers.") from exc
+    if (
+        not np.isfinite(fp_cost) or not np.isfinite(fn_cost)
+        or fp_cost < 0 or fn_cost < 0 or fp_cost + fn_cost <= 0
+    ):
+        raise ValueError(
+            "Provide finite non-negative error costs, with at least one positive cost."
+        )
+    if split_strategy == "time" and (not time_column or time_column not in X.columns):
+        raise ValueError("Select a valid date column for chronological validation.")
+    if split_strategy == "group" and (not group_column or group_column not in X.columns):
+        raise ValueError("Select a valid customer/group column for grouped validation.")
+
+    group_values = X[group_column].copy() if split_strategy == "group" else None
+    subgroup_values = None
+    if subgroup_column:
+        if subgroup_column not in X.columns:
+            raise ValueError("The selected subgroup field is not present in the dataset.")
+        if int(X[subgroup_column].nunique(dropna=True)) > 20:
+            raise ValueError(
+                "Subgroup diagnostics are limited to fields with 20 or fewer distinct values."
+            )
+        subgroup_values = X[subgroup_column].copy()
+
+    # Exclude secondary outcomes, explicit exclusions, identifiers, customer-group IDs,
+    # and the user-selected subgroup field from model predictors.
     explicit_excluded = {col.strip() for col in (exclude_columns or []) if col.strip()}
     excluded_outcome_columns = [
         str(column)
@@ -112,12 +316,30 @@ def train_models(
         or str(column).strip() in explicit_excluded
     ]
     excluded_identifier_columns = infer_identifier_columns(X)
+    excluded_group_columns = [group_column] if split_strategy == "group" and group_column else []
+    excluded_subgroup_columns = [subgroup_column] if subgroup_column else []
+    # Capture post-contact fields before identifier inference drops near-unique
+    # numeric columns such as call duration. Report the actual exclusion reason.
+    excluded_post_outcome_columns = [
+        str(column)
+        for column in X.columns
+        if str(column).strip().lower() in POST_OUTCOME_LEAKAGE_FIELDS
+        and str(column) not in excluded_outcome_columns
+    ]
     columns_to_drop = list(
-        dict.fromkeys(excluded_outcome_columns + excluded_identifier_columns)
+        dict.fromkeys(
+            excluded_outcome_columns
+            + excluded_identifier_columns
+            + excluded_group_columns
+            + excluded_subgroup_columns
+            + excluded_post_outcome_columns
+        )
     )
     if columns_to_drop:
-        X = X.drop(columns=columns_to_drop)
+        X = X.drop(columns=[column for column in columns_to_drop if column in X.columns])
 
+    # Retain the warning field for older UI consumers; known post-contact fields
+    # are now excluded, so the warning list should be empty for new model bundles.
     leakage_warnings = [
         str(column)
         for column in X.columns
@@ -126,12 +348,14 @@ def train_models(
 
     if X.shape[1] == 0:
         raise ValueError(
-            "No predictor columns remain after excluding other outcome/label fields. "
-            "Provide genuine customer attributes available at prediction time."
+            "No predictor columns remain after excluding outcome, identifier, group, and "
+            "subgroup fields. Provide genuine customer attributes available at prediction time."
         )
 
     # Normalise the raw schema once; scoring applies the exact same coercion rules.
     date_columns = infer_date_columns(X)
+    if split_strategy == "time" and time_column not in date_columns:
+        date_columns.append(str(time_column))
     boolean_columns = X.select_dtypes(include=["bool"]).columns.astype(str).tolist()
     raw_numeric = X.select_dtypes(include=[np.number, "bool"]).columns.astype(str).tolist()
     numeric_columns = list(dict.fromkeys(raw_numeric + date_columns))
@@ -146,17 +370,18 @@ def train_models(
         date_columns=date_columns,
     )
 
-    X_train_val, X_test, y_train_val, y_test = train_test_split(
-        X, y, test_size=test_size, random_state=random_state, stratify=y
-    )
-    validation_fraction = test_size / (1.0 - test_size)
-    X_train, X_val, y_train, y_val = train_test_split(
-        X_train_val,
-        y_train_val,
-        test_size=validation_fraction,
+    train_idx, validation_idx, test_idx = _split_indices(
+        X,
+        y,
+        strategy=split_strategy,
+        test_size=test_size,
         random_state=random_state,
-        stratify=y_train_val,
+        time_column=time_column,
+        group_column=group_column,
+        group_values=group_values,
     )
+    X_train, X_val, X_test = X.iloc[train_idx], X.iloc[validation_idx], X.iloc[test_idx]
+    y_train, y_val, y_test = y.iloc[train_idx], y.iloc[validation_idx], y.iloc[test_idx]
     _report(15)
 
     preprocessor, numeric_columns, categorical_columns = build_preprocessor(X_train)
@@ -224,7 +449,15 @@ def train_models(
     for idx, (name, estimator) in enumerate(estimators.items()):
         estimator.fit(X_train_t, y_train_np)
         val_probabilities = estimator.predict_proba(X_val_t)[:, 1]
-        threshold = select_f1_threshold(y_val_np, val_probabilities)
+        threshold = (
+            select_cost_threshold(
+                y_val_np, val_probabilities,
+                false_positive_cost=fp_cost,
+                false_negative_cost=fn_cost,
+            )
+            if threshold_objective == "expected_cost"
+            else select_f1_threshold(y_val_np, val_probabilities)
+        )
         thresholds[name] = threshold
         validation_results[name] = classification_metrics(y_val_np, val_probabilities, threshold)
         test_probabilities = estimator.predict_proba(X_test_t)[:, 1]
@@ -322,7 +555,65 @@ def train_models(
                 }
             )
 
+    subgroup_metrics: list[dict[str, Any]] = []
+    subgroup_note = None
+    if subgroup_values is not None:
+        champion_probabilities = estimators[champion_name].predict_proba(X_test_t)[:, 1]
+        group_labels = (
+            subgroup_values.iloc[test_idx].astype("string").fillna("<missing>")
+        )
+        subgroup_note = (
+            "Descriptive test-set metrics only; not a legal fairness certification. "
+            "Groups with fewer than 20 test records are suppressed."
+        )
+        for group_name, row_indices in group_labels.groupby(group_labels).groups.items():
+            local_positions = group_labels.index.get_indexer(row_indices)
+            if len(local_positions) < 20:
+                continue
+            local_y = y_test_np[local_positions]
+            local_probabilities = champion_probabilities[local_positions]
+            local_metrics = classification_metrics(
+                local_y, local_probabilities, thresholds[champion_name]
+            )
+            matrix = local_metrics["confusion_matrix"]
+            positive_total = matrix["tp"] + matrix["fn"]
+            negative_total = matrix["tn"] + matrix["fp"]
+            subgroup_metrics.append(
+                {
+                    "group": str(group_name)[:80],
+                    "rows": len(local_positions),
+                    "positive_rate": float(np.mean(local_y)),
+                    "selection_rate": float(np.mean(
+                        local_probabilities >= thresholds[champion_name]
+                    )),
+                    "true_positive_rate": (
+                        matrix["tp"] / positive_total if positive_total else None
+                    ),
+                    "false_positive_rate": (
+                        matrix["fp"] / negative_total if negative_total else None
+                    ),
+                    "precision": local_metrics["precision"],
+                }
+            )
+
     _report(100)
+    if split_strategy == "time":
+        validation_assumptions = (
+            f"Chronological split by '{time_column}': earlier records are used for training, "
+            "later records for validation, and the latest records for held-out testing. "
+            "This reduces future-to-past leakage but does not replace ongoing drift monitoring."
+        )
+    elif split_strategy == "group":
+        validation_assumptions = (
+            f"Customer/group-disjoint split by '{group_column}'. A group is present in only "
+            "one partition; both target classes are required in train, validation, and test."
+        )
+    else:
+        validation_assumptions = (
+            "Single stratified random holdout split. Repeated-customer and temporal leakage "
+            "may remain unless records are independently and identically distributed."
+        )
+
     return {
         "created_at": datetime.now(timezone.utc).isoformat(),
         "preprocessor": preprocessor,
@@ -337,6 +628,7 @@ def train_models(
         "input_columns": [str(column) for column in X.columns],
         "excluded_outcome_columns": excluded_outcome_columns,
         "excluded_identifier_columns": excluded_identifier_columns,
+        "excluded_post_outcome_columns": excluded_post_outcome_columns,
         "leakage_warning_columns": leakage_warnings,
         "numeric_columns": numeric_columns,
         "categorical_columns": categorical_columns,
@@ -347,7 +639,9 @@ def train_models(
         "negative_label": str(negative_label),
         "reference_values": reference_values(X_train, date_columns=date_columns),
         "split": {
-            "method": "stratified_random_holdout",
+            "method": split_strategy,
+            "time_column": time_column if split_strategy == "time" else None,
+            "group_column": group_column if split_strategy == "group" else None,
             "train_rows": int(len(X_train)),
             "validation_rows": int(len(X_val)),
             "test_rows": int(len(X_test)),
@@ -356,10 +650,15 @@ def train_models(
             "test_positive_rate": float(y_test.mean()),
             "random_state": int(random_state),
         },
-        "validation_assumptions": (
-            "Single stratified random holdout split. Temporal/out-of-time drift, subgroup "
-            "fairness, and causal uplift (incremental treatment effect) are NOT evaluated."
-        ),
+        "validation_assumptions": validation_assumptions,
+        "threshold_objective": threshold_objective,
+        "false_positive_cost": fp_cost,
+        "false_negative_cost": fn_cost,
+        "subgroup_column": subgroup_column,
+        "subgroup_metrics": subgroup_metrics,
+        "subgroup_note": subgroup_note,
+        "excluded_group_columns": excluded_group_columns,
+        "excluded_subgroup_columns": excluded_subgroup_columns,
         "row_count": int(len(frame)),
         "target_counts": {
             str(key): int(value)

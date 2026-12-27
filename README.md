@@ -11,12 +11,15 @@ The initial modelling task is **bank-product subscription propensity** (for exam
 1. In local loopback SQLite development, the application opens a private local workspace automatically without an administrator password or login page. Remote and production deployments require authenticated user accounts; there is no public self-registration.
 2. An authenticated user uploads a bounded CSV or XLSX file.
 3. The application profiles columns, missingness, duplicate rows, cardinality, and potential identifier, sensitive, or post-outcome leakage fields.
-4. The user selects a binary target, positive class, test fraction, and model settings.
+4. The user selects a binary target, positive class, validation design, threshold objective, and model settings.
 5. A durable job is queued. A separate worker performs training and records job progress and results.
 6. The user compares a NumPy logistic-regression implementation, scikit-learn logistic regression, and random forest using validation-selected thresholds and held-out test metrics.
-7. The user scores a customer or submits a batch, reviews explanations, and downloads reports.
+7. Validation can be stratified-random, chronological/out-of-time, or customer/group-disjoint. Optional subgroup diagnostics are descriptive only; they are not a fairness certification.
+8. The user scores a customer or submits a batch, reviews explanations, and downloads reports.
 
-Model selection uses validation data. The final test partition is reserved for evaluation. Historical classification propensity does not establish incremental campaign impact; causal uplift requires treatment/control data and a suitable causal design.
+Model selection and decision thresholds use validation data. The final test partition is reserved for evaluation. Expected-cost thresholds use relative false-positive/false-negative cost inputs supplied by the operator; they are assumptions, not measured monetary values. Historical classification propensity does not establish incremental campaign impact; causal uplift requires treatment/control data and a suitable causal design.
+
+The public Render demo uses isolated anonymous guest workspaces. Guest creation and resource-intensive actions have IP/session/service budgets. Guest last activity is refreshed while a browser session is active; inactive workspace data is removed after 24 hours when the demo worker is running, while minimal audit history remains. The free Render filesystem is still ephemeral and may lose data earlier after a restart or redeployment. Visitors can read the [privacy notice](https://bankpropensity-ai-free-kcwr.onrender.com/privacy) and [terms of use](https://bankpropensity-ai-free-kcwr.onrender.com/terms).
 
 ## Technology
 
@@ -97,10 +100,10 @@ The included Docker Compose file is a reference single-node stack. Configure TLS
 
 - PostgreSQL RLS, role separation, migration execution, connection pooling and queue-function grants must be tested against a real PostgreSQL instance using the required superuser migration role, restricted web role and restricted worker role. The runtime performs fail-closed checks on these role attributes at startup.
 - Redis rate-limit outage behaviour must be validated against a real Redis/Valkey service.
-- Browser E2E and sustained load tests must be run in CI/staging; the included lightweight smoke test is not a 100,000-concurrent-user benchmark.
+- Sustained load, soak, failover, and 100,000-concurrent-user capacity tests still require a dedicated staging environment; the browser E2E workflow is not a capacity benchmark.
 - Local filesystem artifact storage is single-node only. Use encrypted tenant-aware object storage before horizontal scaling.
 - joblib/pickle deserialization remains a trust boundary. HMAC verification does not protect against compromise of the signing key or runtime.
-- SSO, MFA, self-service password reset, temporal validation, drift monitoring, and subgroup fairness diagnostics are not currently implemented.
+- SSO, MFA, self-service password reset, automated drift monitoring, formal fairness certification, and a full campaign ROI/uplift workflow are not implemented. Chronological/group validation and descriptive subgroup diagnostics are available but do not replace operational model governance.
 - Propensity predictions estimate historical association, not causal uplift or treatment effect. They must not be the sole basis for consequential financial decisions.
 
 Use synthetic or appropriately de-identified data during development. Before operational use, establish lawful data processing, data minimization, retention/deletion, encryption, backup and restore, model governance, fairness assessment, and meaningful human oversight.

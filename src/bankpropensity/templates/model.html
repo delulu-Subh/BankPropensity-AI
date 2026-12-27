@@ -12,7 +12,7 @@
   <p>{{ metadata.filename }} · target <b>{{ metadata.target_column }}</b> · positive class <b>{{ metadata.positive_label }}</b></p>
 </div>
 <section class="champion-card">
-  <div><span class="pill light">VALIDATION-SELECTED CHAMPION · HMAC VERIFIED</span><h2>{{ bundle.champion_name }}</h2><p>Selected using validation ROC-AUC. Test data was held out strictly for final evaluation.</p></div>
+  <div><span class="pill light">VALIDATION-SELECTED CHAMPION · HMAC VERIFIED</span><h2>{{ bundle.champion_name }}</h2><p>Selected using validation ROC-AUC. Test data was held out strictly for final evaluation.</p><small>Validation: {{ bundle.split.method|replace('_', ' ')|title }} · threshold objective: {{ bundle.get('threshold_objective', 'f1')|replace('_', ' ')|upper }}</small></div>
   <div class="champion-score"><small>TEST ROC-AUC</small><strong>{{ '%.3f'|format(bundle.champion_test_metrics.roc_auc) if bundle.champion_test_metrics.roc_auc is not none else 'N/A' }}</strong></div>
 </section>
 
@@ -55,8 +55,10 @@
     <div class="panel-heading"><div><p class="eyebrow">PROBABILITY QUALITY</p><h2>Calibration indicators</h2></div></div>
     <div class="metric-pair"><span>Brier score</span><b>{{ '%.4f'|format(bundle.champion_test_metrics.brier_score) }}</b></div>
     <div class="metric-pair"><span>Log loss</span><b>{{ '%.4f'|format(bundle.champion_test_metrics.log_loss) }}</b></div>
+    <div class="metric-pair"><span>Expected calibration error</span><b>{% if bundle.champion_test_metrics.get('expected_calibration_error') is not none %}{{ '%.4f'|format(bundle.champion_test_metrics.get('expected_calibration_error')) }}{% else %}N/A{% endif %}</b></div>
     <div class="metric-pair"><span>Balanced accuracy</span><b>{{ '%.3f'|format(bundle.champion_test_metrics.balanced_accuracy) }}</b></div>
     <div class="metric-pair"><span>Decision threshold</span><b>{{ '%.3f'|format(bundle.champion_test_metrics.threshold) }}</b></div>
+    <p class="footnote">Calibration error summarizes the gap between average predicted probability and observed event rate across equal-width test-set bins. It is descriptive and does not recalibrate model probabilities.</p>
   </article>
 </section>
 
@@ -104,13 +106,43 @@
 {% if bundle.excluded_outcome_columns %}
   <section class="notice"><b>Potential outcome fields excluded from predictors</b><p>{{ bundle.excluded_outcome_columns|join(', ') }} were excluded to reduce target leakage risk.</p></section>
 {% endif %}
+{% if bundle.get('excluded_post_outcome_columns') %}
+  <section class="notice"><b>Post-contact fields excluded automatically</b><p>{{ bundle.excluded_post_outcome_columns|join(', ') }} are only known after customer contact and were removed from pre-contact propensity predictors.</p></section>
+{% endif %}
 {% if bundle.get('excluded_identifier_columns') %}
   <section class="notice"><b>Identifier-like fields excluded automatically</b><p>{{ bundle.excluded_identifier_columns|join(', ') }} were removed from the predictor set because identifiers are not customer behaviour signals.</p></section>
 {% endif %}
 {% if bundle.get('date_columns') %}
   <section class="notice"><b>Date fields parsed as temporal predictors</b><p>{{ bundle.date_columns|join(', ') }} were converted to numeric time values and standardized using training data only.</p></section>
 {% endif %}
-<section class="notice"><b>Validation boundary &amp; causal disclaimer</b><p>{{ bundle.get('validation_assumptions', 'Single stratified random holdout split. Scores estimate historical propensity, not causal uplift.') }}</p></section>
+{% if bundle.get('excluded_group_columns') %}
+  <section class="notice"><b>Group identifiers excluded</b><p>{{ bundle.excluded_group_columns|join(', ') }} were used only to keep customer groups separate across validation partitions.</p></section>
+{% endif %}
+{% if bundle.get('excluded_subgroup_columns') %}
+  <section class="notice"><b>Subgroup field excluded from predictors</b><p>{{ bundle.excluded_subgroup_columns|join(', ') }} was excluded from model inputs for descriptive subgroup evaluation.</p></section>
+{% endif %}
+{% if bundle.get('subgroup_column') %}
+  <section class="panel">
+    <div class="panel-heading"><div><p class="eyebrow">SUBGROUP DIAGNOSTICS</p><h2>{{ bundle.subgroup_column }}</h2><p class="panel-subtitle">{{ bundle.get('subgroup_note') }}</p></div></div>
+    {% if bundle.subgroup_metrics %}
+      <div class="table-wrap">
+        <table class="metrics-table">
+          <thead><tr><th>Group</th><th>Test rows</th><th>Positive rate</th><th>Selection rate</th><th>True-positive rate</th><th>False-positive rate</th><th>Precision</th></tr></thead>
+          <tbody>{% for item in bundle.subgroup_metrics %}
+            <tr><td>{{ item.group }}</td><td>{{ item.rows }}</td><td>{{ '%.3f'|format(item.positive_rate) }}</td><td>{{ '%.3f'|format(item.selection_rate) }}</td><td>{{ '%.3f'|format(item.true_positive_rate) if item.true_positive_rate is not none else 'N/A' }}</td><td>{{ '%.3f'|format(item.false_positive_rate) if item.false_positive_rate is not none else 'N/A' }}</td><td>{{ '%.3f'|format(item.precision) }}</td></tr>
+          {% endfor %}</tbody>
+        </table>
+      </div>
+    {% else %}
+      <p>No subgroup met the minimum test sample size of 20.</p>
+    {% endif %}
+    <p class="footnote">Descriptive diagnostics only; these metrics are not a legal fairness assessment or certification. Investigate sample size, feature proxies, calibration, and applicable law before operational use.</p>
+  </section>
+{% endif %}
+{% if bundle.get('threshold_objective') == 'expected_cost' %}
+  <section class="notice"><b>Cost-weighted decision threshold</b><p>The threshold was selected on validation data using false-positive cost {{ bundle.false_positive_cost }} and false-negative cost {{ bundle.false_negative_cost }} relative units. Costs are supplied assumptions, not measured monetary values.</p></section>
+{% endif %}
+<section class="notice"><b>Validation boundary &amp; causal disclaimer</b><p>{{ bundle.get('validation_assumptions', 'Stratified random holdout split. Scores estimate historical propensity, not causal uplift.') }}</p></section>
 
 {% if can('delete') %}
 <section class="panel">

@@ -19,7 +19,7 @@ from bankpropensity.metrics_obs import metrics
 from bankpropensity.modeling.exports import csv_bytes, metrics_xlsx_bytes
 from bankpropensity.modeling.trainer import score_frame, train_models
 from bankpropensity.reporting import build_decision_report
-from bankpropensity.storage import Storage, new_id
+from bankpropensity.storage import Storage, new_id, validate_id
 from bankpropensity.worker_health import write_worker_heartbeat
 
 logger = logging.getLogger("bankpropensity.jobs")
@@ -386,6 +386,13 @@ def _execute_job_inner(
                 scratch_epochs=int(payload.get("scratch_epochs", 1600)),
                 rf_estimators=int(payload.get("rf_estimators", 120)),
                 exclude_columns=list(payload.get("exclude_columns") or []),
+                split_strategy=str(payload.get("split_strategy", "random")),
+                time_column=payload.get("time_column"),
+                group_column=payload.get("group_column"),
+                threshold_objective=str(payload.get("threshold_objective", "f1")),
+                false_positive_cost=float(payload.get("false_positive_cost", 1.0)),
+                false_negative_cost=float(payload.get("false_negative_cost", 5.0)),
+                subgroup_column=payload.get("subgroup_column"),
                 progress_callback=lambda pct: _update_job_progress(
                     db, organization_id=org_id, job_id=job_id, progress=pct
                 ),
@@ -597,6 +604,190 @@ def _execute_job_inner(
             "bankpropensity_jobs_completed_total", labels={"kind": kind, "status": "failed"}
         )
         return {"status": "failed", "error_code": error_code, "error_message": safe_message}
+
+
+GUEST_WORKSPACE_RETENTION_HOURS = 24
+
+
+def cleanup_expired_guest_workspaces(
+    db: Database,
+    store: Storage,
+    *,
+    retention_hours: int = GUEST_WORKSPACE_RETENTION_HOURS,
+    now: datetime | None = None,
+) -> int:
+    """Erase expired demo guest data while retaining minimal append-only audit history.
+
+    Guest session cookies expire well before this retention window. Workspaces with
+    queued/running jobs are skipped so cleanup never races active work.
+    """
+    if db.backend != "sqlite":
+        return 0
+
+    safe_hours = max(1, min(int(retention_hours), 168))
+    current = now or datetime.now(timezone.utc)
+    cutoff = (current - timedelta(hours=safe_hours)).isoformat()
+    cutoff_epoch = (current - timedelta(hours=safe_hours)).timestamp()
+    with db.transaction() as session:
+        organizations = session.fetchall(
+            "SELECT o.id FROM organizations o "
+            "WHERE o.slug LIKE 'guest-%' "
+            "AND COALESCE(o.last_activity_at, o.created_at) < ? "
+            "AND NOT EXISTS ("
+            "SELECT 1 FROM audit_events a WHERE a.organization_id = o.id "
+            "AND a.action = 'workspace.guest_expired'"
+            ") ORDER BY COALESCE(o.last_activity_at, o.created_at) LIMIT 500",
+            (cutoff,),
+        )
+
+    expired_count = 0
+    for organization in organizations:
+        org_id = str(organization["id"])
+        with db.transaction(org_id=org_id, immediate=True) as session:
+            # Recheck activity under the SQLite write lock. If a browser request
+            # refreshed the timestamp first, this workspace is not expired.
+            still_expired = session.fetchone(
+                "SELECT id FROM organizations WHERE id = ? AND slug LIKE 'guest-%' "
+                "AND COALESCE(last_activity_at, created_at) < ? "
+                "AND NOT EXISTS ("
+                "SELECT 1 FROM audit_events a WHERE a.organization_id = organizations.id "
+                "AND a.action = 'workspace.guest_expired'"
+                ")",
+                (org_id, cutoff),
+            )
+            if still_expired is None:
+                continue
+            active_jobs = int(
+                session.scalar(
+                    "SELECT COUNT(*) FROM jobs WHERE organization_id = ? "
+                    "AND status IN ('queued', 'running')",
+                    (org_id,),
+                ) or 0
+            )
+            if active_jobs:
+                continue
+            # Disable the stale guest identity before deleting files. A concurrent
+            # request must refresh activity before it can use this workspace.
+            session.execute(
+                "UPDATE organizations SET disabled_at = COALESCE(disabled_at, ?) WHERE id = ?",
+                (current.isoformat(), org_id),
+            )
+            datasets = session.fetchall(
+                "SELECT id FROM datasets WHERE organization_id = ?",
+                (org_id,),
+            )
+            models = session.fetchall(
+                "SELECT id FROM model_runs WHERE organization_id = ?",
+                (org_id,),
+            )
+            job_rows = session.fetchall(
+                "SELECT payload, result FROM jobs WHERE organization_id = ?",
+                (org_id,),
+            )
+
+        export_refs: set[tuple[str, str]] = set()
+        batch_payloads: list[dict[str, Any]] = []
+        for job_row in job_rows:
+            result = json_loads(job_row.get("result"), {})
+            if isinstance(result, dict):
+                export_id = result.get("export_id")
+                extension = result.get("extension")
+                if isinstance(export_id, str) and extension in {".csv", ".pdf", ".xlsx"}:
+                    try:
+                        export_refs.add((validate_id(export_id), str(extension)))
+                    except ValueError:
+                        logger.warning("Ignoring invalid export reference during guest cleanup.")
+            payload = json_loads(job_row.get("payload"), {})
+            if isinstance(payload, dict) and payload.get("input_path"):
+                batch_payloads.append(payload)
+
+        try:
+            for dataset in datasets:
+                store.delete_dataset_files(str(dataset["id"]))
+            for model in models:
+                store.delete_model_files(str(model["id"]))
+            for export_id, extension in export_refs:
+                store.delete_export_file(export_id, extension)
+            for payload in batch_payloads:
+                _cleanup_staged_batch_input(store, payload)
+        except Exception:
+            logger.exception(
+                "Guest workspace file cleanup failed; retaining metadata for retry org_id=%s",
+                org_id,
+            )
+            continue
+
+        timestamp = current.isoformat()
+        try:
+            with db.transaction(org_id=org_id, immediate=True) as session:
+                session.execute(
+                    "UPDATE model_runs SET status = 'deleted', "
+                    "deleted_at = COALESCE(deleted_at, ?) "
+                    "WHERE organization_id = ? AND status <> 'deleted'",
+                    (timestamp, org_id),
+                )
+                session.execute(
+                    "UPDATE datasets SET status = 'deleted', "
+                    "deleted_at = COALESCE(deleted_at, ?) "
+                    "WHERE organization_id = ? AND status <> 'deleted'",
+                    (timestamp, org_id),
+                )
+                session.execute(
+                    "UPDATE jobs SET payload = '{}', result = '{}', "
+                    "error_message = NULL, error_code = NULL "
+                    "WHERE organization_id = ?",
+                    (org_id,),
+                )
+                session.execute(
+                    "DELETE FROM idempotency_keys WHERE organization_id = ?",
+                    (org_id,),
+                )
+                record_audit_event(
+                    session,
+                    organization_id=org_id,
+                    actor_user_id=None,
+                    action="workspace.guest_expired",
+                    resource_type="workspace",
+                    resource_id=org_id,
+                    outcome="success",
+                    details={
+                        "datasets_removed": len(datasets),
+                        "models_removed": len(models),
+                        "exports_removed": len(export_refs),
+                        "retention_hours": safe_hours,
+                    },
+                )
+                session.execute(
+                    "UPDATE organizations SET disabled_at = ? WHERE id = ?",
+                    (timestamp, org_id),
+                )
+            expired_count += 1
+        except Exception:
+            logger.exception(
+                "Guest workspace cleanup transaction failed; workspace remains retryable "
+                "org_id=%s",
+                org_id,
+            )
+
+    # Remove abandoned application-generated staging files which never reached a job row.
+    staging_root = store.root / "batch_inputs"
+    try:
+        if staging_root.exists() and not staging_root.is_symlink() and staging_root.is_dir():
+            for candidate in staging_root.iterdir():
+                if (
+                    candidate.is_file()
+                    and not candidate.is_symlink()
+                    and re.fullmatch(r"[a-f0-9]{32}\.(csv|xlsx)", candidate.name)
+                ):
+                    try:
+                        if candidate.stat().st_mtime <= cutoff_epoch:
+                            candidate.unlink(missing_ok=True)
+                    except OSError:
+                        logger.warning("Could not remove abandoned batch staging file.")
+    except OSError:
+        logger.exception("Could not inspect batch staging directory during guest cleanup.")
+
+    return expired_count
 
 
 def _cleanup_staged_batch_input(store: Storage, payload: dict[str, Any]) -> None:
