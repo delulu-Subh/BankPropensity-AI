@@ -360,6 +360,8 @@ class Storage:
                 "Both storage-encryption and artifact-signing keys are required "
                 "to resume model encryption."
             )
+        _assert_not_symlink(marker_path)
+        _assert_not_symlink(manifest_path)
         marker = self._read_json(marker_path)
         signature = marker.pop("signature", None)
         if (
@@ -377,6 +379,7 @@ class Storage:
             (artifact_path, "artifact_sha256"),
             (metadata_path, "metadata_sha256"),
         ):
+            _assert_not_symlink(target)
             raw = target.read_bytes()
             plaintext = (
                 self.read_secure_file(target)
