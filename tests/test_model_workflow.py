@@ -344,6 +344,24 @@ def test_other_outcome_columns_are_excluded_from_predictors():
     assert scored["propensity_probability"].between(0, 1).all()
 
 
+def test_post_contact_fields_are_excluded_from_precontact_predictors():
+    frame = make_frame(520)
+    frame['duration'] = np.arange(len(frame), dtype=float) + 1
+    frame['call_duration'] = frame['duration'] * 2
+    frame['result_after_call'] = np.where(
+        frame['subscribed'] == 'yes', 'positive', 'negative'
+    )
+    bundle = train_models(
+        frame, 'subscribed', 'yes', scratch_epochs=250, rf_estimators=25
+    )
+    assert 'duration' not in bundle['input_columns']
+    assert 'call_duration' not in bundle['input_columns']
+    assert 'result_after_call' not in bundle['input_columns']
+    assert set(bundle['excluded_post_outcome_columns']) == {
+        'duration', 'call_duration', 'result_after_call'
+    }
+
+
 def test_subscription_target_is_not_excluded_as_a_predictor_label():
     frame = make_frame(420)
 
