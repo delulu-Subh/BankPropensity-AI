@@ -9,7 +9,7 @@ services:
     dockerContext: .
     dockerCommand: bash /app/deploy/render_free_demo.sh
     healthCheckPath: /health
-    autoDeployTrigger: commit
+    autoDeployTrigger: checksPass
     envVars:
       - key: BANKPROPENSITY_ENV
         value: demo
