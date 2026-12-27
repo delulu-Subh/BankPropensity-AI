@@ -67,6 +67,16 @@
   {% endif %}
 </section>
 
+{% set id_columns = metadata.profile.identifier_columns|default([]) %}
+{% set date_columns = metadata.profile.date_columns|default([]) %}
+{% if id_columns or date_columns %}
+<section class="notice">
+  <b>Automatic feature preparation</b>
+  {% if id_columns %}<p>Identifier-like columns will be excluded automatically: {{ id_columns|join(', ') }}.</p>{% endif %}
+  {% if date_columns %}<p>Date-like columns will be parsed into numeric temporal features: {{ date_columns|join(', ') }}. They will not be one-hot encoded as categories.</p>{% endif %}
+</section>
+{% endif %}
+
 {% if can('train') %}
 <section class="panel">
   <div class="panel-heading">
