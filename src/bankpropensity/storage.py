@@ -29,11 +29,12 @@ from bankpropensity.artifacts import (
     build_manifest,
     sha256_file,
     verify_manifest,
+    is_placeholder_secret,
 )
 
 ID_PATTERN = re.compile(r"^[a-f0-9]{32}$")
 LOCAL_ORG_PLACEHOLDER = "local"
-STORAGE_ENCRYPTION_MAGIC = b"BPSTOR1\\x00"
+STORAGE_ENCRYPTION_MAGIC = b"BPSTOR1:"
 STORAGE_ENCRYPTION_AAD = b"BankPropensity-AI storage envelope v1"
 logger = logging.getLogger("bankpropensity.storage")
 
@@ -97,12 +98,16 @@ class Storage:
         self.exports = self.root / "exports"
         self.signing_key = signing_key
         if encryption_key is not None:
-            if not isinstance(encryption_key, str) or len(encryption_key) < 32:
+            if (
+                not isinstance(encryption_key, str)
+                or len(encryption_key) < 32
+                or is_placeholder_secret(encryption_key)
+            ):
                 raise ArtifactIntegrityError(
                     "Storage encryption key must contain at least 32 characters."
                 )
             self.encryption_key = hashlib.sha256(
-                b"BankPropensity-AI storage key v1\\x00" + encryption_key.encode("utf-8")
+                b"BankPropensity-AI storage key v1:" + encryption_key.encode("utf-8")
             ).digest()
         else:
             self.encryption_key = None
@@ -242,11 +247,12 @@ class Storage:
         if not path.is_file():
             raise FileNotFoundError("Dataset was not found.")
         dtype_overrides: dict[str, Any] | None = None
+        metadata: dict[str, Any] | None = None
         meta_path = directory / "metadata.json"
         if meta_path.is_file():
             try:
-                meta = self._read_json(meta_path, migrate_legacy=True)
-                raw_dtypes = meta.get("column_dtypes")
+                metadata = self._read_json(meta_path, migrate_legacy=True)
+                raw_dtypes = metadata.get("column_dtypes")
                 if isinstance(raw_dtypes, dict):
                     dtype_overrides = {
                         str(col): str
@@ -258,6 +264,12 @@ class Storage:
                     "Could not read dataset dtype metadata for dataset_id=%s", dataset_id
                 )
         csv_data = self.read_secure_file(path, migrate_legacy=True)
+        if metadata is not None:
+            digest, size_bytes = sha256_file(path)
+            if metadata.get("sha256") != digest or metadata.get("size_bytes") != size_bytes:
+                metadata["sha256"] = digest
+                metadata["size_bytes"] = size_bytes
+                self._write_json(meta_path, metadata)
         return pd.read_csv(
             io.BytesIO(csv_data),
             dtype=dtype_overrides or None,
@@ -268,7 +280,19 @@ class Storage:
         directory = self.dataset_dir(dataset_id)
         _assert_not_symlink(self.datasets)
         _assert_not_symlink(directory)
-        return self._read_json(directory / "metadata.json", migrate_legacy=True)
+        metadata_path = directory / "metadata.json"
+        metadata = self._read_json(metadata_path, migrate_legacy=True)
+        data_path = directory / "data.csv"
+        if data_path.is_file():
+            # Listing a dataset also upgrades its legacy CSV so old local workspaces
+            # do not leave customer records in plaintext after encryption is enabled.
+            self.read_secure_file(data_path, migrate_legacy=True)
+            digest, size_bytes = sha256_file(data_path)
+            if metadata.get("sha256") != digest or metadata.get("size_bytes") != size_bytes:
+                metadata["sha256"] = digest
+                metadata["size_bytes"] = size_bytes
+                self._write_json(metadata_path, metadata)
+        return metadata
 
     def save_model(
         self,
