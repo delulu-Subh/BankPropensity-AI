@@ -175,3 +175,52 @@ def test_legacy_signed_model_is_verified_then_migrated_and_resigned(tmp_path):
     assert encrypted.load_model(run_id, organization_id="tenant-test") == {
         "value": "legacy-private"
     }
+
+
+
+def test_interrupted_legacy_model_encryption_migration_resumes_on_next_load(
+    tmp_path, monkeypatch
+):
+    signing_key = "interrupted-model-signing-key-0123456789"
+    encryption_key = "interrupted-model-encryption-key-0123456789"
+    legacy = Storage(tmp_path, signing_key=signing_key)
+    run_id = new_id()
+    expected = {"value": "legacy-model-value"}
+    legacy.save_model(
+        run_id,
+        expected,
+        {"target_column": "target"},
+        organization_id="tenant-test",
+    )
+
+    encrypted = Storage(
+        tmp_path,
+        signing_key=signing_key,
+        encryption_key=encryption_key,
+    )
+    original_write = encrypted.write_secure_file
+    calls = 0
+
+    def simulate_process_crash(path, plaintext):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise OSError("simulated interruption between model file replacements")
+        return original_write(path, plaintext)
+
+    monkeypatch.setattr(encrypted, "write_secure_file", simulate_process_crash)
+    with pytest.raises(OSError, match="simulated interruption"):
+        encrypted.load_model(run_id, organization_id="tenant-test")
+
+    marker = encrypted.model_dir(run_id) / ".encryption-migration.json"
+    assert marker.is_file()
+
+    resumed = Storage(
+        tmp_path,
+        signing_key=signing_key,
+        encryption_key=encryption_key,
+    )
+    assert resumed.load_model(run_id, organization_id="tenant-test") == expected
+    assert not marker.exists()
+    # The re-signed manifest must validate on all later loads.
+    assert resumed.load_model(run_id, organization_id="tenant-test") == expected
