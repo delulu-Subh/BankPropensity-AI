@@ -82,13 +82,21 @@ def cleanup_expired_guest_workspaces(
                         try:
                             store.delete_export_file(validate_id(export_id), extension)
                         except (ValueError, OSError):
-                            logger.warning('Skipping invalid export reference in guest cleanup.')
+                                            logger.warning(
+                                'Skipping invalid export reference in guest cleanup.'
+                            )
         except Exception:
-            logger.exception('Guest file cleanup failed; retaining workspace for retry id=%s', organization_id)
+            logger.exception(
+                'Guest file cleanup failed; retaining workspace for retry id=%s',
+                organization_id,
+            )
             continue
         now = utcnow_iso()
         with db.transaction(org_id=organization_id, immediate=True) as session:
-            session.execute('DELETE FROM idempotency_keys WHERE organization_id = ?', (organization_id,))
+            session.execute(
+                'DELETE FROM idempotency_keys WHERE organization_id = ?',
+                (organization_id,),
+            )
             session.execute('DELETE FROM job_outbox WHERE organization_id = ?', (organization_id,))
             session.execute('DELETE FROM jobs WHERE organization_id = ?', (organization_id,))
             session.execute('DELETE FROM model_runs WHERE organization_id = ?', (organization_id,))
@@ -99,6 +107,9 @@ def cleanup_expired_guest_workspaces(
                 (organization_id,),
             )
             session.execute('DELETE FROM memberships WHERE organization_id = ?', (organization_id,))
-            session.execute('UPDATE organizations SET disabled_at = ? WHERE id = ?', (now, organization_id))
+            session.execute(
+                'UPDATE organizations SET disabled_at = ? WHERE id = ?',
+                (now, organization_id),
+            )
         cleaned += 1
     return cleaned
