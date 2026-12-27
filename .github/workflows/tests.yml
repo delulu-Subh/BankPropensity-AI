@@ -180,6 +180,33 @@ jobs:
       - uses: actions/checkout@v7.0.1
       - name: Build production Docker image
         run: docker build --pull --tag bankpropensity-ai:ci .
+      - name: Boot the public demo with encrypted storage
+        run: |
+          set -euo pipefail
+          docker run --detach --rm --name bankpropensity-demo-ci -p 8000:8000 \
+            -e BANKPROPENSITY_ENV=demo \
+            -e BANKPROPENSITY_GUEST_ACCESS=1 \
+            -e BANKPROPENSITY_SECRET_KEY=ci-demo-session-secret-key-with-more-than-32-characters \
+            -e BANKPROPENSITY_ARTIFACT_SIGNING_KEY=ci-demo-signing-secret-key-with-more-than-32-characters \
+            -e BANKPROPENSITY_STORAGE_ENCRYPTION_KEY=ci-demo-encryption-secret-key-with-more-than-32-characters \
+            -e BANKPROPENSITY_INSTANCE=/var/lib/bankpropensity \
+            -e PORT=8000 \
+            bankpropensity-ai:ci bash /app/deploy/render_free_demo.sh
+          cleanup() {
+            docker stop bankpropensity-demo-ci >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+          for attempt in $(seq 1 45); do
+            if curl --fail --silent http://127.0.0.1:8000/health/ready >/dev/null; then
+              curl --fail --silent http://127.0.0.1:8000/privacy >/dev/null
+              curl --fail --silent http://127.0.0.1:8000/terms >/dev/null
+              curl --fail --silent http://127.0.0.1:8000/ >/dev/null
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs bankpropensity-demo-ci
+          exit 1
 
   browser-e2e:
     runs-on: ubuntu-latest
