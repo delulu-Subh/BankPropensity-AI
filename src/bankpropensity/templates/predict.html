@@ -1,0 +1,91 @@
+{% extends 'base.html' %}
+{% block title %}Customer prediction · BankPropensity AI{% endblock %}
+{% block content %}
+<div class="breadcrumb">
+  <a href="{{ url_for('main.model_detail', run_id=run_id) }}">Model evaluation</a><span>/</span><span>Single customer prediction</span>
+</div>
+<div class="page-heading compact">
+  <p class="eyebrow">CUSTOMER-LEVEL SCORING / 05</p>
+  <h1>Score one customer</h1>
+  <p>Use the guided form fields below or switch to raw JSON for advanced usage. Blank fields use training-set imputation.</p>
+</div>
+<div class="two-column prediction-layout">
+  <section class="panel">
+    <div class="panel-heading"><div><p class="eyebrow">INPUT RECORD</p><h2>Customer attributes</h2></div></div>
+    <div class="mode-tabs" role="group" aria-label="Input mode">
+      <button type="button" class="mode-tab" data-predict-mode="form" aria-pressed="{{ 'true' if input_mode != 'json' else 'false' }}">Guided form</button>
+      <button type="button" class="mode-tab" data-predict-mode="json" aria-pressed="{{ 'true' if input_mode == 'json' else 'false' }}">Raw JSON</button>
+    </div>
+    <form method="post" id="predict-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="input_mode" id="predict-input-mode" value="{{ input_mode }}">
+
+      <div id="predict-form-fields" class="form-grid" {% if input_mode == 'json' %}hidden{% endif %}>
+        {% for field in feature_schema %}
+          {% set current_val = form_record.get(field.name, '') %}
+          <label for="field__{{ field.name }}">{{ field.name }}
+            {% if field.kind == 'boolean' %}
+              <select id="field__{{ field.name }}" name="field__{{ field.name }}">
+                <option value="">(Use imputation)</option>
+                <option value="false" {% if current_val|string|lower in ['false', '0', 'no'] %}selected{% endif %}>False</option>
+                <option value="true" {% if current_val|string|lower in ['true', '1', 'yes'] %}selected{% endif %}>True</option>
+              </select>
+            {% elif field.kind == 'numeric' %}
+              <input id="field__{{ field.name }}" type="number" step="any" name="field__{{ field.name }}" value="{{ '' if current_val is none else current_val }}">
+            {% elif field.options %}
+              <select id="field__{{ field.name }}" name="field__{{ field.name }}">
+                <option value="">(Use imputation)</option>
+                {% for opt in field.options %}
+                  <option value="{{ opt }}" {% if current_val|string == opt %}selected{% endif %}>{{ opt }}</option>
+                {% endfor %}
+              </select>
+            {% else %}
+              <input id="field__{{ field.name }}" type="text" name="field__{{ field.name }}" value="{{ '' if current_val is none else current_val }}">
+            {% endif %}
+          </label>
+        {% endfor %}
+      </div>
+
+      <div id="predict-json-fields" {% if input_mode != 'json' %}hidden{% endif %}>
+        <label class="stack-label" for="record-json-input">Customer record (JSON)
+          <textarea id="record-json-input" name="record_json" rows="14" spellcheck="false" aria-describedby="json-validation-error json-help">{{ record_json }}</textarea>
+        </label>
+        <div id="json-validation-error" class="client-error" role="alert" aria-live="polite"></div>
+        <small id="json-help" class="field-help">Allowed fields: {{ bundle.input_columns|join(', ') }}.</small>
+        <button type="button" id="reset-json-btn" class="button secondary">Reset to reference row</button>
+      </div>
+
+      <button class="button primary full-button" type="submit">Calculate propensity →</button>
+    </form>
+  </section>
+
+  <section class="panel result-panel">
+    <div class="panel-heading"><div><p class="eyebrow">MODEL OUTPUT</p><h2>Prediction and explanation</h2></div></div>
+    {% if result %}
+      <div class="probability-display">
+        <small>ESTIMATED POSITIVE-CLASS PROBABILITY</small>
+        <strong>{{ '%.1f'|format(result.probability * 100) }}<i>%</i></strong>
+        <progress class="probability-progress" max="100" value="{{ result.probability * 100 }}" aria-label="Estimated propensity probability">{{ '%.1f'|format(result.probability * 100) }}%</progress>
+        <div class="result-badges">
+          <span class="pill">{{ result.model }}</span>
+          <span class="pill {{ 'success-pill' if result.predicted_positive else '' }}">{{ 'Above threshold' if result.predicted_positive else 'Below threshold' }}</span>
+        </div>
+      </div>
+      <div class="metric-pair"><span>Positive class</span><b>{{ bundle.positive_label }}</b></div>
+      <div class="metric-pair"><span>Decision threshold</span><b>{{ '%.3f'|format(result.threshold) }}</b></div>
+      <h3 class="subheading">Largest score influences ({{ result.get('explanation_unit', 'model units') }})</h3>
+      <p class="footnote">{{ result.explanation_type }}</p>
+      {% for impact in result.impacts %}
+        <div class="impact-row">
+          <span>{{ impact.feature }}</span>
+          <b class="{{ 'impact-up' if impact.impact > 0 else 'impact-down' }}">{{ '+' if impact.impact > 0 else '' }}{{ '%.4f'|format(impact.impact) }} {{ result.get('explanation_unit', '') }}</b>
+          <small>{{ impact.direction }}</small>
+        </div>
+      {% endfor %}
+      <p class="explain-caveat">{{ result.caveat }}</p>
+    {% else %}
+      <div class="empty-inline"><b>No customer scored yet.</b><p>Adjust the prefilled training-reference attributes and submit to inspect the prediction and explanation.</p></div>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}

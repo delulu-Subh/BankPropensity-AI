@@ -1,0 +1,52 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bankpropensity-ai"
+version = "2.3.18"
+description = "Banking customer propensity analytics, model comparison, explainability, and reporting"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+  "Flask>=3.1,<4",
+  "Flask-Limiter[redis]>=3.8,<5",
+  "numpy>=1.26,<3",
+  "pandas>=2.1,<4",
+  "scikit-learn>=1.4,<2",
+  "joblib>=1.3,<2",
+  "openpyxl>=3.1,<4",
+  "reportlab>=4.0,<5",
+]
+
+[project.optional-dependencies]
+prod = [
+  "gunicorn>=23.0,<24",
+  "psycopg[binary]>=3.2,<4",
+  "psycopg-pool>=3.2,<4",
+]
+dev = [
+  "pytest>=8.0,<10",
+  "ruff>=0.5,<1",
+]
+
+[project.scripts]
+bankpropensity-cli = "bankpropensity.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+bankpropensity = ["templates/*.html", "static/*.css", "static/*.js", "migrations/sqlite/*.sql", "migrations/postgres/*.sql"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP"]

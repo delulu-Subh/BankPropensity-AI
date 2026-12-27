@@ -1,0 +1,88 @@
+{% extends 'base.html' %}
+{% block title %}Overview · BankPropensity AI{% endblock %}
+{% block content %}
+<section class="hero">
+  <div>
+    <p class="eyebrow">{{ current_user.organization_name }} · PREDICTIVE INTELLIGENCE</p>
+    <h1>Understand customer propensity.<br><em>Make better campaign decisions.</em></h1>
+    <p class="hero-copy">Profile banking data, run audited background training jobs, compare predictive models, and inspect the factors behind each estimate.</p>
+    {% if can('upload') %}
+      <a class="button primary" href="{{ url_for('main.upload_dataset') }}">Upload customer data →</a>
+    {% endif %}
+  </div>
+  <div class="hero-visual" aria-hidden="true">
+    <div class="hero-core"><span>BP</span><small>PROPENSITY</small><strong>AI</strong></div>
+    <div class="signal signal-a">P(Subscribe)</div>
+    <div class="signal signal-b">Signed Models</div>
+    <div class="signal signal-c">Explainability</div>
+  </div>
+</section>
+
+<section class="stat-grid">
+  <article class="stat-card"><span>DATASETS</span><strong>{{ dataset_count }}</strong><small>Tenant-scoped uploads</small></article>
+  <article class="stat-card"><span>MODEL RUNS</span><strong>{{ model_count }}</strong><small>Verified signed artifacts</small></article>
+  <article class="stat-card"><span>BACKGROUND JOBS</span><strong>{{ job_count }}</strong><small>Tracked durable executions</small></article>
+</section>
+
+<section class="section-heading">
+  <div><p class="eyebrow">WORKSPACE</p><h2>Recent datasets</h2></div>
+  <a class="text-link" href="{{ url_for('main.list_datasets_page') }}">View all ({{ dataset_count }}) →</a>
+</section>
+{% if datasets %}
+  <div class="list-panel">
+    {% for dataset in datasets %}
+      <a class="list-row" href="{{ url_for('main.dataset_detail', dataset_id=dataset.id) }}">
+        <span class="file-icon {{ 'xlsx' if dataset.extension == '.xlsx' else 'csv' }}">{{ (dataset.extension or '.csv').lstrip('.')|upper }}</span>
+        <span class="list-main"><b>{{ dataset.filename }}</b><small>{{ dataset.rows }} rows · {{ dataset.columns_count }} columns</small></span>
+        <span class="list-date">{{ dataset.created_at[:10] }}</span>
+        <span class="arrow" aria-hidden="true">→</span>
+      </a>
+    {% endfor %}
+  </div>
+{% else %}
+  <div class="empty-state">
+    <div class="empty-icon" aria-hidden="true">CSV</div>
+    <h3>No customer data yet</h3>
+    <p>Upload a CSV or Excel dataset to profile quality warnings before training any model.</p>
+    {% if can('upload') %}<a class="button secondary" href="{{ url_for('main.upload_dataset') }}">Upload first dataset</a>{% endif %}
+  </div>
+{% endif %}
+
+<section class="section-heading">
+  <div><p class="eyebrow">EXPERIMENTS</p><h2>Recent model runs</h2></div>
+  <a class="text-link" href="{{ url_for('main.list_models_page') }}">View all ({{ model_count }}) →</a>
+</section>
+{% if models %}
+  <div class="list-panel">
+    {% for model in models %}
+      <a class="list-row" href="{{ url_for('main.model_detail', run_id=model.id) }}">
+        <span class="model-icon">ML</span>
+        <span class="list-main"><b>{{ model.champion_name }}</b><small>{{ model.filename }} · target: {{ model.target_column }}</small></span>
+        <span class="list-date">{{ model.created_at[:10] }}</span>
+        <span class="arrow" aria-hidden="true">→</span>
+      </a>
+    {% endfor %}
+  </div>
+{% else %}
+  <div class="subtle-panel"><p>No trained models yet. Upload a dataset and enqueue a training job to start.</p></div>
+{% endif %}
+
+<section class="section-heading">
+  <div><p class="eyebrow">QUEUE</p><h2>Recent background jobs</h2></div>
+  <a class="text-link" href="{{ url_for('main.jobs_page') }}">View all ({{ job_count }}) →</a>
+</section>
+{% if jobs %}
+  <div class="list-panel">
+    {% for job in jobs %}
+      <a class="list-row" href="{{ url_for('main.job_detail', job_id=job.id) }}">
+        <span class="job-icon">{{ job.kind[:3]|upper }}</span>
+        <span class="list-main"><b>{{ job.kind.replace('_', ' ')|title }}</b><small>{{ job.progress }}% complete</small></span>
+        <span class="pill status-{{ job.status }}">{{ job.status }}</span>
+        <span class="list-date">{{ job.created_at[:10] }}</span>
+      </a>
+    {% endfor %}
+  </div>
+{% else %}
+  <div class="subtle-panel"><p>No background jobs submitted yet.</p></div>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,89 @@
+from io import BytesIO
+
+import pandas as pd
+import pytest
+
+from bankpropensity.data.io import DatasetReadError, read_dataset
+from bankpropensity.data.profiling import profile_dataset
+from bankpropensity.data.validation import validate_binary_target
+
+
+def test_csv_reader_trims_columns_and_drops_empty_rows():
+    frame = read_dataset(BytesIO(b" age , outcome\n25,yes\n,\n30,no\n"), "customers.csv")
+    assert list(frame.columns) == ["age", "outcome"]
+    assert len(frame) == 2
+
+
+def test_reader_rejects_unsupported_extension():
+    with pytest.raises(DatasetReadError, match="Unsupported"):
+        read_dataset(BytesIO(b"data"), "dataset.json")
+
+
+def test_reader_rejects_duplicate_columns_after_trim():
+    with pytest.raises(DatasetReadError, match="unique"):
+        read_dataset(BytesIO(b"age, age \n20,21\n"), "data.csv")
+
+
+def test_reader_rejects_exact_duplicate_csv_headers_before_pandas_mangles_them():
+    with pytest.raises(DatasetReadError, match="unique"):
+        read_dataset(BytesIO(b"age,age\n20,21\n"), "data.csv")
+
+
+def test_profile_reports_missing_duplicates_sensitive_and_id_warnings():
+    frame = pd.DataFrame(
+        {
+            "customer_id": ["a", "b", "c", "c"],
+            "age": [25, 30, None, None],
+            "gender": ["f", "m", "f", "f"],
+            "outcome": ["yes", "no", "no", "no"],
+        }
+    )
+    profile = profile_dataset(frame)
+    assert profile["schema_version"] == 2
+    assert profile["rows"] == 4
+    assert profile["missing_cells"] == 2
+    assert profile["duplicate_rows"] == 1
+    assert len(profile["columns"]) == 4
+    by_name = {col["name"]: col for col in profile["columns"]}
+    assert set(by_name) == {"customer_id", "age", "gender", "outcome"}
+    assert by_name["age"]["missing"] == 2
+    assert by_name["age"]["summary"] is None  # sensitive field aggregates suppressed
+    assert by_name["customer_id"]["identifier_like"] is True
+    assert by_name["gender"]["sensitive"] is True
+    assert by_name["gender"]["top_values"] == []
+    combined = " ".join(profile["warnings"])
+    assert "customer_id" in combined
+    assert "gender" in combined
+
+
+def test_binary_target_validation_requires_explicit_positive_class():
+    frame = pd.DataFrame({"age": list(range(20, 40)), "subscribed": ["yes"] * 10 + ["no"] * 10})
+    features, y, negative = validate_binary_target(frame, "subscribed", "yes")
+    assert list(features.columns) == ["age"]
+    assert y.sum() == 10
+    assert negative == "no"
+
+
+def test_binary_target_rejects_missing_outcomes():
+    frame = pd.DataFrame({"age": list(range(20)), "target": ["yes", "no"] * 9 + [None, "no"]})
+    with pytest.raises(ValueError, match="missing"):
+        validate_binary_target(frame, "target", "yes")
+
+
+def test_csv_reader_rejects_extra_fields_instead_of_shifting_columns():
+    with pytest.raises(DatasetReadError, match="fields; expected"):
+        read_dataset(BytesIO(b"a,y\n1,2,3,4\n"), "ragged.csv")
+
+
+def test_csv_reader_rejects_missing_fields_instead_of_silent_nan_padding():
+    with pytest.raises(DatasetReadError, match="fields; expected"):
+        read_dataset(BytesIO(b"a,y\n1\n"), "ragged.csv")
+
+
+def test_csv_reader_accepts_quoted_multiline_cells_with_consistent_width():
+    frame = read_dataset(
+        BytesIO(b'name,outcome\n"First line\nsecond line",yes\nOther,no\n'),
+        "quoted.csv",
+    )
+    assert len(frame) == 2
+    assert frame.loc[0, "name"] == "First line\nsecond line"

@@ -1,0 +1,140 @@
+{% extends 'base.html' %}
+{% block title %}{{ metadata.filename }} · BankPropensity AI{% endblock %}
+{% block content %}
+<div class="breadcrumb">
+  <a href="{{ url_for('main.index') }}">Overview</a><span>/</span>
+  <a href="{{ url_for('main.list_datasets_page') }}">Datasets</a><span>/</span>
+  <span>Dataset profile</span>
+</div>
+<div class="page-heading compact">
+  <p class="eyebrow">DATA INTELLIGENCE / 02</p>
+  <h1>{{ metadata.filename }}</h1>
+  <p>Dataset quality and structure review. Check target leakage and feature suitability before queueing training.</p>
+</div>
+<section class="stat-grid four">
+  <article class="stat-card"><span>ROWS</span><strong>{{ metadata.profile.rows }}</strong><small>Observations</small></article>
+  <article class="stat-card"><span>COLUMNS</span><strong>{{ metadata.profile.columns_count }}</strong><small>Available fields</small></article>
+  <article class="stat-card"><span>MISSING CELLS</span><strong>{{ metadata.profile.missing_cells }}</strong><small>Across the dataset</small></article>
+  <article class="stat-card"><span>DUPLICATE ROWS</span><strong>{{ metadata.profile.duplicate_rows }}</strong><small>Exact duplicates</small></article>
+</section>
+
+<section class="panel">
+  <div class="panel-heading"><div><p class="eyebrow">DATA QUALITY</p><h2>Review flags</h2></div><span class="pill">{{ metadata.profile.warnings|length }} notes</span></div>
+  <ul class="warning-list">{% for warning in metadata.profile.warnings %}<li>{{ warning }}</li>{% endfor %}</ul>
+</section>
+
+<section class="panel">
+  <div class="panel-heading"><div><p class="eyebrow">SCHEMA</p><h2>Column profile</h2></div><span class="pill">{{ metadata.profile.columns|length }} columns</span></div>
+  {% if metadata.profile.columns %}
+    <div class="table-wrap">
+      <table>
+        <caption>Summary statistics per column (raw sample values suppressed for privacy)</caption>
+        <thead>
+          <tr>
+            <th scope="col">Column</th>
+            <th scope="col">Type</th>
+            <th scope="col">Missing</th>
+            <th scope="col">Unique</th>
+            <th scope="col">Distribution summary</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for column in metadata.profile.columns %}
+            <tr>
+              <td><b>{{ column.name }}</b></td>
+              <td><span class="type-tag">{{ column.dtype }}</span></td>
+              <td>{{ column.missing }} <small>({{ column.missing_pct }}%)</small></td>
+              <td>{{ column.unique }}</td>
+              <td class="examples">
+                {% if column.summary %}
+                  <span>Mean {{ '%.2f'|format(column.summary.mean) if column.summary.mean is not none else '—' }}</span>
+                  <span>Median {{ '%.2f'|format(column.summary.median) if column.summary.median is not none else '—' }}</span>
+                  <span>Min {{ column.summary.min if column.summary.min is not none else '—' }}</span>
+                  <span>Max {{ column.summary.max if column.summary.max is not none else '—' }}</span>
+                {% elif column.top_values %}
+                  {% for item in column.top_values %}<span>{{ item.count }} records (label hidden)</span>{% endfor %}
+                {% else %}
+                  <span class="muted">Suppressed or unavailable</span>
+                {% endif %}
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <div class="empty-inline"><b>No column profile records available.</b><p>Re-upload this dataset or run the metadata migration utility if it was created by an older version.</p></div>
+  {% endif %}
+</section>
+
+{% if can('train') %}
+<section class="panel">
+  <div class="panel-heading">
+    <div>
+      <p class="eyebrow">MODEL LABORATORY / 03</p>
+      <h2>Train and compare models (async job)</h2>
+      <p class="panel-subtitle">Choose a binary target and positive class. Training runs in the background worker so web requests never block.</p>
+    </div>
+  </div>
+  {% if target_options %}
+    {% if recommended_target %}
+      <div class="notice compact-notice"><b>Recommended prediction target: {{ recommended_target }}</b><p>Fields such as housing_loan and personal_loan describe customer attributes; confirm explicitly if you intend to model a different objective.</p></div>
+    {% else %}
+      <div class="notice compact-notice warn-notice"><b>No recognised campaign outcome found.</b><p>Choose the binary column representing the actual outcome to predict.</p></div>
+    {% endif %}
+    {% set chosen_target = form_values.get('target_column') or recommended_target or '' %}
+    <form method="post" action="{{ url_for('main.train_dataset', dataset_id=dataset_id) }}" class="form-grid" id="training-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="idempotency_key" value="{{ idempotency_key }}">
+      <label for="target-column">Target column
+        <select name="target_column" id="target-column" data-recommended-target="{{ recommended_target or '' }}" aria-describedby="target-hint" required>
+          <option value="">Select outcome field</option>
+          {% for option in target_options %}
+            <option value="{{ option.name }}" data-classes='{{ option.classes|tojson }}' {% if option.name == chosen_target %}selected{% endif %}>{{ option.name }} ({{ option.classes|join(' / ') }}){% if option.name == recommended_target %} · recommended{% endif %}</option>
+          {% endfor %}
+        </select>
+        <small id="target-hint">Preselected for subscription propensity when recognised.</small>
+      </label>
+      <label for="positive-label">Positive class
+        <select name="positive_label" id="positive-label" data-initial-value="{{ form_values.get('positive_label', '') }}" aria-describedby="pos-hint" required>
+          <option value="">Select positive class</option>
+        </select>
+        <small id="pos-hint">Label representing the target event (e.g., “yes”).</small>
+      </label>
+      <label class="full" id="alternative-target-confirmation" hidden>
+        <span class="checkbox-line">
+          <input type="checkbox" name="confirm_alternative_target" value="yes" id="confirm-alternative-target" {% if form_values.get('confirm_alternative_target') %}checked{% endif %}>
+          <span>I understand this is a different prediction objective, not customer subscription propensity.</span>
+        </span>
+      </label>
+      <label for="test-size">Test-set fraction (0.15–0.35)
+        <input id="test-size" type="number" name="test_size" min="0.15" max="0.35" step="0.05" value="{{ form_values.get('test_size', '0.2') }}" aria-describedby="test-hint" required>
+        <small id="test-hint">Validation data is split separately for threshold and champion selection.</small>
+      </label>
+      <label for="scratch-epochs">Scratch model epochs (200–10,000)
+        <input id="scratch-epochs" type="number" name="scratch_epochs" min="200" max="10000" step="100" value="{{ form_values.get('scratch_epochs', '1600') }}" required>
+      </label>
+      <label for="rf-estimators">Random forest trees (25–500)
+        <input id="rf-estimators" type="number" name="rf_estimators" min="25" max="500" step="25" value="{{ form_values.get('rf_estimators', '120') }}" required>
+      </label>
+      <div class="form-note"><b>Models included</b><span>NumPy logistic regression · scikit-learn logistic regression · random forest.</span></div>
+      <div class="form-actions full"><button class="button primary" type="submit">Queue training job →</button></div>
+    </form>
+  {% else %}
+    <div class="empty-inline"><b>No binary target columns detected.</b><p>Training requires a target column with exactly two non-missing classes and at least ten rows per class.</p></div>
+  {% endif %}
+</section>
+{% endif %}
+
+{% if can('delete') %}
+<section class="panel">
+  <div class="danger-zone compact-danger-zone">
+    <div><b>Delete dataset</b><p class="footnote compact-footnote">Deletes this dataset and its derived model/export files from the active workspace.</p></div>
+    <form method="post" data-confirm="Delete this dataset and its derived model/export files? This cannot be undone." action="{{ url_for('main.delete_dataset', dataset_id=dataset_id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button type="submit" class="button danger-btn">Delete dataset</button>
+    </form>
+  </div>
+</section>
+{% endif %}
+{% endblock %}

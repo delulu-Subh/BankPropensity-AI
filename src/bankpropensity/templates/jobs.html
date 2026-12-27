@@ -1,0 +1,32 @@
+{% extends 'base.html' %}
+{% block title %}Background jobs · BankPropensity AI{% endblock %}
+{% block content %}
+<div class="page-heading compact">
+  <p class="eyebrow">ASYNC EXECUTION</p>
+  <h1>Background jobs ({{ total }})</h1>
+  <p>Durable tenant-scoped training, batch scoring, and report generation jobs.</p>
+</div>
+{% if jobs %}
+  <div class="list-panel">
+    {% for job in jobs %}
+      <a class="list-row" href="{{ url_for('main.job_detail', job_id=job.id) }}">
+        <span class="job-icon">{{ job.kind[:3]|upper }}</span>
+        <span class="list-main"><b>{{ job.kind.replace('_', ' ')|title }}</b><small>{{ job.progress }}% · attempt {{ job.attempt_count }}/{{ job.max_attempts }}</small></span>
+        <span class="pill status-{{ job.status }}">{{ job.status }}</span>
+        <span class="list-date">{{ job.created_at[:19].replace('T', ' ') }}</span>
+      </a>
+    {% endfor %}
+  </div>
+  {% if total_pages > 1 %}
+    <nav class="pagination" aria-label="Jobs pagination">
+      <span>Page {{ page }} of {{ total_pages }}</span>
+      <div class="button-row">
+        {% if page > 1 %}<a class="button secondary" href="{{ url_for('main.jobs_page', page=page-1) }}">← Previous</a>{% endif %}
+        {% if page < total_pages %}<a class="button secondary" href="{{ url_for('main.jobs_page', page=page+1) }}">Next →</a>{% endif %}
+      </div>
+    </nav>
+  {% endif %}
+{% else %}
+  <div class="empty-state"><h3>No jobs yet</h3><p>Queue a model training or batch scoring job to see live progress here.</p></div>
+{% endif %}
+{% endblock %}

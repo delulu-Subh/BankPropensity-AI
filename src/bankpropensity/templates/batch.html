@@ -1,0 +1,34 @@
+{% extends 'base.html' %}
+{% block title %}Batch customer scoring · BankPropensity AI{% endblock %}
+{% block content %}
+<div class="breadcrumb">
+  <a href="{{ url_for('main.model_detail', run_id=run_id) }}">Model evaluation</a><span>/</span><span>Batch scoring</span>
+</div>
+<div class="page-heading compact">
+  <p class="eyebrow">CUSTOMER-LEVEL SCORING / 05</p>
+  <h1>Batch score customers</h1>
+  <p>Upload a CSV or Excel file to queue a durable background scoring job. You can track progress and download the sanitized CSV once complete.</p>
+</div>
+<section class="upload-panel narrow">
+  <div class="panel-heading"><div><p class="eyebrow">ACTIVE MODEL</p><h2>{{ bundle.champion_name }}</h2><p class="panel-subtitle">Target: {{ bundle.target_column }} · Positive class: {{ bundle.positive_label }}</p></div></div>
+  <form method="post" enctype="multipart/form-data">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="idempotency_key" value="{{ idempotency_key }}">
+    <label class="dropzone compact-dropzone" for="batch-file">
+      <span class="upload-symbol" aria-hidden="true">↑</span>
+      <b>Drag &amp; drop or choose batch file</b>
+      <small>CSV or XLSX · Maximum {{ max_upload_mb }} MB</small>
+      <span class="button secondary" aria-hidden="true">Browse files</span>
+      <span class="file-name" data-file-name aria-live="polite">No file selected</span>
+    </label>
+    <input id="batch-file" class="visually-hidden" type="file" name="file" accept=".csv,.xlsx" data-max-mb="{{ max_upload_mb }}" required>
+    <div class="client-error" data-file-error role="alert" aria-live="assertive"></div>
+    <button class="button primary full-button" type="submit">Queue batch scoring job →</button>
+  </form>
+</section>
+<section class="panel">
+  <h2>Required input columns</h2>
+  <div class="chips">{% for column in bundle.input_columns %}<span>{{ column }}</span>{% endfor %}</div>
+  <p class="footnote">Additional columns are preserved in the exported CSV. Formula-like text is neutralized for spreadsheet safety.</p>
+</section>
+{% endblock %}

@@ -1,0 +1,388 @@
+"""Bounded readers for untrusted CSV and XLSX customer datasets."""
+
+from __future__ import annotations
+
+import csv
+import re
+import zipfile
+from contextlib import contextmanager
+from io import StringIO, TextIOWrapper
+from pathlib import Path
+from typing import BinaryIO
+
+import pandas as pd
+from openpyxl import load_workbook
+from werkzeug.utils import secure_filename
+
+ALLOWED_EXTENSIONS = {".csv", ".xlsx"}
+MAX_ROWS = 50_000
+MAX_COLUMNS = 200
+MAX_CSV_HEADER_BYTES = 1_048_576
+MAX_CELL_CHARS = 4_096
+MAX_TEXT_BYTES = 64 * 1024 * 1024
+MAX_XLSX_EXPANDED_BYTES = 128 * 1024 * 1024
+MAX_XLSX_ZIP_ENTRIES = 10_000
+MAX_XLSX_COMPRESSION_RATIO = 100
+_UNSAFE_DISPLAY_RE = re.compile(r"[\x00-\x1f\x7f/\\]+")
+
+
+class DatasetReadError(ValueError):
+    """Raised when an uploaded dataset cannot be read within safe limits."""
+
+
+def validate_and_sanitize_filename(raw_filename: str | None) -> tuple[str, str]:
+    """Validate extension BEFORE sanitizing display name so non-ASCII filenames work.
+
+    Returns ``(display_name, lower_extension)``.
+    """
+    original = (raw_filename or "").strip()
+    if not original:
+        raise DatasetReadError("Choose a CSV or XLSX file to upload.")
+    extension = Path(original).suffix.lower()
+    if extension not in ALLOWED_EXTENSIONS:
+        raise DatasetReadError("Unsupported file type. Upload a .csv or .xlsx file.")
+
+    sanitized = secure_filename(original)
+    # If secure_filename stripped all non-ASCII characters (e.g., '客户.csv' -> 'csv'),
+    # preserve a readable safe basename with the verified extension.
+    if not sanitized or Path(sanitized).suffix.lower() != extension:
+        stem = _UNSAFE_DISPLAY_RE.sub("_", Path(original).stem).strip(" ._")
+        if not stem:
+            stem = "dataset"
+        sanitized = f"{stem[:180]}{extension}"
+    if len(sanitized) > 255:
+        sanitized = f"{Path(sanitized).stem[:240]}{extension}"
+    return sanitized, extension
+
+
+def _reset_source(source: str | Path | BinaryIO) -> None:
+    if isinstance(source, (str, Path)):
+        return
+    if not source.seekable():
+        raise DatasetReadError("The uploaded file stream must support safe seeking.")
+    source.seek(0)
+
+
+def _check_csv_header(source: str | Path | BinaryIO) -> list[str]:
+    """Read and validate only the first CSV record, with a bounded header size."""
+    try:
+        if isinstance(source, (str, Path)):
+            with Path(source).open("rb") as handle:
+                raw = handle.readline(MAX_CSV_HEADER_BYTES + 1)
+        else:
+            _reset_source(source)
+            raw = source.readline(MAX_CSV_HEADER_BYTES + 1)
+            _reset_source(source)
+
+        if len(raw) > MAX_CSV_HEADER_BYTES:
+            raise DatasetReadError("The CSV header exceeds the maximum allowed size.")
+        if isinstance(raw, str):
+            text = raw.lstrip("\ufeff")
+        else:
+            text = raw.decode("utf-8-sig")
+        header = next(csv.reader(StringIO(text)), [])
+    except DatasetReadError:
+        raise
+    except (OSError, UnicodeDecodeError, csv.Error, AttributeError) as exc:
+        raise DatasetReadError(
+            "Could not read the CSV header. Check that the file is a valid UTF-8 CSV."
+        ) from exc
+
+    names = [str(name).strip() for name in header]
+    if not names or any(not name for name in names):
+        raise DatasetReadError("Every column must have a non-empty name.")
+    if len(names) > MAX_COLUMNS:
+        raise DatasetReadError(f"The dataset exceeds the {MAX_COLUMNS}-column limit.")
+    if len(set(names)) != len(names):
+        raise DatasetReadError("Column names must be unique after trimming whitespace.")
+    return names
+
+
+def _check_chunk_cell_limits(chunk: pd.DataFrame, accumulated_bytes: int) -> int:
+    total = accumulated_bytes
+    for column in chunk.columns:
+        series = chunk[column]
+        if pd.api.types.is_object_dtype(series.dtype) or pd.api.types.is_string_dtype(series.dtype):
+            lengths = series.astype("string").str.len().fillna(0)
+            if int(lengths.max()) > MAX_CELL_CHARS:
+                raise DatasetReadError(
+                    f"Column '{column}' contains a cell exceeding the "
+                    f"{MAX_CELL_CHARS:,}-character safety limit."
+                )
+            total += int(lengths.sum())
+            if total > MAX_TEXT_BYTES:
+                raise DatasetReadError(
+                    "The dataset text content exceeds the permitted memory safety limit."
+                )
+    return total
+
+
+@contextmanager
+def _open_csv_text(source: str | Path | BinaryIO):
+    """Open a seekable CSV source as strict UTF-8 text without closing caller streams."""
+    if isinstance(source, (str, Path)):
+        with Path(source).open("r", encoding="utf-8-sig", newline="") as handle:
+            yield handle
+        return
+
+    _reset_source(source)
+    if isinstance(source, StringIO):
+        yield source
+        _reset_source(source)
+        return
+
+    wrapper = TextIOWrapper(source, encoding="utf-8-sig", errors="strict", newline="")
+    try:
+        yield wrapper
+    finally:
+        try:
+            wrapper.detach()
+        except (ValueError, OSError):
+            pass
+        _reset_source(source)
+
+
+def _validate_csv_structure(source: str | Path | BinaryIO) -> list[str]:
+    """Reject ragged CSV records before pandas can reinterpret extra fields as an index."""
+    try:
+        with _open_csv_text(source) as handle:
+            reader = csv.reader(handle, strict=True)
+            try:
+                header = next(reader)
+            except StopIteration as exc:
+                raise DatasetReadError("The CSV file contains no header row.") from exc
+            names = [str(name).strip() for name in header]
+            if not names or any(not name for name in names):
+                raise DatasetReadError("Every column must have a non-empty name.")
+            if len(names) > MAX_COLUMNS:
+                raise DatasetReadError(f"The dataset exceeds the {MAX_COLUMNS}-column limit.")
+            if len(set(names)) != len(names):
+                raise DatasetReadError("Column names must be unique after trimming whitespace.")
+
+            width = len(names)
+            row_count = 0
+            text_bytes = 0
+            for record in reader:
+                if not record or all(value == "" for value in record):
+                    continue
+                if len(record) != width:
+                    raise DatasetReadError(
+                        f"CSV record ending at line {reader.line_num} has "
+                        f"{len(record)} fields; expected {width}."
+                    )
+                row_count += 1
+                if row_count > MAX_ROWS:
+                    raise DatasetReadError(f"The dataset exceeds the {MAX_ROWS:,}-row limit.")
+                for value in record:
+                    if len(value) > MAX_CELL_CHARS:
+                        raise DatasetReadError(
+                            f"A CSV cell exceeds the {MAX_CELL_CHARS:,}-character safety limit."
+                        )
+                    text_bytes += len(value.encode("utf-8"))
+                    if text_bytes > MAX_TEXT_BYTES:
+                        raise DatasetReadError(
+                            "The dataset text content exceeds the permitted memory safety limit."
+                        )
+            if row_count == 0:
+                raise DatasetReadError("The uploaded dataset contains no data rows.")
+            return names
+    except DatasetReadError:
+        raise
+    except (OSError, UnicodeDecodeError, csv.Error, RecursionError) as exc:
+        raise DatasetReadError(
+            "Could not read the CSV. Check its UTF-8 encoding, quoting, and row structure."
+        ) from exc
+
+
+def _read_csv_bounded(source: str | Path | BinaryIO) -> pd.DataFrame:
+    _validate_csv_structure(source)
+    _reset_source(source)
+    reader = pd.read_csv(
+        source,
+        chunksize=5_000,
+        low_memory=False,
+        on_bad_lines="error",
+        encoding="utf-8-sig",
+    )
+    chunks: list[pd.DataFrame] = []
+    row_count = 0
+    text_bytes = 0
+    try:
+        for chunk in reader:
+            if len(chunk.columns) > MAX_COLUMNS:
+                raise DatasetReadError(f"The dataset exceeds the {MAX_COLUMNS}-column limit.")
+            row_count += len(chunk)
+            if row_count > MAX_ROWS:
+                raise DatasetReadError(f"The dataset exceeds the {MAX_ROWS:,}-row limit.")
+            text_bytes = _check_chunk_cell_limits(chunk, text_bytes)
+            chunks.append(chunk)
+    except DatasetReadError:
+        raise
+    except Exception as exc:
+        raise DatasetReadError(
+            "Could not read the CSV. Check its encoding, quoting, and column structure."
+        ) from exc
+
+    if not chunks:
+        raise DatasetReadError("The uploaded dataset contains no data rows.")
+    return pd.concat(chunks, ignore_index=True)
+
+
+def _check_xlsx_container(source: str | Path | BinaryIO) -> None:
+    """Reject ZIP bombs by actually streaming decompression up to the byte limit."""
+    _reset_source(source)
+    try:
+        with zipfile.ZipFile(source) as archive:
+            entries = archive.infolist()
+            if len(entries) > MAX_XLSX_ZIP_ENTRIES:
+                raise DatasetReadError("The Excel workbook contains too many internal files.")
+            declared_total = sum(item.file_size for item in entries)
+            if declared_total > MAX_XLSX_EXPANDED_BYTES:
+                raise DatasetReadError(
+                    "The Excel workbook expands beyond the permitted processing size."
+                )
+            # Actually decompress members with a hard streaming cap so spoofed central
+            # directory headers cannot bypass the bomb guard.
+            actual_total = 0
+            for item in entries:
+                if item.is_dir():
+                    continue
+                if item.file_size > 0:
+                    ratio = item.file_size / max(item.compress_size, 1)
+                    if ratio > MAX_XLSX_COMPRESSION_RATIO:
+                        raise DatasetReadError(
+                            "The Excel workbook has an unsafe compression ratio."
+                        )
+                member_bytes = 0
+                with archive.open(item, "r") as member:
+                    while chunk := member.read(65_536):
+                        member_bytes += len(chunk)
+                        actual_total += len(chunk)
+                        if actual_total > MAX_XLSX_EXPANDED_BYTES:
+                            raise DatasetReadError(
+                                "The Excel workbook expanded beyond the permitted processing size."
+                            )
+                        if (
+                            item.compress_size > 0
+                            and (member_bytes / max(item.compress_size, 1))
+                            > MAX_XLSX_COMPRESSION_RATIO
+                        ):
+                            raise DatasetReadError(
+                                "The Excel workbook has an unsafe actual compression ratio."
+                            )
+    except DatasetReadError:
+        raise
+    except (OSError, zipfile.BadZipFile, RuntimeError) as exc:
+        raise DatasetReadError("The uploaded XLSX file is not a valid Excel workbook.") from exc
+    finally:
+        _reset_source(source)
+
+
+def _read_xlsx_bounded(
+    source: str | Path | BinaryIO,
+    *,
+    sheet_name: str | None = None,
+) -> pd.DataFrame:
+    _check_xlsx_container(source)
+    _reset_source(source)
+    workbook = None
+    try:
+        workbook = load_workbook(source, read_only=True, data_only=True)
+        if sheet_name is not None:
+            if sheet_name not in workbook.sheetnames:
+                raise DatasetReadError("The requested Excel worksheet does not exist.")
+            worksheet = workbook[sheet_name]
+        else:
+            worksheet = workbook.active
+
+        max_columns = worksheet.max_column or 0
+        max_rows = worksheet.max_row or 0
+        if max_columns > MAX_COLUMNS:
+            raise DatasetReadError(f"The dataset exceeds the {MAX_COLUMNS}-column limit.")
+        if max_rows > MAX_ROWS + 1:
+            raise DatasetReadError(f"The dataset exceeds the {MAX_ROWS:,}-row limit.")
+
+        iterator = worksheet.iter_rows(values_only=True)
+        try:
+            raw_header = next(iterator)
+        except StopIteration:
+            raise DatasetReadError("The Excel workbook contains no header row.")
+
+        headers = [str(value).strip() if value is not None else "" for value in raw_header]
+        while headers and headers[-1] == "":
+            headers.pop()
+        if not headers or any(not name for name in headers):
+            raise DatasetReadError("Every column must have a non-empty name.")
+        if len(headers) > MAX_COLUMNS:
+            raise DatasetReadError(f"The dataset exceeds the {MAX_COLUMNS}-column limit.")
+        if len(set(headers)) != len(headers):
+            raise DatasetReadError("Column names must be unique after trimming whitespace.")
+
+        # Enforce hard row, cell-char, and total-text-byte limits regardless of metadata.
+        records: list[tuple[object, ...]] = []
+        text_bytes = 0
+        for row_number, row in enumerate(iterator, start=1):
+            if row_number > MAX_ROWS:
+                raise DatasetReadError(f"The dataset exceeds the {MAX_ROWS:,}-row limit.")
+            values = tuple(row[: len(headers)])
+            if len(values) < len(headers):
+                values += (None,) * (len(headers) - len(values))
+            if any(value is not None for value in values):
+                for cell in values:
+                    if isinstance(cell, str):
+                        if len(cell) > MAX_CELL_CHARS:
+                            raise DatasetReadError(
+                                f"Workbook contains a cell exceeding the "
+                                f"{MAX_CELL_CHARS:,}-character safety limit."
+                            )
+                        text_bytes += len(cell)
+                        if text_bytes > MAX_TEXT_BYTES:
+                            raise DatasetReadError(
+                                "The workbook text content exceeds the permitted memory limit."
+                            )
+                records.append(values)
+
+        return pd.DataFrame.from_records(records, columns=headers)
+    except DatasetReadError:
+        raise
+    except Exception as exc:
+        raise DatasetReadError(
+            "Could not read the Excel workbook. Check that it is a valid, unencrypted XLSX file."
+        ) from exc
+    finally:
+        if workbook is not None:
+            workbook.close()
+        _reset_source(source)
+
+
+def read_dataset(
+    source: str | Path | BinaryIO,
+    filename: str | None = None,
+    *,
+    sheet_name: str | None = None,
+) -> pd.DataFrame:
+    """Read CSV/XLSX data while enforcing bounds before building a full DataFrame."""
+    name = filename or (str(source) if isinstance(source, (str, Path)) else "")
+    suffix = Path(name).suffix.lower()
+    if suffix not in ALLOWED_EXTENSIONS:
+        raise DatasetReadError("Unsupported file type. Upload a .csv or .xlsx file.")
+
+    if suffix == ".csv":
+        frame = _read_csv_bounded(source)
+    else:
+        frame = _read_xlsx_bounded(source, sheet_name=sheet_name)
+
+    if frame.empty:
+        raise DatasetReadError("The uploaded dataset contains no non-empty records.")
+
+    cleaned = [str(column).strip() for column in frame.columns]
+    if any(not name for name in cleaned):
+        raise DatasetReadError("Every column must have a non-empty name.")
+    if len(set(cleaned)) != len(cleaned):
+        raise DatasetReadError("Column names must be unique after trimming whitespace.")
+    frame.columns = cleaned
+
+    frame = frame.dropna(how="all").reset_index(drop=True)
+    if frame.empty:
+        raise DatasetReadError("The uploaded dataset contains no non-empty records.")
+    return frame

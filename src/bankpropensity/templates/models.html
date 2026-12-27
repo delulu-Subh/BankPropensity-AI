@@ -1,0 +1,32 @@
+{% extends 'base.html' %}
+{% block title %}Models · BankPropensity AI{% endblock %}
+{% block content %}
+<div class="page-heading compact">
+  <p class="eyebrow">EXPERIMENTS</p>
+  <h1>Trained models ({{ total }})</h1>
+  <p>All active signed model runs scoped to {{ current_user.organization_name }}.</p>
+</div>
+{% if models %}
+  <div class="list-panel">
+    {% for model in models %}
+      <a class="list-row" href="{{ url_for('main.model_detail', run_id=model.id) }}">
+        <span class="model-icon">ML</span>
+        <span class="list-main"><b>{{ model.champion_name }}</b><small>{{ model.filename }} · target: {{ model.target_column }} ({{ model.positive_label }})</small></span>
+        <span class="list-date">{{ model.created_at[:10] }}</span>
+        <span class="arrow" aria-hidden="true">→</span>
+      </a>
+    {% endfor %}
+  </div>
+  {% if total_pages > 1 %}
+    <nav class="pagination" aria-label="Models pagination">
+      <span>Page {{ page }} of {{ total_pages }}</span>
+      <div class="button-row">
+        {% if page > 1 %}<a class="button secondary" href="{{ url_for('main.list_models_page', page=page-1) }}">← Previous</a>{% endif %}
+        {% if page < total_pages %}<a class="button secondary" href="{{ url_for('main.list_models_page', page=page+1) }}">Next →</a>{% endif %}
+      </div>
+    </nav>
+  {% endif %}
+{% else %}
+  <div class="empty-state"><h3>No models trained yet</h3><p>Open a dataset and enqueue a training job.</p></div>
+{% endif %}
+{% endblock %}

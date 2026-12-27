@@ -1,0 +1,38 @@
+{% extends 'base.html' %}
+{% block title %}Datasets · BankPropensity AI{% endblock %}
+{% block content %}
+<div class="page-heading compact">
+  <p class="eyebrow">WORKSPACE</p>
+  <h1>Datasets ({{ total }})</h1>
+  <p>All active datasets scoped to {{ current_user.organization_name }}.</p>
+</div>
+<form method="get" class="search-bar" data-no-lock="true">
+  <label for="dataset-search" class="visually-hidden">Search datasets by filename</label>
+  <input id="dataset-search" type="search" name="q" value="{{ search }}" placeholder="Search by filename…">
+  <button type="submit" class="button secondary">Search</button>
+  {% if can('upload') %}<a class="button primary" href="{{ url_for('main.upload_dataset') }}">Upload</a>{% endif %}
+</form>
+{% if datasets %}
+  <div class="list-panel">
+    {% for dataset in datasets %}
+      <a class="list-row" href="{{ url_for('main.dataset_detail', dataset_id=dataset.id) }}">
+        <span class="file-icon {{ 'xlsx' if dataset.extension == '.xlsx' else 'csv' }}">{{ (dataset.extension or '.csv').lstrip('.')|upper }}</span>
+        <span class="list-main"><b>{{ dataset.filename }}</b><small>{{ dataset.rows }} rows · {{ dataset.columns_count }} columns</small></span>
+        <span class="list-date">{{ dataset.created_at[:10] }}</span>
+        <span class="arrow" aria-hidden="true">→</span>
+      </a>
+    {% endfor %}
+  </div>
+  {% if total_pages > 1 %}
+    <nav class="pagination" aria-label="Datasets pagination">
+      <span>Page {{ page }} of {{ total_pages }}</span>
+      <div class="button-row">
+        {% if page > 1 %}<a class="button secondary" href="{{ url_for('main.list_datasets_page', page=page-1, q=search) }}">← Previous</a>{% endif %}
+        {% if page < total_pages %}<a class="button secondary" href="{{ url_for('main.list_datasets_page', page=page+1, q=search) }}">Next →</a>{% endif %}
+      </div>
+    </nav>
+  {% endif %}
+{% else %}
+  <div class="empty-state"><h3>No matching datasets found</h3><p>Upload a dataset or adjust your search filter.</p></div>
+{% endif %}
+{% endblock %}

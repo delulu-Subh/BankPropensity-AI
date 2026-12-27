@@ -1,0 +1,5 @@
+-- SUPERSEDED: Do not execute this legacy draft file.
+-- The canonical, hardened, executable PostgreSQL migration now lives at:
+--   migrations/postgres/0001_tenant_security_schema.sql
+-- Run migrations via:
+--   bankpropensity-cli migrate

@@ -1,0 +1,62 @@
+﻿# Python environments
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+
+# Test and analysis caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.hypothesis/
+.tox/
+.nox/
+.coverage
+coverage.xml
+htmlcov/
+
+# Build artifacts
+build/
+dist/
+*.egg-info/
+
+# Local secrets and credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.pgpass
+*.pgpass.*
+
+# Certificates generated for local testing
+*.crt
+*.cer
+
+# Local databases and application state
+instance/
+*.db
+*.sqlite
+*.sqlite3
+
+# Runtime-generated private data
+uploads/
+storage/
+user_data/
+runtime/
+artifacts/
+exports/
+*.joblib
+*.tmp
+*.log
+
+# Local audit output
+audit-output/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+audit-input/

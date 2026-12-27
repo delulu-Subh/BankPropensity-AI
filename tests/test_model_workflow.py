@@ -1,0 +1,355 @@
+from io import BytesIO
+from typing import Any
+
+import numpy as np
+import pandas as pd
+from openpyxl import load_workbook
+
+from bankpropensity.modeling.explain import explain_record
+from bankpropensity.modeling.exports import csv_bytes, metrics_xlsx_bytes
+from bankpropensity.modeling.metrics import classification_metrics, select_f1_threshold
+from bankpropensity.modeling.trainer import score_frame, train_models
+from bankpropensity.reporting import build_decision_report
+from bankpropensity.storage import Storage, new_id
+
+
+def make_frame(rows=420, seed=42):
+    rng = np.random.default_rng(seed)
+    age = rng.integers(20, 70, rows)
+    balance = rng.normal(1800, 1200, rows)
+    job = rng.choice(["admin", "services", "retired", "technician"], rows)
+    contact = rng.choice(["cellular", "telephone"], rows)
+
+    logit = (
+        -1.8
+        + 0.025 * (age - 40)
+        + 0.0005 * balance
+        + 0.65 * (job == "retired")
+        + 0.25 * (contact == "cellular")
+    )
+
+    probability = 1 / (1 + np.exp(-logit))
+    target = np.where(rng.random(rows) < probability, "yes", "no")
+
+    frame = pd.DataFrame(
+        {
+            "age": age,
+            "balance": balance.round(2),
+            "job": job,
+            "contact": contact,
+            "subscribed": target,
+        }
+    )
+
+    frame.loc[rng.random(rows) < 0.03, "balance"] = np.nan
+    return frame
+
+
+def test_threshold_selection_returns_valid_cutoff():
+    y = np.array([0, 0, 1, 1, 1, 0])
+    probabilities = np.array([0.1, 0.2, 0.65, 0.8, 0.9, 0.3])
+
+    threshold = select_f1_threshold(y, probabilities)
+
+    assert 0.05 <= threshold <= 0.95
+
+    metrics = classification_metrics(y, probabilities, threshold)
+
+    assert 0 <= metrics["f1"] <= 1
+    assert set(metrics["confusion_matrix"]) == {"tn", "fp", "fn", "tp"}
+
+
+def test_train_compare_and_score_full_workflow():
+    frame = make_frame()
+
+    bundle = train_models(
+        frame,
+        "subscribed",
+        "yes",
+        test_size=0.2,
+        scratch_epochs=300,
+        rf_estimators=25,
+    )
+
+    assert len(bundle["estimators"]) == 3
+    assert bundle["champion_name"] in bundle["estimators"]
+    assert bundle["champion_test_metrics"]["roc_auc"] is not None
+
+    assert bundle["split"]["train_rows"] + bundle["split"]["validation_rows"] + bundle["split"][
+        "test_rows"
+    ] == len(frame)
+
+    new_customers = frame.drop(columns=["subscribed"]).head(7).copy()
+
+    scored = score_frame(bundle, new_customers)
+
+    assert len(scored) == 7
+    assert scored["propensity_probability"].between(0, 1).all()
+    assert "predicted_class" in scored.columns
+
+    # Explicitly construct string-keyed features for explain_record().
+    record: dict[str, Any] = {str(column): value for column, value in new_customers.iloc[0].items()}
+
+    explanation = explain_record(bundle, record)
+
+    assert 0 <= explanation["probability"] <= 1
+    assert explanation["impacts"]
+    assert explanation["caveat"]
+
+
+def test_training_rejects_invalid_target_and_small_class():
+    frame = make_frame(100)
+    frame["subscribed"] = "yes"
+
+    try:
+        train_models(
+            frame,
+            "subscribed",
+            "yes",
+            scratch_epochs=200,
+            rf_estimators=25,
+        )
+    except ValueError as exc:
+        assert "exactly two classes" in str(exc) or "both classes" in str(exc)
+    else:
+        raise AssertionError("Expected invalid target to be rejected")
+
+
+def test_csv_export_neutralises_formula_injection_strings():
+    frame = pd.DataFrame(
+        {
+            "customer_note": [
+                "=HYPERLINK('x')",
+                "normal",
+                "+CMD()",
+            ]
+        }
+    )
+
+    text = csv_bytes(frame).decode("utf-8-sig")
+
+    assert "'=HYPERLINK" in text
+    assert "'+CMD()" in text
+
+
+def test_model_bundle_survives_persistence_round_trip(tmp_path):
+    frame = make_frame()
+
+    bundle = train_models(
+        frame,
+        "subscribed",
+        "yes",
+        scratch_epochs=250,
+        rf_estimators=25,
+    )
+
+    signing_key = "test-artifact-signing-key-with-at-least-32-chars"
+    store = Storage(tmp_path, signing_key=signing_key)
+    run_id = new_id()
+
+    store.save_model(
+        run_id,
+        bundle,
+        {
+            "champion_name": bundle["champion_name"],
+            "created_at": bundle["created_at"],
+        },
+        organization_id="org-test-1",
+    )
+
+    restored = store.load_model(run_id, organization_id="org-test-1", require_signature=True)
+
+    scored = score_frame(
+        restored,
+        frame.drop(columns=["subscribed"]).head(2),
+    )
+
+    assert scored["propensity_probability"].between(0, 1).all()
+
+
+def test_xlsx_and_pdf_reports_are_generated():
+    frame = make_frame()
+
+    bundle = train_models(
+        frame,
+        "subscribed",
+        "yes",
+        scratch_epochs=250,
+        rf_estimators=25,
+    )
+
+    bundle["importance_by_model"] = bundle["importance_by_model"]
+
+    workbook = metrics_xlsx_bytes(bundle)
+
+    report = build_decision_report(
+        {
+            "filename": "synthetic.csv",
+            "created_at": bundle["created_at"],
+        },
+        bundle,
+    )
+
+    assert workbook[:2] == b"PK"
+    assert report.startswith(b"%PDF-")
+
+
+
+
+def test_grouped_categorical_importance_has_no_single_signed_direction():
+    bundle = train_models(
+        make_frame(),
+        "subscribed",
+        "yes",
+        scratch_epochs=250,
+        rf_estimators=25,
+    )
+
+    for model_name in (
+        "Logistic Regression (from scratch)",
+        "Logistic Regression (reference)",
+    ):
+        items = bundle["importance_by_model"][model_name]
+        categorical = [item for item in items if item["feature_kind"] == "categorical"]
+        numeric = [item for item in items if item["feature_kind"] == "numeric"]
+
+        assert categorical
+        assert numeric
+        assert all(item["signed_weight"] is None for item in categorical)
+        assert all(item["direction"] == "not_applicable" for item in categorical)
+        assert all(item["signed_weight"] is not None for item in numeric)
+        assert all(item["direction"] in {"positive", "negative", "neutral"} for item in numeric)
+
+
+def test_metrics_workbook_has_readable_tables_and_correct_feature_direction_labels():
+    bundle = train_models(
+        make_frame(),
+        "subscribed",
+        "yes",
+        scratch_epochs=250,
+        rf_estimators=25,
+    )
+    payload = metrics_xlsx_bytes(bundle, {"filename": "synthetic-campaign.csv"})
+    workbook = load_workbook(BytesIO(payload), data_only=False)
+
+    assert workbook.sheetnames == ["Test metrics", "Feature importance", "Data split"]
+
+    metrics = workbook["Test metrics"]
+    assert metrics["A1"].value == "BankPropensity AI — Model validation workbook"
+    assert metrics["B5"].value == "subscribed"
+    assert metrics["B4"].value == "synthetic-campaign.csv"
+    assert metrics["D14"].value == "Balanced accuracy"
+    assert metrics.freeze_panes == "B15"
+    assert metrics["C15"].number_format == "0.000"
+    assert metrics["B15"].number_format == "0.0000"
+    assert "TestMetricsTable" in metrics.tables
+
+    features = workbook["Feature importance"]
+    assert features["A1"].value == "Grouped feature importance"
+    assert features.freeze_panes == "B8"
+    assert "FeatureImportanceTable" in features.tables
+    header = {features.cell(7, col).value: col for col in range(1, 7)}
+    assert header["Signed coefficient (standardized)"] == 5
+    assert header["Direction / interpretation"] == 6
+
+    target_model = "Logistic Regression (reference)"
+    feature_rows = {
+        (
+            features.cell(row, header["Model"]).value,
+            features.cell(row, header["Feature"]).value,
+        ): row
+        for row in range(8, features.max_row + 1)
+    }
+    job_row = feature_rows[(target_model, "job")]
+    age_row = feature_rows[(target_model, "age")]
+    assert features.cell(job_row, header["Signed coefficient (standardized)"]).value is None
+    assert features.cell(job_row, header["Direction / interpretation"]).value.startswith(
+        "Not applicable"
+    )
+    assert features.cell(age_row, header["Signed coefficient (standardized)"]).value is not None
+    assert "standardized value" in features.cell(
+        age_row, header["Direction / interpretation"]
+    ).value
+    assert features.cell(8, header["Share of model importance (%)"]).number_format == '0.0"%"'
+
+    # Older persisted bundles may contain a misleading summed sign for one-hot
+    # categorical predictors. The exporter must derive the safe display from the
+    # stored original feature schema rather than trusting that legacy field.
+    legacy_bundle = dict(bundle)
+    legacy_importance = {
+        model_name: [dict(item) for item in items]
+        for model_name, items in bundle["importance_by_model"].items()
+    }
+    for item in legacy_importance[target_model]:
+        if item["feature"] == "job":
+            item.pop("feature_kind", None)
+            item["signed_weight"] = -0.42
+            item["direction"] = "negative"
+    legacy_bundle["importance_by_model"] = legacy_importance
+    legacy_workbook = load_workbook(
+        BytesIO(metrics_xlsx_bytes(legacy_bundle)), data_only=False
+    )
+    legacy_features = legacy_workbook["Feature importance"]
+    legacy_job_row = next(
+        row
+        for row in range(8, legacy_features.max_row + 1)
+        if legacy_features.cell(row, 1).value == target_model
+        and legacy_features.cell(row, 2).value == "job"
+    )
+    assert legacy_features.cell(legacy_job_row, 5).value is None
+    assert legacy_features.cell(legacy_job_row, 6).value.startswith("Not applicable")
+    legacy_workbook.close()
+
+    split = workbook["Data split"]
+    assert split["A1"].value == "Dataset split and class prevalence"
+    assert split.freeze_panes == "B12"
+    assert "DataSplitTable" in split.tables
+    assert split["E12"].number_format == "0.0%"
+
+    workbook.close()
+
+
+def test_other_outcome_columns_are_excluded_from_predictors():
+    frame = make_frame(520)
+    rng = np.random.default_rng(9)
+
+    frame["housing_loan"] = np.where(
+        rng.random(len(frame)) < 0.5,
+        "yes",
+        "no",
+    )
+
+    bundle = train_models(
+        frame,
+        "housing_loan",
+        "yes",
+        test_size=0.2,
+        scratch_epochs=250,
+        rf_estimators=25,
+    )
+
+    assert "subscribed" in bundle["excluded_outcome_columns"]
+    assert "subscribed" not in bundle["input_columns"]
+
+    scored = score_frame(
+        bundle,
+        frame.drop(columns=["housing_loan"]).head(3),
+    )
+
+    assert scored["propensity_probability"].between(0, 1).all()
+
+
+def test_subscription_target_is_not_excluded_as_a_predictor_label():
+    frame = make_frame(420)
+
+    bundle = train_models(
+        frame,
+        "subscribed",
+        "yes",
+        test_size=0.2,
+        scratch_epochs=250,
+        rf_estimators=25,
+    )
+
+    assert bundle["excluded_outcome_columns"] == []
+    assert "subscribed" not in bundle["input_columns"]

@@ -1,0 +1,22 @@
+{% extends 'base.html' %}
+{% block title %}Sign in · BankPropensity AI{% endblock %}
+{% block content %}
+<section class="auth-card">
+  <p class="eyebrow">AUTHENTICATION REQUIRED</p>
+  <h1>Sign in to workspace</h1>
+  <p class="panel-subtitle">Accounts are provisioned by your organization administrator. Public self-registration is disabled.</p>
+  <form method="post" class="form-grid login-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {% if request.args.get('next') %}
+      <input type="hidden" name="next" value="{{ request.args.get('next') }}">
+    {% endif %}
+    <label for="login-email">Email address
+      <input id="login-email" type="email" name="email" value="{{ email }}" autocomplete="username" required>
+    </label>
+    <label for="login-password">Password
+      <input id="login-password" type="password" name="password" autocomplete="current-password" required>
+    </label>
+    <button class="button primary full-button" type="submit">Sign in →</button>
+  </form>
+</section>
+{% endblock %}

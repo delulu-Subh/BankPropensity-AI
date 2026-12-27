@@ -1,0 +1,140 @@
+# Reference single-host staging topology. Use a managed DB/object store and reviewed
+# secrets/network policies before production. Start the optional TLS edge with --profile edge.
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: bankpropensity
+      POSTGRES_USER: ${POSTGRES_USER:-bp_owner}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+    command:
+      - postgres
+      - -c
+      - ssl=on
+      - -c
+      - ssl_cert_file=/run/tls/server.crt
+      - -c
+      - ssl_key_file=/run/tls/server.key
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ${POSTGRES_TLS_DIR:?Set POSTGRES_TLS_DIR to a directory containing server.crt and server.key}:/run/tls:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-bp_owner} -d bankpropensity"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    command:
+      - redis-server
+      - --save
+      - ""
+      - --appendonly
+      - "no"
+      - --port
+      - "0"
+      - --tls-port
+      - "6379"
+      - --tls-cert-file
+      - /run/tls/server.crt
+      - --tls-key-file
+      - /run/tls/server.key
+      - --tls-ca-cert-file
+      - /run/tls/ca.crt
+    healthcheck:
+      test: ["CMD", "redis-cli", "--tls", "--cacert", "/run/tls/ca.crt", "-h", "localhost", "-p", "6379", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    volumes:
+      - ${REDIS_TLS_DIR:?Set REDIS_TLS_DIR to a directory containing ca.crt, server.crt and server.key}:/run/tls:ro
+
+  migrate:
+    build: .
+    command: ["bankpropensity-cli", "migrate"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      BANKPROPENSITY_ENV: production
+      BANKPROPENSITY_ADMIN_DATABASE_URL: ${BANKPROPENSITY_ADMIN_DATABASE_URL:?Set BANKPROPENSITY_ADMIN_DATABASE_URL for migrations}
+      BANKPROPENSITY_POSTGRES_CA_FILE: /run/tls/ca.crt
+      BANKPROPENSITY_INSTANCE: /var/lib/bankpropensity
+    volumes:
+      - artifacts:/var/lib/bankpropensity
+      - ${POSTGRES_TLS_DIR:?Set POSTGRES_TLS_DIR}:/run/tls:ro
+    restart: "no"
+
+  web:
+    build: .
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    environment:
+      BANKPROPENSITY_ENV: production
+      BANKPROPENSITY_SECRET_KEY: ${BANKPROPENSITY_SECRET_KEY:?Set BANKPROPENSITY_SECRET_KEY}
+      BANKPROPENSITY_ARTIFACT_SIGNING_KEY: ${BANKPROPENSITY_ARTIFACT_SIGNING_KEY:?Set BANKPROPENSITY_ARTIFACT_SIGNING_KEY}
+      BANKPROPENSITY_COOKIE_SECURE: "1"
+      BANKPROPENSITY_TRUSTED_PROXIES: ${BANKPROPENSITY_TRUSTED_PROXIES:-1}
+      BANKPROPENSITY_DATABASE_URL: ${BANKPROPENSITY_DATABASE_URL:?Set BANKPROPENSITY_DATABASE_URL to the restricted runtime DSN}
+      BANKPROPENSITY_RATE_LIMIT_STORAGE_URI: rediss://redis:6379/0
+      BANKPROPENSITY_POSTGRES_CA_FILE: /run/tls/ca.crt
+      BANKPROPENSITY_REDIS_CA_FILE: /run/redis-tls/ca.crt
+      BANKPROPENSITY_INSTANCE: /var/lib/bankpropensity
+    volumes:
+      - artifacts:/var/lib/bankpropensity
+      - ${POSTGRES_TLS_DIR:?Set POSTGRES_TLS_DIR}:/run/tls:ro
+      - ${REDIS_TLS_DIR:?Set REDIS_TLS_DIR}:/run/redis-tls:ro
+    ports:
+      - "127.0.0.1:8000:8000"
+
+  worker:
+    build: .
+    command: ["python", "-m", "bankpropensity.worker"]
+    restart: unless-stopped
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    environment:
+      BANKPROPENSITY_ENV: production
+      BANKPROPENSITY_ARTIFACT_SIGNING_KEY: ${BANKPROPENSITY_ARTIFACT_SIGNING_KEY:?Set BANKPROPENSITY_ARTIFACT_SIGNING_KEY}
+      BANKPROPENSITY_WORKER_DATABASE_URL: ${BANKPROPENSITY_WORKER_DATABASE_URL:?Set BANKPROPENSITY_WORKER_DATABASE_URL to the worker-only DSN}
+      BANKPROPENSITY_POSTGRES_CA_FILE: /run/tls/ca.crt
+      BANKPROPENSITY_INSTANCE: /var/lib/bankpropensity
+      BANKPROPENSITY_WORKER_HEARTBEAT_FILE: /tmp/bp-worker-heartbeat
+    volumes:
+      - artifacts:/var/lib/bankpropensity
+      - ${POSTGRES_TLS_DIR:?Set POSTGRES_TLS_DIR}:/run/tls:ro
+    healthcheck:
+      test: ["CMD", "python", "-m", "bankpropensity.worker_healthcheck"]
+      interval: 30s
+      timeout: 5s
+      start_period: 60s
+      retries: 3
+
+  caddy:
+    image: caddy:2.9-alpine
+    profiles: ["edge"]
+    environment:
+      BANKPROPENSITY_PUBLIC_HOST: ${BANKPROPENSITY_PUBLIC_HOST:?Set BANKPROPENSITY_PUBLIC_HOST for TLS}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      web:
+        condition: service_started
+
+volumes:
+  pgdata:
+  artifacts:
+  caddy_data:
+  caddy_config:

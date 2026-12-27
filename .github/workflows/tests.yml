@@ -1,0 +1,94 @@
+name: BankPropensity AI CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+      - name: Install project and dev dependencies
+        run: python -m pip install --upgrade pip && python -m pip install -e ".[dev]"
+      - name: Lint with ruff
+        run: python -m ruff check src tests scripts
+      - name: Compile Python sources
+        run: python -m compileall -q src tests scripts migrations run.py wsgi.py
+      - name: Verify SQL migrations parse/apply on SQLite
+        run: python -m bankpropensity.cli migrate --dry-run
+      - name: Verify wheel includes SQL migrations
+        run: |
+          python -m pip wheel --no-deps --wheel-dir dist .
+          python -c "import glob, zipfile; p=glob.glob('dist/*.whl')[0]; z=zipfile.ZipFile(p); assert any(n.startswith('bankpropensity/migrations/postgres/') for n in z.namelist()); assert any(n.startswith('bankpropensity/migrations/sqlite/') for n in z.namelist())"
+      - name: Run full test suite
+        run: python -m pytest -q
+
+  postgres-integration:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: bankpropensity
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d bankpropensity"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install production and test dependencies
+        run: python -m pip install --upgrade pip && python -m pip install -e ".[prod,dev]"
+      - name: Apply migrations as a PostgreSQL superuser
+        env:
+          BANKPROPENSITY_ENV: production
+          BANKPROPENSITY_ADMIN_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/bankpropensity
+        run: python -m bankpropensity.cli migrate
+      - name: Create separate web and worker login roles
+        env:
+          BANKPROPENSITY_TEST_ADMIN_DSN: postgresql://postgres:postgres@localhost:5432/bankpropensity
+        run: |
+          python - <<'PY'
+          import os
+          import psycopg
+          with psycopg.connect(os.environ["BANKPROPENSITY_TEST_ADMIN_DSN"], autocommit=True) as conn:
+              conn.execute("CREATE ROLE bp_web LOGIN PASSWORD 'bp-web-ci-pass' IN ROLE bankpropensity_web_runtime")
+              conn.execute("CREATE ROLE bp_worker LOGIN PASSWORD 'bp-worker-ci-pass' IN ROLE bankpropensity_worker_runtime")
+          PY
+      - name: Verify RLS isolation and worker-only queue privileges
+        env:
+          BANKPROPENSITY_TEST_ADMIN_DSN: postgresql://postgres:postgres@localhost:5432/bankpropensity
+          BANKPROPENSITY_TEST_WEB_DSN: postgresql://bp_web:bp-web-ci-pass@localhost:5432/bankpropensity
+          BANKPROPENSITY_TEST_WORKER_DSN: postgresql://bp_worker:bp-worker-ci-pass@localhost:5432/bankpropensity
+        run: python -m pytest -q tests/test_postgres_ci.py
+
+  dependency-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install runtime deps and pip-audit
+        run: python -m pip install --upgrade pip && python -m pip install -r requirements.txt pip-audit
+      - name: Audit installed packages
+        run: pip-audit

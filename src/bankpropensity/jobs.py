@@ -1,0 +1,683 @@
+"""Durable tenant-scoped background jobs with transactional outbox and idempotency."""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+import re
+import threading
+import time
+import uuid
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+from bankpropensity.auth import record_audit_event
+from bankpropensity.data.io import read_dataset
+from bankpropensity.db import Database, json_dumps, json_loads, utcnow_iso
+from bankpropensity.metrics_obs import metrics
+from bankpropensity.modeling.exports import csv_bytes, metrics_xlsx_bytes
+from bankpropensity.modeling.trainer import score_frame, train_models
+from bankpropensity.reporting import build_decision_report
+from bankpropensity.storage import Storage, new_id
+from bankpropensity.worker_health import write_worker_heartbeat
+
+logger = logging.getLogger("bankpropensity.jobs")
+ACTIVE_JOB_STATUSES = ("queued", "running")
+STALE_HEARTBEAT_SECONDS = 300
+HEARTBEAT_INTERVAL_SECONDS = 30
+IDEMPOTENCY_TTL_HOURS = 24
+
+
+class IdempotencyConflictError(ValueError):
+    """Raised when an Idempotency-Key is reused with a different request payload."""
+
+
+class JobCancelledError(RuntimeError):
+    """Raised cooperatively when a job receives a cancellation request."""
+
+
+def request_fingerprint(payload: dict[str, Any]) -> str:
+    canonical = json_dumps(payload)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def enqueue_job(
+    db: Database,
+    *,
+    organization_id: str,
+    requested_by: str,
+    kind: str,
+    payload: dict[str, Any],
+    dataset_id: str | None = None,
+    model_run_id: str | None = None,
+    idempotency_key: str | None = None,
+    fingerprint_payload: dict[str, Any] | None = None,
+    request_id: str | None = None,
+    source_ip: str | None = None,
+) -> dict[str, Any]:
+    """Create a job AND its transactional outbox event in one ACID commit."""
+    if kind not in {"train", "batch_score", "report_pdf", "metrics_xlsx"}:
+        raise ValueError(f"Unsupported job kind: {kind}")
+
+    clean_key = (idempotency_key or "").strip()[:128] or None
+    fingerprint = request_fingerprint(
+        {
+            "kind": kind,
+            "dataset_id": dataset_id,
+            "model_run_id": model_run_id,
+            "payload": payload if fingerprint_payload is None else fingerprint_payload,
+        }
+    )
+    now = datetime.now(timezone.utc)
+    now_iso = now.isoformat()
+    expires_iso = (now + timedelta(hours=IDEMPOTENCY_TTL_HOURS)).isoformat()
+
+    with db.transaction(org_id=organization_id, user_id=requested_by, immediate=True) as s:
+        if clean_key:
+            existing = s.fetchone(
+                "SELECT request_sha256, job_id, expires_at FROM idempotency_keys "
+                "WHERE organization_id = ? AND user_id = ? AND idempotency_key = ?",
+                (organization_id, requested_by, clean_key),
+            )
+            if existing and str(existing["expires_at"]) > now_iso:
+                if str(existing["request_sha256"]) != fingerprint:
+                    raise IdempotencyConflictError(
+                        "This Idempotency-Key was already used for a different request payload."
+                    )
+                if existing.get("job_id"):
+                    existing_job = s.fetchone(
+                        "SELECT * FROM jobs WHERE organization_id = ? AND id = ?",
+                        (organization_id, str(existing["job_id"])),
+                    )
+                    if existing_job:
+                        existing_job["deduplicated"] = True
+                        return existing_job
+
+        job_id = str(uuid.uuid4())
+        s.execute(
+            "INSERT INTO jobs "
+            "(id, organization_id, requested_by, kind, dataset_id, model_run_id, status, "
+            "progress, payload, result, attempt_count, max_attempts, cancel_requested, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, 'queued', 0, ?, '{}', 0, 3, ?, ?)",
+            (
+                job_id,
+                organization_id,
+                requested_by,
+                kind,
+                dataset_id,
+                model_run_id,
+                json_dumps(payload),
+                False if db.backend == "postgres" else 0,
+                now_iso,
+            ),
+        )
+        # Record the enqueue intent in the same transaction as the job. The database-polled
+        # worker atomically marks this outbox row dispatched when it claims the job.
+        s.execute(
+            "INSERT INTO job_outbox "
+            "(organization_id, job_id, event_type, status, available_at, created_at) "
+            "VALUES (?, ?, 'job_enqueued', 'pending', ?, ?)",
+            (organization_id, job_id, now_iso, now_iso),
+        )
+        if clean_key:
+            s.execute(
+                "DELETE FROM idempotency_keys "
+                "WHERE organization_id = ? AND user_id = ? AND idempotency_key = ?",
+                (organization_id, requested_by, clean_key),
+            )
+            s.execute(
+                "INSERT INTO idempotency_keys "
+                "(organization_id, user_id, idempotency_key, request_sha256, "
+                "job_id, created_at, expires_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    organization_id,
+                    requested_by,
+                    clean_key,
+                    fingerprint,
+                    job_id,
+                    now_iso,
+                    expires_iso,
+                ),
+            )
+        record_audit_event(
+            s,
+            organization_id=organization_id,
+            actor_user_id=requested_by,
+            action=f"job.enqueued.{kind}",
+            resource_type="job",
+            resource_id=job_id,
+            outcome="success",
+            request_id=request_id,
+            source_ip=source_ip,
+            details={"dataset_id": dataset_id, "model_run_id": model_run_id},
+        )
+        metrics.inc("bankpropensity_jobs_enqueued_total", labels={"kind": kind})
+        return {
+            "id": job_id,
+            "organization_id": organization_id,
+            "requested_by": requested_by,
+            "kind": kind,
+            "dataset_id": dataset_id,
+            "model_run_id": model_run_id,
+            "status": "queued",
+            "progress": 0,
+            "created_at": now_iso,
+            "deduplicated": False,
+        }
+
+
+def get_job(db: Database, *, organization_id: str, job_id: str) -> dict[str, Any] | None:
+    with db.transaction(org_id=organization_id) as s:
+        row = s.fetchone(
+            "SELECT * FROM jobs WHERE organization_id = ? AND id = ?",
+            (organization_id, job_id),
+        )
+    if not row:
+        return None
+    row["payload"] = json_loads(row.get("payload"), {})
+    row["result"] = json_loads(row.get("result"), {})
+    return row
+
+
+def list_jobs(
+    db: Database,
+    *,
+    organization_id: str,
+    limit: int = 20,
+    offset: int = 0,
+) -> tuple[list[dict[str, Any]], int]:
+    safe_limit = max(1, min(int(limit), 100))
+    safe_offset = max(0, int(offset))
+    with db.transaction(org_id=organization_id) as s:
+        total = int(
+            s.scalar("SELECT COUNT(*) FROM jobs WHERE organization_id = ?", (organization_id,)) or 0
+        )
+        rows = s.fetchall(
+            "SELECT id, kind, dataset_id, model_run_id, status, progress, attempt_count, "
+            "max_attempts, cancel_requested, error_code, error_message, created_at, "
+            "started_at, completed_at, requested_by, result "
+            "FROM jobs WHERE organization_id = ? "
+            "ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
+            (organization_id, safe_limit, safe_offset),
+        )
+    for row in rows:
+        row["result"] = json_loads(row.get("result"), {})
+    return rows, total
+
+
+def request_cancel_job(
+    db: Database,
+    *,
+    organization_id: str,
+    job_id: str,
+    actor_user_id: str,
+    allow_any: bool,
+    request_id: str | None = None,
+    source_ip: str | None = None,
+) -> str:
+    """Cancel a queued job immediately or flag a running job for cooperative stop."""
+    now_iso = utcnow_iso()
+    with db.transaction(org_id=organization_id, user_id=actor_user_id, immediate=True) as s:
+        job = s.fetchone(
+            "SELECT id, status, requested_by FROM jobs WHERE organization_id = ? AND id = ?",
+            (organization_id, job_id),
+        )
+        if not job:
+            return "not_found"
+        if not allow_any and str(job["requested_by"]) != actor_user_id:
+            return "forbidden"
+        if job["status"] == "queued":
+            s.execute(
+                "UPDATE jobs SET status = 'cancelled', cancel_requested = ?, completed_at = ? "
+                "WHERE organization_id = ? AND id = ?",
+                (True if db.backend == "postgres" else 1, now_iso, organization_id, job_id),
+            )
+            outcome_state = "cancelled"
+        elif job["status"] == "running":
+            s.execute(
+                "UPDATE jobs SET cancel_requested = ? WHERE organization_id = ? AND id = ?",
+                (True if db.backend == "postgres" else 1, organization_id, job_id),
+            )
+            outcome_state = "cancel_requested"
+        else:
+            return "already_finished"
+        record_audit_event(
+            s,
+            organization_id=organization_id,
+            actor_user_id=actor_user_id,
+            action="job.cancel",
+            resource_type="job",
+            resource_id=job_id,
+            outcome="success",
+            request_id=request_id,
+            source_ip=source_ip,
+            details={"state": outcome_state},
+        )
+        return outcome_state
+
+
+def reclaim_stale_jobs(db: Database, *, stale_seconds: int = STALE_HEARTBEAT_SECONDS) -> int:
+    """Recover abandoned jobs, including all tenants on PostgreSQL.
+
+    Uses a bounded definer function for the cross-tenant PostgreSQL recovery path.
+    """
+    safe_stale_seconds = max(1, min(int(stale_seconds), 86400))
+    if db.backend == "postgres":
+        with db.transaction(immediate=True) as s:
+            return int(s.scalar("SELECT reclaim_stale_jobs(?)", (safe_stale_seconds,)) or 0)
+    cutoff = (datetime.now(timezone.utc) - timedelta(seconds=safe_stale_seconds)).isoformat()
+    now_iso = utcnow_iso()
+    reclaimed = 0
+    with db.transaction(immediate=True) as s:
+        stale = s.fetchall(
+            "SELECT id, organization_id, attempt_count, max_attempts FROM jobs "
+            "WHERE status = 'running' AND heartbeat_at IS NOT NULL AND heartbeat_at < ?",
+            (cutoff,),
+        )
+        for job in stale:
+            attempts = int(job["attempt_count"])
+            max_attempts = int(job["max_attempts"])
+            if attempts < max_attempts:
+                s.execute(
+                    "UPDATE jobs SET status = 'queued', worker_id = NULL, heartbeat_at = NULL, "
+                    "error_code = 'worker_timeout', "
+                    "error_message = 'Worker stopped responding; retrying.' "
+                    "WHERE organization_id = ? AND id = ?",
+                    (str(job["organization_id"]), str(job["id"])),
+                )
+            else:
+                s.execute(
+                    "UPDATE jobs SET status = 'failed', completed_at = ?, "
+                    "error_code = 'max_attempts_exceeded', "
+                    "error_message = 'Job exceeded maximum retry attempts after worker failure.' "
+                    "WHERE organization_id = ? AND id = ?",
+                    (now_iso, str(job["organization_id"]), str(job["id"])),
+                )
+            reclaimed += 1
+    return reclaimed
+
+
+def claim_next_job(db: Database, *, worker_id: str) -> dict[str, Any] | None:
+    """Atomically claim one queued job using SKIP LOCKED (Postgres) or IMMEDIATE tx (SQLite)."""
+    now_iso = utcnow_iso()
+    with db.transaction(immediate=True) as s:
+        if db.backend == "postgres":
+            row = s.fetchone("SELECT * FROM claim_next_queued_job(?)", (worker_id,))
+            if not row:
+                return None
+            row["payload"] = json_loads(row.get("payload"), {})
+            row["result"] = json_loads(row.get("result"), {})
+            return row
+        else:
+            row = s.fetchone(
+                "SELECT * FROM jobs WHERE status = 'queued' ORDER BY created_at ASC LIMIT 1"
+            )
+            if not row:
+                return None
+            org_id = str(row["organization_id"])
+            job_id = str(row["id"])
+            attempts = int(row["attempt_count"]) + 1
+            s.execute(
+                "UPDATE jobs SET status = 'running', attempt_count = ?, worker_id = ?, "
+                "heartbeat_at = ?, started_at = COALESCE(started_at, ?) "
+                "WHERE organization_id = ? AND id = ? AND status = 'queued'",
+                (attempts, worker_id, now_iso, now_iso, org_id, job_id),
+            )
+            s.execute(
+                "UPDATE job_outbox SET status = 'dispatched', dispatched_at = ? "
+                "WHERE organization_id = ? AND job_id = ? AND status = 'pending'",
+                (now_iso, org_id, job_id),
+            )
+            row["status"] = "running"
+            row["attempt_count"] = attempts
+            row["worker_id"] = worker_id
+            row["payload"] = json_loads(row.get("payload"), {})
+            row["result"] = json_loads(row.get("result"), {})
+            return row
+
+
+def _update_job_progress(db: Database, *, organization_id: str, job_id: str, progress: int) -> None:
+    with db.transaction(org_id=organization_id, immediate=True) as s:
+        cancelled = s.scalar(
+            "SELECT cancel_requested FROM jobs WHERE organization_id = ? AND id = ?",
+            (organization_id, job_id),
+        )
+        if cancelled:
+            raise JobCancelledError("Job cancellation was requested by the user.")
+        s.execute(
+            "UPDATE jobs SET progress = ?, heartbeat_at = ? WHERE organization_id = ? AND id = ?",
+            (max(0, min(100, int(progress))), utcnow_iso(), organization_id, job_id),
+        )
+
+
+def _execute_job_inner(
+    db: Database,
+    store: Storage,
+    job: dict[str, Any],
+) -> dict[str, Any]:
+    """Execute one claimed background job safely inside its tenant context."""
+    job_id = str(job["id"])
+    org_id = str(job["organization_id"])
+    requested_by = str(job["requested_by"])
+    kind = str(job["kind"])
+    payload = job.get("payload") or {}
+    started = time.perf_counter()
+
+    try:
+        result: dict[str, Any] = {}
+        if kind == "train":
+            dataset_id = str(job["dataset_id"])
+            with db.transaction(org_id=org_id) as s:
+                ds = s.fetchone(
+                    "SELECT id, filename, deleted_at FROM datasets "
+                    "WHERE organization_id = ? AND id = ?",
+                    (org_id, dataset_id),
+                )
+            if not ds or ds.get("deleted_at"):
+                raise FileNotFoundError("Dataset was not found for this organization.")
+            frame = store.load_dataset(dataset_id)
+            bundle = train_models(
+                frame,
+                target_column=str(payload["target_column"]),
+                positive_label=str(payload["positive_label"]),
+                test_size=float(payload.get("test_size", 0.2)),
+                scratch_epochs=int(payload.get("scratch_epochs", 1600)),
+                rf_estimators=int(payload.get("rf_estimators", 120)),
+                exclude_columns=list(payload.get("exclude_columns") or []),
+                progress_callback=lambda pct: _update_job_progress(
+                    db, organization_id=org_id, job_id=job_id, progress=pct
+                ),
+            )
+            run_id = new_id()
+            metadata = {
+                "created_at": bundle["created_at"],
+                "dataset_id": dataset_id,
+                "organization_id": org_id,
+                "filename": str(ds["filename"]),
+                "target_column": str(payload["target_column"]),
+                "positive_label": str(payload["positive_label"]),
+                "champion_name": bundle["champion_name"],
+                "test_metrics": bundle["test_metrics"],
+                "validation_metrics": bundle["validation_metrics"],
+                "rows": bundle["row_count"],
+                "schema_version": 2,
+            }
+            manifest = store.save_model(run_id, bundle, metadata, organization_id=org_id)
+            artifact_sha = manifest["sha256"] if manifest else None
+            try:
+                with db.transaction(org_id=org_id, user_id=requested_by, immediate=True) as s:
+                    s.execute(
+                        "INSERT INTO model_runs "
+                        "(id, organization_id, dataset_id, created_by, "
+                        "champion_name, target_column, "
+                        "positive_label, object_key, artifact_sha256, metadata, "
+                        "metadata_schema_version, status, created_at, completed_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 2, 'succeeded', ?, ?)",
+                        (
+                            run_id,
+                            org_id,
+                            dataset_id,
+                            requested_by,
+                            bundle["champion_name"],
+                            str(payload["target_column"]),
+                            str(payload["positive_label"]),
+                            f"models/{run_id}/model.joblib",
+                            artifact_sha,
+                            json_dumps(metadata),
+                            bundle["created_at"],
+                            utcnow_iso(),
+                        ),
+                    )
+                    record_audit_event(
+                        s,
+                        organization_id=org_id,
+                        actor_user_id=requested_by,
+                        action="model.trained",
+                        resource_type="model_run",
+                        resource_id=run_id,
+                        outcome="success",
+                        details={
+                            "dataset_id": dataset_id,
+                            "job_id": job_id,
+                            "champion_name": bundle["champion_name"],
+                        },
+                    )
+            except Exception:
+                # A lost connection may obscure whether COMMIT reached PostgreSQL.
+                # Remove files only after a successful query proves no DB row exists.
+                try:
+                    with db.transaction(org_id=org_id) as check:
+                        committed = check.fetchone(
+                            "SELECT id FROM model_runs WHERE organization_id = ? AND id = ?",
+                            (org_id, run_id),
+                        )
+                    if not committed:
+                        store.delete_model_files(run_id)
+                except Exception:
+                    logger.exception(
+                        "Could not determine model commit state; preserving artifact run_id=%s",
+                        run_id,
+                    )
+                raise
+            result = {"model_run_id": run_id, "champion_name": bundle["champion_name"]}
+            with db.transaction(org_id=org_id, immediate=True) as s:
+                s.execute(
+                    "UPDATE jobs SET model_run_id = ? WHERE organization_id = ? AND id = ?",
+                    (run_id, org_id, job_id),
+                )
+            metrics.observe(
+                "bankpropensity_training_duration_seconds", time.perf_counter() - started
+            )
+
+        elif kind == "batch_score":
+            run_id = str(job["model_run_id"])
+            input_path = Path(str(payload["input_path"]))
+            display_name = str(payload.get("filename", "batch.csv"))
+            _update_job_progress(db, organization_id=org_id, job_id=job_id, progress=15)
+            bundle = store.load_model(run_id, organization_id=org_id, require_signature=True)
+            frame = read_dataset(input_path, display_name)
+            _update_job_progress(db, organization_id=org_id, job_id=job_id, progress=55)
+            scored = score_frame(bundle, frame)
+            export_id = new_id()
+            store.save_export(export_id, ".csv", csv_bytes(scored))
+            # Keep the staged input until the job's terminal state is committed.
+            # A worker crash before commit must be retryable from the same input.
+            result = {
+                "export_id": export_id,
+                "extension": ".csv",
+                "download_name": f"bankpropensity_scores_{run_id[:8]}.csv",
+                "rows_scored": int(len(scored)),
+            }
+
+        elif kind == "report_pdf":
+            run_id = str(job["model_run_id"])
+            _update_job_progress(db, organization_id=org_id, job_id=job_id, progress=20)
+            bundle = store.load_model(run_id, organization_id=org_id, require_signature=True)
+            metadata = store.model_metadata(run_id)
+            data = build_decision_report(metadata, bundle)
+            export_id = new_id()
+            store.save_export(export_id, ".pdf", data)
+            result = {
+                "export_id": export_id,
+                "extension": ".pdf",
+                "download_name": f"bankpropensity_report_{run_id[:8]}.pdf",
+            }
+
+        elif kind == "metrics_xlsx":
+            run_id = str(job["model_run_id"])
+            _update_job_progress(db, organization_id=org_id, job_id=job_id, progress=20)
+            bundle = store.load_model(run_id, organization_id=org_id, require_signature=True)
+            metadata = store.model_metadata(run_id)
+            data = metrics_xlsx_bytes(bundle, metadata)
+            export_id = new_id()
+            store.save_export(export_id, ".xlsx", data)
+            result = {
+                "export_id": export_id,
+                "extension": ".xlsx",
+                "download_name": f"bankpropensity_metrics_{run_id[:8]}.xlsx",
+            }
+
+        with db.transaction(org_id=org_id, immediate=True) as s:
+            s.execute(
+                "UPDATE jobs SET status = 'succeeded', progress = 100, result = ?, "
+                "completed_at = ?, heartbeat_at = ? WHERE organization_id = ? AND id = ?",
+                (json_dumps(result), utcnow_iso(), utcnow_iso(), org_id, job_id),
+            )
+            record_audit_event(
+                s,
+                organization_id=org_id,
+                actor_user_id=requested_by,
+                action=f"job.succeeded.{kind}",
+                resource_type="job",
+                resource_id=job_id,
+                outcome="success",
+                details={"duration_ms": round((time.perf_counter() - started) * 1000, 1)},
+            )
+        metrics.inc(
+            "bankpropensity_jobs_completed_total", labels={"kind": kind, "status": "succeeded"}
+        )
+        metrics.observe(
+            "bankpropensity_job_duration_seconds",
+            time.perf_counter() - started,
+            labels={"kind": kind},
+        )
+        if kind == "batch_score":
+            _cleanup_staged_batch_input(store, payload)
+        return {"status": "succeeded", "result": result}
+
+    except JobCancelledError:
+        with db.transaction(org_id=org_id, immediate=True) as s:
+            s.execute(
+                "UPDATE jobs SET status = 'cancelled', completed_at = ?, error_code = 'cancelled', "
+                "error_message = 'Cancelled by user request.' WHERE organization_id = ? AND id = ?",
+                (utcnow_iso(), org_id, job_id),
+            )
+        if kind == "batch_score":
+            _cleanup_staged_batch_input(store, payload)
+        metrics.inc(
+            "bankpropensity_jobs_completed_total", labels={"kind": kind, "status": "cancelled"}
+        )
+        return {"status": "cancelled"}
+
+    except Exception as exc:
+        logger.exception(
+            "Background job failed job_id=%s kind=%s org_id=%s",
+            job_id,
+            kind,
+            org_id,
+            extra={"job_id": job_id, "org_id": org_id},
+        )
+        error_code = exc.__class__.__name__[:80]
+        # Only expose safe validation errors; mask internal/filesystem failures.
+        if isinstance(exc, (ValueError, FileNotFoundError)):
+            safe_message = str(exc)[:400]
+        else:
+            safe_message = "Job could not be completed due to an internal error."
+        with db.transaction(org_id=org_id, immediate=True) as s:
+            s.execute(
+                "UPDATE jobs SET status = 'failed', completed_at = ?, error_code = ?, "
+                "error_message = ? WHERE organization_id = ? AND id = ?",
+                (utcnow_iso(), error_code, safe_message, org_id, job_id),
+            )
+            record_audit_event(
+                s,
+                organization_id=org_id,
+                actor_user_id=requested_by,
+                action=f"job.failed.{kind}",
+                resource_type="job",
+                resource_id=job_id,
+                outcome="failure",
+                details={"error_code": error_code},
+            )
+        if kind == "batch_score":
+            _cleanup_staged_batch_input(store, payload)
+        metrics.inc(
+            "bankpropensity_jobs_completed_total", labels={"kind": kind, "status": "failed"}
+        )
+        return {"status": "failed", "error_code": error_code, "error_message": safe_message}
+
+
+def _cleanup_staged_batch_input(store: Storage, payload: dict[str, Any]) -> None:
+    """Delete only an application-generated staged batch file under DATA_ROOT."""
+    raw_path = payload.get("input_path")
+    if not isinstance(raw_path, str) or not raw_path:
+        return
+    candidate = Path(raw_path)
+    allowed_root = store.root / "batch_inputs"
+    try:
+        if allowed_root.is_symlink() or candidate.is_symlink():
+            logger.error("Refusing to remove symlinked staged batch input.")
+            return
+        resolved_root = allowed_root.resolve()
+        resolved_candidate = candidate.resolve()
+        if resolved_candidate.parent != resolved_root:
+            logger.error("Refusing to remove staged input outside batch_inputs.")
+            return
+        if not re.fullmatch(r"[a-f0-9]{32}\.(csv|xlsx)", resolved_candidate.name):
+            logger.error("Refusing to remove staged input with unexpected name.")
+            return
+        resolved_candidate.unlink(missing_ok=True)
+    except OSError:
+        logger.exception("Could not remove staged batch input.")
+
+
+def _heartbeat_loop(
+    db: Database,
+    *,
+    organization_id: str,
+    job_id: str,
+    worker_id: str,
+    stop_event: threading.Event,
+) -> None:
+    while not stop_event.wait(HEARTBEAT_INTERVAL_SECONDS):
+        try:
+            with db.transaction(org_id=organization_id, immediate=True) as s:
+                s.execute(
+                    "UPDATE jobs SET heartbeat_at = ? "
+                    "WHERE organization_id = ? AND id = ? AND worker_id = ? AND status = 'running'",
+                    (utcnow_iso(), organization_id, job_id, worker_id),
+                )
+            write_worker_heartbeat()
+        except Exception:
+            logger.exception(
+                "Background job heartbeat update failed job_id=%s org_id=%s",
+                job_id,
+                organization_id,
+            )
+
+
+def execute_job(db: Database, store: Storage, job: dict[str, Any]) -> dict[str, Any]:
+    """Execute a job while a side thread maintains its lease during long model fits."""
+    stop_event = threading.Event()
+    org_id = str(job.get("organization_id", ""))
+    job_id = str(job.get("id", ""))
+    worker_id = str(job.get("worker_id", ""))
+    heartbeat = threading.Thread(
+        target=_heartbeat_loop,
+        kwargs={
+            "db": db,
+            "organization_id": org_id,
+            "job_id": job_id,
+            "worker_id": worker_id,
+            "stop_event": stop_event,
+        },
+        name=f"bp-heartbeat-{job_id[:8]}",
+        daemon=True,
+    )
+    heartbeat.start()
+    try:
+        return _execute_job_inner(db, store, job)
+    finally:
+        stop_event.set()
+        heartbeat.join(timeout=2.0)
+
+
+def purge_expired_idempotency_keys(db: Database) -> int:
+    now_iso = utcnow_iso()
+    with db.transaction(immediate=True) as s:
+        if db.backend == "postgres":
+            return int(s.scalar("SELECT purge_expired_idempotency_keys(1000)") or 0)
+        cursor = s.execute("DELETE FROM idempotency_keys WHERE expires_at <= ?", (now_iso,))
+        return int(cursor.rowcount or 0)

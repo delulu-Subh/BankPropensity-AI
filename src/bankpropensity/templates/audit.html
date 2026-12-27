@@ -1,0 +1,49 @@
+{% extends 'base.html' %}
+{% block title %}Audit log · BankPropensity AI{% endblock %}
+{% block content %}
+<div class="page-heading compact">
+  <p class="eyebrow">SECURITY &amp; GOVERNANCE</p>
+  <h1>Audit log ({{ total }})</h1>
+  <p>Append-only tenant-scoped trail of security-sensitive events for {{ current_user.organization_name }}.</p>
+</div>
+{% if events %}
+  <div class="panel audit-panel">
+    <div class="table-wrap">
+      <table>
+        <caption>Immutable audit events (most recent first)</caption>
+        <thead>
+          <tr>
+            <th scope="col">Timestamp (UTC)</th>
+            <th scope="col">Action</th>
+            <th scope="col">Resource</th>
+            <th scope="col">Outcome</th>
+            <th scope="col">Request ID</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for ev in events %}
+            <tr>
+              <td>{{ ev.created_at[:19].replace('T', ' ') }}</td>
+              <td><b>{{ ev.action }}</b></td>
+              <td>{{ ev.resource_type }}{% if ev.resource_id %} <small>({{ ev.resource_id[:12] }})</small>{% endif %}</td>
+              <td><span class="pill status-{{ ev.outcome }}">{{ ev.outcome }}</span></td>
+              <td><small>{{ ev.request_id or '—' }}</small></td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+  {% if total_pages > 1 %}
+    <nav class="pagination" aria-label="Audit pagination">
+      <span>Page {{ page }} of {{ total_pages }}</span>
+      <div class="button-row">
+        {% if page > 1 %}<a class="button secondary" href="{{ url_for('main.audit_page', page=page-1) }}">← Previous</a>{% endif %}
+        {% if page < total_pages %}<a class="button secondary" href="{{ url_for('main.audit_page', page=page+1) }}">Next →</a>{% endif %}
+      </div>
+    </nav>
+  {% endif %}
+{% else %}
+  <div class="empty-state"><h3>No audit events recorded yet</h3></div>
+{% endif %}
+{% endblock %}

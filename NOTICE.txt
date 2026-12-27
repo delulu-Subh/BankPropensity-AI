@@ -1,0 +1,3 @@
+BankPropensity AI is a prototype for learning and decision-support development.
+The included example dataset is synthetic. The software is not a validated credit-risk,
+loan-approval, fraud-detection, or autonomous financial decision system.

@@ -1,0 +1,1725 @@
+"""Flask web application for BankPropensity AI with auth, RBAC, tenant isolation, and jobs."""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import os
+import secrets
+import shutil
+import time
+from datetime import datetime, timedelta, timezone
+from io import BytesIO
+from pathlib import Path
+from typing import Any
+from urllib.parse import unquote, urlparse
+
+from flask import (
+    Blueprint,
+    Flask,
+    Response,
+    abort,
+    current_app,
+    flash,
+    g,
+    jsonify,
+    make_response,
+    redirect,
+    render_template,
+    request,
+    send_file,
+    session,
+    url_for,
+)
+from flask_limiter import Limiter
+from flask_limiter.util import get_remote_address
+from werkzeug.middleware.proxy_fix import ProxyFix
+
+from bankpropensity.artifacts import (
+    ArtifactIntegrityError,
+    is_placeholder_secret,
+    resolve_signing_key,
+)
+from bankpropensity.auth import (
+    authenticate_user,
+    hash_identifier_for_rate_limit,
+    load_authenticated_context,
+    load_local_workspace_context,
+    login_required,
+    record_audit_event,
+    require_permission,
+    role_has_permission,
+)
+from bankpropensity.connection_security import secure_postgres_url, secure_redis_url
+from bankpropensity.data.io import (
+    MAX_COLUMNS,
+    MAX_ROWS,
+    DatasetReadError,
+    read_dataset,
+    validate_and_sanitize_filename,
+)
+from bankpropensity.data.profiling import profile_dataset
+from bankpropensity.data.request_validation import parse_prediction_record
+from bankpropensity.db import (
+    Database,
+    json_dumps,
+    json_loads,
+    utcnow_iso,
+    validate_postgres_runtime_role,
+)
+from bankpropensity.jobs import (
+    IdempotencyConflictError,
+    enqueue_job,
+    get_job,
+    list_jobs,
+    request_cancel_job,
+)
+from bankpropensity.logging_utils import configure_logging
+from bankpropensity.metrics_obs import metrics
+from bankpropensity.modeling.explain import explain_record
+from bankpropensity.modeling.exports import metrics_xlsx_bytes
+from bankpropensity.reporting import build_decision_report
+from bankpropensity.storage import Storage, new_id, validate_id
+
+bp = Blueprint("main", __name__)
+PAGE_SIZE = 20
+MAX_TRUSTED_PROXY_HOPS = 5
+
+
+def _rate_limit_key() -> str:
+    """Key limits by authenticated org+user when available, falling back to verified client IP."""
+    user = getattr(g, "user", None)
+    if user:
+        return f"org:{user['organization_id']}:user:{user['user_id']}"
+    return f"ip:{get_remote_address() or 'unknown'}"
+
+
+def _login_limit_key() -> str:
+    email_hash = hash_identifier_for_rate_limit(request.form.get("email", ""))
+    return f"login:{get_remote_address() or 'unknown'}:{email_hash}"
+
+
+limiter = Limiter(key_func=_rate_limit_key, headers_enabled=True)
+
+
+def _db() -> Database:
+    return current_app.extensions["db"]
+
+
+def _storage() -> Storage:
+    if "storage" not in g:
+        g.storage = Storage(
+            current_app.config["DATA_ROOT"],
+            signing_key=current_app.config["ARTIFACT_SIGNING_KEY"],
+        )
+    return g.storage
+
+
+def _recommended_target(target_options: list[dict[str, Any]]) -> str | None:
+    by_normalized_name = {
+        str(option["name"]).strip().lower(): str(option["name"]) for option in target_options
+    }
+    for candidate in (
+        "subscribed",
+        "subscription_status",
+        "converted",
+        "conversion",
+        "response",
+        "deposit",
+        "y",
+    ):
+        if candidate in by_normalized_name:
+            return by_normalized_name[candidate]
+    return None
+
+
+def _safe_next_url(target: str | None) -> str:
+    if not target:
+        return url_for("main.index")
+    decoded = unquote(target)
+    parsed = urlparse(decoded)
+    if (
+        "\\" in decoded
+        or parsed.scheme
+        or parsed.netloc
+        or not decoded.startswith("/")
+        or decoded.startswith("//")
+    ):
+        return url_for("main.index")
+    target = decoded
+    return target
+
+
+def _wants_json() -> bool:
+    if request.path.startswith("/api/"):
+        return True
+    accept = request.accept_mimetypes
+    return accept.best == "application/json" and accept["application/json"] > accept["text/html"]
+
+
+def _parse_page() -> tuple[int, int]:
+    """Bound offsets so hostile page numbers cannot overflow database integer types."""
+    try:
+        page = int(request.args.get("page", "1"))
+    except (TypeError, ValueError):
+        page = 1
+    page = max(1, min(page, 100_000))
+    return page, (page - 1) * PAGE_SIZE
+
+
+def _asset_version(filename: str) -> str:
+    cache: dict[str, str] = current_app.extensions.setdefault("asset_hashes", {})
+    if filename not in cache:
+        static_path = Path(current_app.static_folder or "") / filename
+        if static_path.is_file():
+            cache[filename] = hashlib.sha256(static_path.read_bytes()).hexdigest()[:8]
+        else:
+            cache[filename] = "0"
+    return cache[filename]
+
+
+def _get_org_dataset(dataset_id: str) -> dict[str, Any]:
+    try:
+        valid_id = validate_id(dataset_id)
+    except ValueError:
+        abort(404)
+    user = g.user
+    with _db().transaction(org_id=user["organization_id"]) as s:
+        row = s.fetchone(
+            "SELECT * FROM datasets WHERE organization_id = ? AND id = ? AND deleted_at IS NULL",
+            (user["organization_id"], valid_id),
+        )
+    if not row:
+        abort(404)
+    row["metadata"] = json_loads(row.get("metadata"), {})
+    return row
+
+
+def _get_org_model(run_id: str) -> dict[str, Any]:
+    try:
+        valid_id = validate_id(run_id)
+    except ValueError:
+        abort(404)
+    user = g.user
+    with _db().transaction(org_id=user["organization_id"]) as s:
+        row = s.fetchone(
+            "SELECT * FROM model_runs WHERE organization_id = ? AND id = ? AND deleted_at IS NULL",
+            (user["organization_id"], valid_id),
+        )
+    if not row:
+        abort(404)
+    row["metadata"] = json_loads(row.get("metadata"), {})
+    return row
+
+
+def _load_verified_bundle(run_id: str) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    row = _get_org_model(run_id)
+    try:
+        bundle = _storage().load_model(
+            run_id,
+            organization_id=g.user["organization_id"],
+            require_signature=True,
+        )
+        return bundle, row["metadata"], row
+    except ArtifactIntegrityError as exc:
+        current_app.logger.error(
+            "Artifact integrity check failed run_id=%s org_id=%s reason=%s",
+            run_id,
+            g.user["organization_id"],
+            exc,
+            extra={"request_id": g.request_id, "org_id": g.user["organization_id"]},
+        )
+        try:
+            with _db().transaction(
+                org_id=g.user["organization_id"], user_id=g.user["user_id"]
+            ) as s:
+                record_audit_event(
+                    s,
+                    organization_id=g.user["organization_id"],
+                    actor_user_id=g.user["user_id"],
+                    action="security.artifact_tamper_detected",
+                    resource_type="model_run",
+                    resource_id=run_id,
+                    outcome="denied",
+                    request_id=g.request_id,
+                    source_ip=request.remote_addr,
+                )
+        except Exception:
+            current_app.logger.exception("Failed auditing artifact integrity failure.")
+        abort(500, description="Model artifact failed integrity verification.")
+    except (ValueError, FileNotFoundError):
+        abort(404)
+
+
+def _redis_ping(uri: str) -> bool:
+    import redis
+
+    client = redis.Redis.from_url(uri, socket_connect_timeout=2, socket_timeout=2)
+    try:
+        return bool(client.ping())
+    finally:
+        try:
+            client.close()
+        except Exception:
+            pass
+
+
+def _parse_trusted_proxy_hops(raw_value: str | None) -> int:
+    text = (raw_value or "0").strip()
+    try:
+        hops = int(text)
+    except ValueError as exc:
+        raise RuntimeError(
+            "BANKPROPENSITY_TRUSTED_PROXIES must be an integer between 0 and 5."
+        ) from exc
+    if not 0 <= hops <= MAX_TRUSTED_PROXY_HOPS:
+        raise RuntimeError(
+            f"BANKPROPENSITY_TRUSTED_PROXIES must be between 0 and {MAX_TRUSTED_PROXY_HOPS}."
+        )
+    return hops
+
+
+@bp.before_app_request
+def request_context_setup() -> None:
+    g.request_id = secrets.token_hex(16)
+    g.request_start = time.perf_counter()
+    g.user = None
+
+    if request.endpoint == "static":
+        return
+
+    is_health_probe = request.endpoint in {"main.health", "main.readiness"}
+    if (
+        not is_health_probe
+        and current_app.config.get("CSRF_ENABLED", True)
+        and "csrf_token" not in session
+    ):
+        session["csrf_token"] = secrets.token_urlsafe(32)
+
+    if current_app.config.get("CSRF_ENABLED", True) and request.method in {
+        "POST",
+        "PUT",
+        "PATCH",
+        "DELETE",
+    }:
+        supplied = request.form.get("csrf_token") or request.headers.get("X-CSRF-Token", "")
+        expected = session.get("csrf_token", "")
+        if not expected or not supplied or not secrets.compare_digest(supplied, expected):
+            abort(
+                400,
+                description=(
+                    "The form session expired or CSRF token was invalid. Reload and try again."
+                ),
+            )
+
+    if not is_health_probe:
+        # Frictionless local access is strictly limited to development + SQLite + loopback.
+        # TESTING uses explicit test authentication fixtures instead.
+        request_host = (urlparse(f"//{request.host}").hostname or "").lower()
+        local_mode = (
+            current_app.config.get("LOCAL_AUTO_AUTH")
+            and not current_app.testing
+            and _db().backend == "sqlite"
+            and int(current_app.config.get("TRUSTED_PROXIES", 0)) == 0
+            and request.remote_addr in {"127.0.0.1", "::1"}
+            and request_host in {"localhost", "127.0.0.1", "::1"}
+        )
+        if local_mode:
+            g.user = load_local_workspace_context(_db())
+        else:
+            g.user = load_authenticated_context(_db())
+
+
+@bp.app_context_processor
+def inject_template_values() -> dict[str, Any]:
+    return {
+        "csrf_token": session.get("csrf_token", ""),
+        "current_user": getattr(g, "user", None),
+        "can": lambda perm: role_has_permission(
+            getattr(g, "user", {}).get("role") if getattr(g, "user", None) else None,
+            perm,
+        ),
+        "asset_url": lambda filename: url_for(
+            "static", filename=filename, v=_asset_version(filename)
+        ),
+        "max_upload_mb": current_app.config["MAX_CONTENT_LENGTH"] // (1024 * 1024),
+        "max_rows": MAX_ROWS,
+        "max_columns": MAX_COLUMNS,
+        "active_endpoint": request.endpoint or "",
+    }
+
+
+@bp.after_app_request
+def security_headers_and_metrics(response: Response) -> Response:
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    response.headers.setdefault(
+        "Content-Security-Policy",
+        "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; "
+        "object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'",
+    )
+    if request.endpoint != "static":
+        response.headers.setdefault("Cache-Control", "no-store")
+    response.headers.setdefault("X-Request-ID", getattr(g, "request_id", "unavailable"))
+    if current_app.config.get("ENVIRONMENT") == "production":
+        response.headers.setdefault(
+            "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
+        )
+
+    duration = time.perf_counter() - getattr(g, "request_start", time.perf_counter())
+    endpoint_label = request.endpoint or "unknown"
+    metrics.inc(
+        "bankpropensity_http_requests_total",
+        labels={
+            "method": request.method,
+            "endpoint": endpoint_label,
+            "status": str(response.status_code),
+        },
+    )
+    metrics.observe(
+        "bankpropensity_http_request_duration_seconds",
+        duration,
+        labels={"method": request.method, "endpoint": endpoint_label},
+    )
+    if request.endpoint != "static":
+        user = getattr(g, "user", None)
+        current_app.logger.info(
+            "http_request",
+            extra={
+                "request_id": getattr(g, "request_id", None),
+                "org_id": user.get("organization_id") if user else None,
+                "user_id": user.get("user_id") if user else None,
+                "method": request.method,
+                "path": request.path,
+                "status_code": response.status_code,
+                "duration_ms": duration * 1000.0,
+            },
+        )
+    return response
+
+
+@bp.get("/health")
+def health():
+    """Lightweight liveness probe with zero filesystem writes."""
+    return jsonify({"status": "ok", "service": "BankPropensity AI"})
+
+
+@bp.get("/health/ready")
+def readiness():
+    """Readiness probe verifying storage root, database, migrations, and Redis (when configured)."""
+    checks: dict[str, str] = {}
+    root = Path(current_app.config["DATA_ROOT"])
+    if not root.is_dir():
+        checks["storage"] = "missing"
+    else:
+        checks["storage"] = "ok"
+
+    try:
+        if not _db().ping():
+            checks["database"] = "unavailable"
+        else:
+            pending = _db().check_migrations_applied()
+            checks["database"] = "ok" if not pending else f"pending_migrations:{len(pending)}"
+    except Exception:
+        current_app.logger.exception("Database readiness check failed.")
+        checks["database"] = "unavailable"
+
+    rate_uri = str(current_app.config.get("RATELIMIT_STORAGE_URI", ""))
+    if rate_uri.startswith(("redis://", "rediss://")):
+        try:
+            checks["redis"] = "ok" if _redis_ping(rate_uri) else "unavailable"
+        except Exception:
+            current_app.logger.exception("Redis readiness check failed.")
+            checks["redis"] = "unavailable"
+
+    all_ok = all(value == "ok" for value in checks.values())
+    status_code = 200 if all_ok else 503
+    if not all_ok:
+        # Keep dependency-level details in server logs; the unauthenticated probe must
+        # not disclose database, storage, migration, or rate-limit topology.
+        current_app.logger.warning("Readiness check failed: %s", checks)
+    return jsonify({"status": "ready" if all_ok else "not_ready"}), status_code
+
+
+@bp.get("/metrics")
+def metrics_endpoint():
+    """Expose Prometheus metrics to configured bearer token or authenticated admin/owner."""
+    configured_token = current_app.config.get("METRICS_TOKEN")
+    auth_header = request.headers.get("Authorization", "")
+    authorized = False
+    if configured_token and auth_header.startswith("Bearer "):
+        supplied = auth_header[7:].strip()
+        authorized = hmac.compare_digest(supplied, str(configured_token))
+    elif g.user and role_has_permission(g.user.get("role"), "audit_read"):
+        authorized = True
+    if not authorized:
+        abort(403, description="Metrics access requires an admin session or valid metrics token.")
+
+    extra: dict[str, Any] = {}
+    try:
+        with _db().transaction() as s:
+            if _db().backend == "sqlite":
+                queued = int(s.scalar("SELECT COUNT(*) FROM jobs WHERE status = 'queued'") or 0)
+                running = int(s.scalar("SELECT COUNT(*) FROM jobs WHERE status = 'running'") or 0)
+                extra["bankpropensity_jobs_queued"] = queued
+                extra["bankpropensity_jobs_running"] = running
+    except Exception:
+        current_app.logger.warning("Could not query job queue depth for /metrics.")
+    return Response(metrics.render_prometheus(extra), mimetype="text/plain; version=0.0.4")
+
+
+@bp.route("/login", methods=["GET", "POST"])
+@limiter.limit("10 per minute", methods=["POST"], key_func=_login_limit_key)
+@limiter.limit(
+    "40 per hour",
+    methods=["POST"],
+    key_func=lambda: f"login-ip:{get_remote_address() or 'unknown'}",
+)
+def login():
+    if g.user is not None:
+        return redirect(url_for("main.index"))
+    if request.method == "POST":
+        email = request.form.get("email", "")
+        password = request.form.get("password", "")
+        user = authenticate_user(
+            _db(),
+            email=email,
+            password=password,
+            source_ip=request.remote_addr,
+            request_id=g.request_id,
+        )
+        if not user:
+            flash("Invalid email or password.", "error")
+            return render_template("login.html", email=email), 401
+        # Prevent session fixation by clearing old session and rotating CSRF token.
+        session.clear()
+        session.permanent = True
+        session["user_id"] = user["id"]
+        session["org_id"] = user["organization_id"]
+        session["pw_changed_at"] = user["password_changed_at"]
+        session["session_version"] = user["session_version"]
+        session["csrf_token"] = secrets.token_urlsafe(32)
+        return redirect(_safe_next_url(request.args.get("next") or request.form.get("next")))
+    return render_template("login.html", email="")
+
+
+@bp.post("/logout")
+def logout():
+    user = g.user
+    if user and not user.get("local_auto_auth"):
+        # Revocation is the security-critical operation and commits independently. Audit
+        # logging is best-effort so an audit insert failure cannot roll back revocation.
+        try:
+            with _db().transaction(
+                org_id=user["organization_id"], user_id=user["user_id"], immediate=True
+            ) as s:
+                s.execute(
+                    "UPDATE users SET session_version = session_version + 1 WHERE id = ?",
+                    (user["user_id"],),
+                )
+        except Exception:
+            current_app.logger.exception(
+                "Session revocation failed; refusing to claim that logout succeeded."
+            )
+            abort(503, description="Could not revoke the session. Retry logout shortly.")
+        try:
+            with _db().transaction(
+                org_id=user["organization_id"], user_id=user["user_id"]
+            ) as s:
+                record_audit_event(
+                    s,
+                    organization_id=user["organization_id"],
+                    actor_user_id=user["user_id"],
+                    action="auth.logout",
+                    resource_type="session",
+                    outcome="success",
+                    request_id=g.request_id,
+                    source_ip=request.remote_addr,
+                )
+        except Exception:
+            current_app.logger.exception(
+                "Session revoked, but logout audit event could not be written."
+            )
+    session.clear()
+    flash("You have been signed out.", "success")
+    return redirect(url_for("main.login"))
+
+
+@bp.get("/")
+@login_required
+def index():
+    org_id = g.user["organization_id"]
+    with _db().transaction(org_id=org_id) as s:
+        dataset_count = int(
+            s.scalar(
+                "SELECT COUNT(*) FROM datasets WHERE organization_id = ? AND deleted_at IS NULL",
+                (org_id,),
+            )
+            or 0
+        )
+        model_count = int(
+            s.scalar(
+                "SELECT COUNT(*) FROM model_runs WHERE organization_id = ? AND deleted_at IS NULL",
+                (org_id,),
+            )
+            or 0
+        )
+        datasets = s.fetchall(
+            "SELECT id, filename, extension, row_count AS rows, column_count AS columns_count, "
+            "created_at FROM datasets WHERE organization_id = ? AND deleted_at IS NULL "
+            "ORDER BY created_at DESC, id DESC LIMIT 6",
+            (org_id,),
+        )
+        models = s.fetchall(
+            "SELECT id, champion_name, target_column, metadata, created_at "
+            "FROM model_runs WHERE organization_id = ? AND deleted_at IS NULL "
+            "ORDER BY created_at DESC, id DESC LIMIT 6",
+            (org_id,),
+        )
+    for model in models:
+        meta = json_loads(model.get("metadata"), {})
+        model["filename"] = meta.get("filename", "Dataset")
+    jobs, active_job_count = list_jobs(_db(), organization_id=org_id, limit=5, offset=0)
+    return render_template(
+        "index.html",
+        datasets=datasets,
+        models=models,
+        jobs=jobs,
+        dataset_count=dataset_count,
+        model_count=model_count,
+        job_count=active_job_count,
+    )
+
+
+@bp.get("/datasets")
+@login_required
+@require_permission("read")
+def list_datasets_page():
+    org_id = g.user["organization_id"]
+    page, offset = _parse_page()
+    search = request.args.get("q", "").strip()[:100]
+    with _db().transaction(org_id=org_id) as s:
+        if search:
+            like = f"%{search}%"
+            total = int(
+                s.scalar(
+                    "SELECT COUNT(*) FROM datasets "
+                    "WHERE organization_id = ? AND deleted_at IS NULL "
+                    "AND filename LIKE ?",
+                    (org_id, like),
+                )
+                or 0
+            )
+            rows = s.fetchall(
+                "SELECT id, filename, extension, row_count AS rows, column_count AS columns_count, "
+                "created_at FROM datasets WHERE organization_id = ? AND deleted_at IS NULL "
+                "AND filename LIKE ? ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
+                (org_id, like, PAGE_SIZE, offset),
+            )
+        else:
+            total = int(
+                s.scalar(
+                    "SELECT COUNT(*) FROM datasets "
+                    "WHERE organization_id = ? AND deleted_at IS NULL",
+                    (org_id,),
+                )
+                or 0
+            )
+            rows = s.fetchall(
+                "SELECT id, filename, extension, row_count AS rows, column_count AS columns_count, "
+                "created_at FROM datasets WHERE organization_id = ? AND deleted_at IS NULL "
+                "ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
+                (org_id, PAGE_SIZE, offset),
+            )
+    total_pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
+    return render_template(
+        "datasets.html",
+        datasets=rows,
+        page=page,
+        total_pages=total_pages,
+        total=total,
+        search=search,
+    )
+
+
+@bp.route("/datasets/upload", methods=["GET", "POST"])
+@login_required
+@require_permission("upload")
+@limiter.limit("10 per hour", methods=["POST"])
+def upload_dataset():
+    if request.method == "POST":
+        upload = request.files.get("file")
+        if upload is None or not upload.filename:
+            flash("Choose a CSV or XLSX file to upload.", "error")
+            return redirect(url_for("main.upload_dataset"))
+        try:
+            display_name, extension = validate_and_sanitize_filename(upload.filename)
+            sheet_name = request.form.get("sheet_name", "").strip() or None
+            frame = read_dataset(upload.stream, display_name, sheet_name=sheet_name)
+            profile = profile_dataset(frame)
+            dataset_id = new_id()
+            now_iso = datetime.now(timezone.utc).isoformat()
+            metadata = {
+                "schema_version": 2,
+                "filename": display_name,
+                "extension": extension,
+                "created_at": now_iso,
+                "rows": int(len(frame)),
+                "columns_count": int(len(frame.columns)),
+                "organization_id": g.user["organization_id"],
+                "profile": profile,
+            }
+            store = _storage()
+            store.save_dataset(frame, metadata, dataset_id=dataset_id)
+            try:
+                saved_meta = store.dataset_metadata(dataset_id)
+                with _db().transaction(
+                    org_id=g.user["organization_id"], user_id=g.user["user_id"], immediate=True
+                ) as s:
+                    s.execute(
+                        "INSERT INTO datasets "
+                        "(id, organization_id, created_by, filename, extension, "
+                        "object_key, metadata, "
+                        "metadata_schema_version, row_count, column_count, size_bytes, "
+                        "sha256, status, created_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, 2, ?, ?, ?, ?, 'ready', ?)",
+                        (
+                            dataset_id,
+                            g.user["organization_id"],
+                            g.user["user_id"],
+                            display_name,
+                            extension,
+                            f"datasets/{dataset_id}/data.csv",
+                            json_dumps(saved_meta),
+                            int(len(frame)),
+                            int(len(frame.columns)),
+                            int(saved_meta.get("size_bytes", 0)),
+                            saved_meta.get("sha256"),
+                            now_iso,
+                        ),
+                    )
+                    record_audit_event(
+                        s,
+                        organization_id=g.user["organization_id"],
+                        actor_user_id=g.user["user_id"],
+                        action="dataset.uploaded",
+                        resource_type="dataset",
+                        resource_id=dataset_id,
+                        outcome="success",
+                        request_id=g.request_id,
+                        source_ip=request.remote_addr,
+                        details={
+                            "rows": int(len(frame)),
+                            "columns": int(len(frame.columns)),
+                            "ext": extension,
+                        },
+                    )
+            except Exception:
+                # A connection error can occur after COMMIT reached the database.
+                # Delete the filesystem copy only when a follow-up query proves the row absent.
+                try:
+                    with _db().transaction(org_id=g.user["organization_id"]) as check:
+                        committed = check.fetchone(
+                            "SELECT id FROM datasets WHERE organization_id = ? AND id = ?",
+                            (g.user["organization_id"], dataset_id),
+                        )
+                    if not committed:
+                        store.delete_dataset_files(dataset_id)
+                except Exception:
+                    current_app.logger.exception(
+                        "Could not determine upload commit state; preserving dataset files "
+                        "dataset_id=%s",
+                        dataset_id,
+                    )
+                raise
+        except (DatasetReadError, ValueError, UnicodeDecodeError) as exc:
+            flash(str(exc), "error")
+            return render_template("upload.html"), 400
+        flash(
+            f"Dataset uploaded and profiled: {len(frame):,} rows, {len(frame.columns)} columns.",
+            "success",
+        )
+        return redirect(url_for("main.dataset_detail", dataset_id=dataset_id))
+    return render_template("upload.html")
+
+
+def _render_dataset_detail(
+    dataset_row: dict[str, Any],
+    *,
+    form_values: dict[str, Any] | None = None,
+    status_code: int = 200,
+) -> tuple[str, int]:
+    metadata = dataset_row["metadata"]
+    profile = metadata.get("profile") or {}
+    # Use precomputed binary_targets from metadata so GET never reloads the full CSV.
+    target_options = profile.get("binary_targets")
+    if target_options is None:
+        # Backward compatibility for legacy schema_version=1 datasets created before remediation.
+        try:
+            frame = _storage().load_dataset(str(dataset_row["id"]))
+            target_options = []
+            for column in frame.columns:
+                series = frame[column]
+                if series.isna().any():
+                    continue
+                values = series.astype(str).value_counts()
+                if len(values) == 2 and int(values.min()) >= 10:
+                    target_options.append(
+                        {"name": str(column), "classes": sorted(values.index.tolist())}
+                    )
+        except FileNotFoundError:
+            target_options = []
+    return (
+        render_template(
+            "dataset.html",
+            dataset_id=str(dataset_row["id"]),
+            metadata=metadata,
+            target_options=target_options,
+            recommended_target=_recommended_target(target_options),
+            form_values=form_values or {},
+            idempotency_key=secrets.token_hex(16),
+        ),
+        status_code,
+    )
+
+
+@bp.get("/datasets/<dataset_id>")
+@login_required
+@require_permission("read")
+def dataset_detail(dataset_id: str):
+    dataset_row = _get_org_dataset(dataset_id)
+    return _render_dataset_detail(dataset_row)
+
+
+def _export_refs_from_jobs(rows: list[dict[str, Any]]) -> list[tuple[str, str]]:
+    """Extract validated export file references from completed job result records."""
+    refs: set[tuple[str, str]] = set()
+    for row in rows:
+        result = json_loads(row.get("result"), {})
+        export_id = result.get("export_id") if isinstance(result, dict) else None
+        extension = result.get("extension") if isinstance(result, dict) else None
+        if isinstance(export_id, str) and isinstance(extension, str):
+            try:
+                refs.add((validate_id(export_id), extension))
+            except ValueError:
+                current_app.logger.warning("Ignoring invalid export reference during cleanup.")
+    return sorted(refs)
+
+
+@bp.post("/datasets/<dataset_id>/delete")
+@login_required
+@require_permission("delete")
+def delete_dataset(dataset_id: str):
+    dataset_row = _get_org_dataset(dataset_id)
+    org_id = g.user["organization_id"]
+    now_iso = utcnow_iso()
+    with _db().transaction(org_id=org_id, user_id=g.user["user_id"], immediate=True) as s:
+        model_rows = s.fetchall(
+            "SELECT id FROM model_runs WHERE organization_id = ? AND dataset_id = ? "
+            "AND deleted_at IS NULL",
+            (org_id, dataset_id),
+        )
+        model_ids = [str(row["id"]) for row in model_rows]
+        active_count = int(
+            s.scalar(
+                "SELECT COUNT(*) FROM jobs WHERE organization_id = ? "
+                "AND status IN ('queued', 'running') AND (dataset_id = ? OR model_run_id IN "
+                "(SELECT id FROM model_runs WHERE organization_id = ? AND dataset_id = ?))",
+                (org_id, dataset_id, org_id, dataset_id),
+            ) or 0
+        )
+        if active_count:
+            abort(409, description="Cancel or wait for active jobs before deleting this dataset.")
+        job_rows = s.fetchall(
+            "SELECT result FROM jobs WHERE organization_id = ? AND status = 'succeeded' "
+            "AND (dataset_id = ? OR model_run_id IN "
+            "(SELECT id FROM model_runs WHERE organization_id = ? AND dataset_id = ?))",
+            (org_id, dataset_id, org_id, dataset_id),
+        )
+        export_refs = _export_refs_from_jobs(job_rows)
+        s.execute(
+            "UPDATE datasets SET status = 'deleting', deleted_at = ? "
+            "WHERE organization_id = ? AND id = ?",
+            (now_iso, org_id, dataset_id),
+        )
+        s.execute(
+            "UPDATE model_runs SET status = 'deleting', deleted_at = ? "
+            "WHERE organization_id = ? AND dataset_id = ? AND deleted_at IS NULL",
+            (now_iso, org_id, dataset_id),
+        )
+        record_audit_event(
+            s,
+            organization_id=org_id,
+            actor_user_id=g.user["user_id"],
+            action="dataset.deletion_started",
+            resource_type="dataset",
+            resource_id=dataset_id,
+            outcome="success",
+            request_id=g.request_id,
+            source_ip=request.remote_addr,
+            details={"model_count": len(model_ids), "export_count": len(export_refs)},
+        )
+
+    try:
+        store = _storage()
+        store.delete_dataset_files(dataset_id)
+        for model_id in model_ids:
+            store.delete_model_files(model_id)
+        for export_id, extension in export_refs:
+            store.delete_export_file(export_id, extension)
+    except Exception:
+        current_app.logger.exception(
+            "Dataset deletion storage cleanup incomplete; resource remains in deleting state."
+        )
+        flash("Dataset is hidden while storage cleanup is retried by the operator.", "warning")
+        return redirect(url_for("main.list_datasets_page"))
+
+    with _db().transaction(org_id=org_id, user_id=g.user["user_id"], immediate=True) as s:
+        s.execute(
+            "UPDATE model_runs SET status = 'deleted' WHERE organization_id = ? AND dataset_id = ?",
+            (org_id, dataset_id),
+        )
+        s.execute(
+            "UPDATE datasets SET status = 'deleted' WHERE organization_id = ? AND id = ?",
+            (org_id, dataset_id),
+        )
+    flash(f"Dataset '{dataset_row['filename']}' and its derived files were deleted.", "success")
+    return redirect(url_for("main.list_datasets_page"))
+
+
+@bp.post("/datasets/<dataset_id>/train")
+@login_required
+@require_permission("train")
+@limiter.limit("5 per hour")
+def train_dataset(dataset_id: str):
+    dataset_row = _get_org_dataset(dataset_id)
+    metadata = dataset_row["metadata"]
+    profile = metadata.get("profile") or {}
+    target_options = profile.get("binary_targets") or []
+
+    target_column = request.form.get("target_column", "").strip()
+    positive_label = request.form.get("positive_label", "").strip()
+    test_size_raw = request.form.get("test_size", "0.2").strip()
+    epochs_raw = request.form.get("scratch_epochs", "1600").strip()
+    rf_raw = request.form.get("rf_estimators", "120").strip()
+    confirm_alt = request.form.get("confirm_alternative_target") == "yes"
+    idempotency_key = request.form.get("idempotency_key") or request.headers.get("Idempotency-Key")
+    exclude_columns = [c.strip() for c in request.form.getlist("exclude_columns") if c.strip()]
+
+    form_values = {
+        "target_column": target_column,
+        "positive_label": positive_label,
+        "test_size": test_size_raw,
+        "scratch_epochs": epochs_raw,
+        "rf_estimators": rf_raw,
+        "confirm_alternative_target": confirm_alt,
+    }
+
+    try:
+        test_size = float(test_size_raw)
+        if not 0.15 <= test_size <= 0.35:
+            raise ValueError("Test-set fraction must be between 0.15 and 0.35.")
+        epochs = int(epochs_raw)
+        if not 200 <= epochs <= 10_000:
+            raise ValueError("Scratch model epochs must be an integer between 200 and 10,000.")
+        rf_estimators = int(rf_raw)
+        if not 25 <= rf_estimators <= 500:
+            raise ValueError("Random forest tree count must be an integer between 25 and 500.")
+    except ValueError:
+        flash(
+            "Invalid training hyperparameters. Choose test fraction 0.15–0.35, "
+            "epochs 200–10,000, and trees 25–500.",
+            "error",
+        )
+        return _render_dataset_detail(dataset_row, form_values=form_values, status_code=400)
+
+    recommended_target = _recommended_target(target_options)
+    if recommended_target and target_column != recommended_target and not confirm_alt:
+        flash(
+            f"This banking campaign dataset recommends '{recommended_target}' as the "
+            f"prediction target. Confirm explicitly to train '{target_column}' instead.",
+            "error",
+        )
+        return _render_dataset_detail(dataset_row, form_values=form_values, status_code=400)
+
+    if not target_column or not positive_label:
+        flash("Select both a target column and its positive class.", "error")
+        return _render_dataset_detail(dataset_row, form_values=form_values, status_code=400)
+
+    try:
+        job = enqueue_job(
+            _db(),
+            organization_id=g.user["organization_id"],
+            requested_by=g.user["user_id"],
+            kind="train",
+            dataset_id=dataset_id,
+            payload={
+                "target_column": target_column,
+                "positive_label": positive_label,
+                "test_size": test_size,
+                "scratch_epochs": epochs,
+                "rf_estimators": rf_estimators,
+                "exclude_columns": exclude_columns,
+            },
+            idempotency_key=idempotency_key,
+            request_id=g.request_id,
+            source_ip=request.remote_addr,
+        )
+    except IdempotencyConflictError as exc:
+        flash(str(exc), "error")
+        return _render_dataset_detail(dataset_row, form_values=form_values, status_code=409)
+
+    if _wants_json():
+        return jsonify({"job_id": job["id"], "status": job["status"]}), 202
+    flash(
+        "Training job queued. Follow progress below while the background worker runs.",
+        "success",
+    )
+    return redirect(url_for("main.job_detail", job_id=job["id"]))
+
+
+@bp.get("/models")
+@login_required
+@require_permission("read")
+def list_models_page():
+    org_id = g.user["organization_id"]
+    page, offset = _parse_page()
+    with _db().transaction(org_id=org_id) as s:
+        total = int(
+            s.scalar(
+                "SELECT COUNT(*) FROM model_runs WHERE organization_id = ? AND deleted_at IS NULL",
+                (org_id,),
+            )
+            or 0
+        )
+        rows = s.fetchall(
+            "SELECT id, champion_name, target_column, positive_label, metadata, created_at "
+            "FROM model_runs WHERE organization_id = ? AND deleted_at IS NULL "
+            "ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
+            (org_id, PAGE_SIZE, offset),
+        )
+    for row in rows:
+        meta = json_loads(row.get("metadata"), {})
+        row["filename"] = meta.get("filename", "Dataset")
+    total_pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
+    return render_template(
+        "models.html", models=rows, page=page, total_pages=total_pages, total=total
+    )
+
+
+@bp.get("/models/<run_id>")
+@login_required
+@require_permission("read")
+def model_detail(run_id: str):
+    bundle, metadata, _row = _load_verified_bundle(run_id)
+    return render_template(
+        "model.html", run_id=run_id, bundle=bundle, metadata=metadata,
+        report_idempotency_key=secrets.token_urlsafe(24),
+    )
+
+
+@bp.post("/models/<run_id>/delete")
+@login_required
+@require_permission("delete")
+def delete_model(run_id: str):
+    _get_org_model(run_id)
+    org_id = g.user["organization_id"]
+    with _db().transaction(org_id=org_id, user_id=g.user["user_id"], immediate=True) as s:
+        active_count = int(
+            s.scalar(
+                "SELECT COUNT(*) FROM jobs WHERE organization_id = ? AND model_run_id = ? "
+                "AND status IN ('queued', 'running')",
+                (org_id, run_id),
+            ) or 0
+        )
+        if active_count:
+            abort(409, description="Cancel or wait for active jobs before deleting this model.")
+        job_rows = s.fetchall(
+            "SELECT result FROM jobs WHERE organization_id = ? AND model_run_id = ? "
+            "AND status = 'succeeded'",
+            (org_id, run_id),
+        )
+        export_refs = _export_refs_from_jobs(job_rows)
+        s.execute(
+            "UPDATE model_runs SET status = 'deleting', deleted_at = ? "
+            "WHERE organization_id = ? AND id = ?",
+            (utcnow_iso(), org_id, run_id),
+        )
+        record_audit_event(
+            s,
+            organization_id=org_id,
+            actor_user_id=g.user["user_id"],
+            action="model.deletion_started",
+            resource_type="model_run",
+            resource_id=run_id,
+            outcome="success",
+            request_id=g.request_id,
+            source_ip=request.remote_addr,
+            details={"export_count": len(export_refs)},
+        )
+
+    try:
+        _storage().delete_model_files(run_id)
+        for export_id, extension in export_refs:
+            _storage().delete_export_file(export_id, extension)
+    except Exception:
+        current_app.logger.exception(
+            "Model deletion storage cleanup incomplete; resource remains in deleting state."
+        )
+        flash("Model is hidden while storage cleanup is retried by the operator.", "warning")
+        return redirect(url_for("main.list_models_page"))
+
+    with _db().transaction(org_id=org_id, user_id=g.user["user_id"], immediate=True) as s:
+        s.execute(
+            "UPDATE model_runs SET status = 'deleted' WHERE organization_id = ? AND id = ?",
+            (org_id, run_id),
+        )
+    flash("Model run and its generated exports were deleted.", "success")
+    return redirect(url_for("main.list_models_page"))
+
+
+@bp.route("/models/<run_id>/predict", methods=["GET", "POST"])
+@login_required
+@require_permission("score")
+@limiter.limit("60 per minute", methods=["POST"])
+def predict_customer(run_id: str):
+    bundle, metadata, _row = _load_verified_bundle(run_id)
+    result = None
+    status_code = 200
+    input_mode = request.form.get("input_mode", "form") if request.method == "POST" else "form"
+    default_record = json.dumps(bundle["reference_values"], indent=2, default=str)
+    record_json = (
+        request.form.get("record_json", default_record)
+        if request.method == "POST"
+        else default_record
+    )
+    form_record = dict(bundle.get("reference_values") or {})
+
+    if request.method == "POST":
+        try:
+            if input_mode == "json":
+                record = parse_prediction_record(record_json, bundle)
+            else:
+                record = {}
+                for column in bundle["input_columns"]:
+                    raw_val = request.form.get(f"field__{column}", "").strip()
+                    form_record[column] = raw_val
+                    if raw_val != "":
+                        record[column] = raw_val
+            result = explain_record(bundle, record)
+            record_json = json.dumps(record, indent=2, default=str)
+            with _db().transaction(
+                org_id=g.user["organization_id"], user_id=g.user["user_id"]
+            ) as s:
+                record_audit_event(
+                    s,
+                    organization_id=g.user["organization_id"],
+                    actor_user_id=g.user["user_id"],
+                    action="model.predicted_single",
+                    resource_type="model_run",
+                    resource_id=run_id,
+                    outcome="success",
+                    request_id=g.request_id,
+                    source_ip=request.remote_addr,
+                )
+        except (ValueError, TypeError, json.JSONDecodeError, RecursionError) as exc:
+            flash(f"Prediction could not be generated: {exc}", "error")
+            status_code = 400
+
+    feature_schema = bundle.get("feature_schema") or [
+        {
+            "name": col,
+            "kind": "numeric" if col in bundle["numeric_columns"] else "categorical",
+            "options": [],
+        }
+        for col in bundle["input_columns"]
+    ]
+    return (
+        render_template(
+            "predict.html",
+            run_id=run_id,
+            bundle=bundle,
+            metadata=metadata,
+            result=result,
+            record_json=record_json,
+            feature_schema=feature_schema,
+            form_record=form_record,
+            input_mode=input_mode,
+        ),
+        status_code,
+    )
+
+
+@bp.route("/models/<run_id>/batch-score", methods=["GET", "POST"])
+@login_required
+@require_permission("score")
+@limiter.limit("10 per hour", methods=["POST"])
+def batch_score(run_id: str):
+    bundle, metadata, _row = _load_verified_bundle(run_id)
+    if request.method == "POST":
+        upload = request.files.get("file")
+        if upload is None or not upload.filename:
+            flash("Choose a CSV or XLSX file containing the model input columns.", "error")
+            return render_template(
+                "batch.html", run_id=run_id, bundle=bundle, metadata=metadata
+            ), 400
+        staged_path: Path | None = None
+        try:
+            display_name, extension = validate_and_sanitize_filename(upload.filename)
+            staged_dir = Path(current_app.config["DATA_ROOT"]) / "batch_inputs"
+            if staged_dir.is_symlink():
+                raise ValueError("Batch input storage path is not trusted.")
+            staged_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if staged_dir.is_symlink() or not staged_dir.is_dir():
+                raise ValueError("Batch input storage path is not a regular directory.")
+            staged_id = new_id()
+            staged_path = staged_dir / f"{staged_id}{extension}"
+            with staged_path.open("wb") as handle:
+                shutil.copyfileobj(upload.stream, handle)
+            # Validate headers & bounds eagerly before enqueuing.
+            read_dataset(staged_path, display_name)
+            digest = hashlib.sha256()
+            with staged_path.open("rb") as staged_handle:
+                for chunk in iter(lambda: staged_handle.read(1024 * 1024), b""):
+                    digest.update(chunk)
+            fingerprint_payload = {
+                "filename": display_name,
+                "sha256": digest.hexdigest(),
+                "size_bytes": staged_path.stat().st_size,
+            }
+            job = enqueue_job(
+                _db(),
+                organization_id=g.user["organization_id"],
+                requested_by=g.user["user_id"],
+                kind="batch_score",
+                model_run_id=run_id,
+                payload={"input_path": str(staged_path), "filename": display_name},
+                idempotency_key=request.form.get("idempotency_key")
+                or request.headers.get("Idempotency-Key"),
+                fingerprint_payload=fingerprint_payload,
+                request_id=g.request_id,
+                source_ip=request.remote_addr,
+            )
+            if job.get("deduplicated") and staged_path is not None:
+                try:
+                    staged_path.unlink(missing_ok=True)
+                except OSError:
+                    current_app.logger.warning("Could not remove duplicate staged batch file.")
+            staged_path = None
+            if _wants_json():
+                return jsonify({"job_id": job["id"], "status": job["status"]}), 202
+            flash("Batch scoring job queued. Download the CSV once the worker finishes.", "success")
+            return redirect(url_for("main.job_detail", job_id=job["id"]))
+        except (DatasetReadError, ValueError, TypeError, IdempotencyConflictError) as exc:
+            if staged_path is not None:
+                staged_path.unlink(missing_ok=True)
+            flash(f"Batch scoring failed: {exc}", "error")
+            return (
+                render_template(
+                    "batch.html",
+                    run_id=run_id,
+                    bundle=bundle,
+                    metadata=metadata,
+                    idempotency_key=secrets.token_hex(16),
+                ),
+                400,
+            )
+    return render_template(
+        "batch.html",
+        run_id=run_id,
+        bundle=bundle,
+        metadata=metadata,
+        idempotency_key=secrets.token_hex(16),
+    )
+
+
+@bp.post("/models/<run_id>/report-job")
+@login_required
+@require_permission("export")
+@limiter.limit("20 per hour")
+def enqueue_report_job(run_id: str):
+    _get_org_model(run_id)
+    fmt = request.form.get("format", "pdf")
+    kind = "report_pdf" if fmt == "pdf" else "metrics_xlsx" if fmt == "xlsx" else None
+    if not kind:
+        abort(400, description="Unsupported report format.")
+    job = enqueue_job(
+        _db(),
+        organization_id=g.user["organization_id"],
+        requested_by=g.user["user_id"],
+        kind=kind,
+        model_run_id=run_id,
+        payload={"format": fmt},
+        idempotency_key=(
+            request.form.get("idempotency_key")
+            or request.headers.get("Idempotency-Key")
+        ),
+        fingerprint_payload={"format": fmt, "model_run_id": run_id},
+        request_id=g.request_id,
+        source_ip=request.remote_addr,
+    )
+    return redirect(url_for("main.job_detail", job_id=job["id"]))
+
+
+@bp.get("/models/<run_id>/report.pdf")
+@login_required
+@require_permission("export")
+@limiter.limit("20 per hour")
+def export_pdf_report(run_id: str):
+    bundle, metadata, _row = _load_verified_bundle(run_id)
+    payload = build_decision_report(metadata, bundle)
+    with _db().transaction(org_id=g.user["organization_id"], user_id=g.user["user_id"]) as s:
+        record_audit_event(
+            s,
+            organization_id=g.user["organization_id"],
+            actor_user_id=g.user["user_id"],
+            action="model.exported_pdf",
+            resource_type="model_run",
+            resource_id=run_id,
+            outcome="success",
+            request_id=g.request_id,
+            source_ip=request.remote_addr,
+        )
+    return send_file(
+        BytesIO(payload),
+        mimetype="application/pdf",
+        as_attachment=True,
+        download_name=f"bankpropensity_report_{run_id[:8]}.pdf",
+    )
+
+
+@bp.get("/models/<run_id>/metrics.xlsx")
+@login_required
+@require_permission("export")
+@limiter.limit("20 per hour")
+def export_metrics_xlsx(run_id: str):
+    bundle, metadata, _row = _load_verified_bundle(run_id)
+    payload = metrics_xlsx_bytes(bundle, metadata)
+    with _db().transaction(org_id=g.user["organization_id"], user_id=g.user["user_id"]) as s:
+        record_audit_event(
+            s,
+            organization_id=g.user["organization_id"],
+            actor_user_id=g.user["user_id"],
+            action="model.exported_xlsx",
+            resource_type="model_run",
+            resource_id=run_id,
+            outcome="success",
+            request_id=g.request_id,
+            source_ip=request.remote_addr,
+        )
+    return send_file(
+        BytesIO(payload),
+        mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        as_attachment=True,
+        download_name=f"bankpropensity_metrics_{run_id[:8]}.xlsx",
+    )
+
+
+@bp.get("/jobs")
+@login_required
+@require_permission("read")
+def jobs_page():
+    page, offset = _parse_page()
+    jobs, total = list_jobs(
+        _db(), organization_id=g.user["organization_id"], limit=PAGE_SIZE, offset=offset
+    )
+    total_pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
+    return render_template("jobs.html", jobs=jobs, page=page, total_pages=total_pages, total=total)
+
+
+@bp.get("/jobs/<job_id>")
+@login_required
+@require_permission("read")
+def job_detail(job_id: str):
+    job = get_job(_db(), organization_id=g.user["organization_id"], job_id=job_id)
+    if not job:
+        abort(404)
+    return render_template("job_detail.html", job=job)
+
+
+@bp.post("/jobs/<job_id>/cancel")
+@login_required
+def cancel_job(job_id: str):
+    role = g.user.get("role")
+    allow_any = role_has_permission(role, "cancel_any_job")
+    if not allow_any and not role_has_permission(role, "cancel_own_job"):
+        abort(403, description="You do not have permission to cancel jobs.")
+    result = request_cancel_job(
+        _db(),
+        organization_id=g.user["organization_id"],
+        job_id=job_id,
+        actor_user_id=g.user["user_id"],
+        allow_any=allow_any,
+        request_id=g.request_id,
+        source_ip=request.remote_addr,
+    )
+    if result == "not_found":
+        abort(404)
+    if result == "forbidden":
+        abort(403, description="You may only cancel jobs that you submitted.")
+    flash(f"Job status updated: {result.replace('_', ' ')}.", "success")
+    return redirect(url_for("main.job_detail", job_id=job_id))
+
+
+@bp.get("/exports/<export_id>")
+@login_required
+@require_permission("export")
+def download_export(export_id: str):
+    """Download a background job export strictly verifying tenant job ownership."""
+    try:
+        valid_id = validate_id(export_id)
+    except ValueError:
+        abort(404)
+    org_id = g.user["organization_id"]
+    with _db().transaction(org_id=org_id) as s:
+        if _db().backend == "postgres":
+            row = s.fetchone(
+                "SELECT result FROM jobs WHERE organization_id = ? AND status = 'succeeded' "
+                "AND result->>'export_id' = ? LIMIT 1",
+                (org_id, valid_id),
+            )
+        else:
+            row = s.fetchone(
+                "SELECT result FROM jobs WHERE organization_id = ? AND status = 'succeeded' "
+                "AND json_extract(result, '$.export_id') = ? LIMIT 1",
+                (org_id, valid_id),
+            )
+    matched = json_loads(row.get("result"), {}) if row else None
+    if not matched:
+        abort(404)
+    extension = str(matched.get("extension", ".csv"))
+    path = _storage().export_path(valid_id, extension)
+    if not path.is_file() or path.is_symlink():
+        abort(404)
+    mimetype_map = {
+        ".csv": "text/csv; charset=utf-8",
+        ".pdf": "application/pdf",
+        ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    }
+    return send_file(
+        path,
+        mimetype=mimetype_map.get(extension, "application/octet-stream"),
+        as_attachment=True,
+        download_name=str(matched.get("download_name", f"export{extension}")),
+    )
+
+
+@bp.get("/audit")
+@login_required
+@require_permission("audit_read")
+def audit_page():
+    org_id = g.user["organization_id"]
+    page, offset = _parse_page()
+    with _db().transaction(org_id=org_id) as s:
+        total = int(
+            s.scalar("SELECT COUNT(*) FROM audit_events WHERE organization_id = ?", (org_id,)) or 0
+        )
+        events = s.fetchall(
+            "SELECT id, actor_user_id, action, resource_type, resource_id, outcome, "
+            "request_id, source_ip, details, created_at "
+            "FROM audit_events WHERE organization_id = ? "
+            "ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
+            (org_id, PAGE_SIZE, offset),
+        )
+    total_pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
+    return render_template(
+        "audit.html", events=events, page=page, total_pages=total_pages, total=total
+    )
+
+
+@bp.get("/api/v1/jobs/<job_id>")
+@login_required
+@require_permission("read")
+@limiter.limit("120 per minute")
+def api_job_status(job_id: str):
+    job = get_job(_db(), organization_id=g.user["organization_id"], job_id=job_id)
+    if not job:
+        return jsonify({"error": "not_found"}), 404
+    return jsonify(
+        {
+            "id": job["id"],
+            "kind": job["kind"],
+            "status": job["status"],
+            "progress": job["progress"],
+            "result": job["result"],
+            "error_code": job["error_code"],
+            "error_message": job["error_message"],
+            "created_at": job["created_at"],
+            "completed_at": job["completed_at"],
+        }
+    )
+
+
+@bp.get("/api/v1/datasets")
+@login_required
+@require_permission("read")
+@limiter.limit("120 per minute")
+def api_datasets():
+    org_id = g.user["organization_id"]
+    page, offset = _parse_page()
+    with _db().transaction(org_id=org_id) as s:
+        total = int(
+            s.scalar(
+                "SELECT COUNT(*) FROM datasets WHERE organization_id = ? AND deleted_at IS NULL",
+                (org_id,),
+            )
+            or 0
+        )
+        rows = s.fetchall(
+            "SELECT id, filename, extension, row_count, column_count, created_at "
+            "FROM datasets WHERE organization_id = ? AND deleted_at IS NULL "
+            "ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
+            (org_id, PAGE_SIZE, offset),
+        )
+    return jsonify({"items": rows, "page": page, "page_size": PAGE_SIZE, "total": total})
+
+
+@bp.get("/api/v1/models")
+@login_required
+@require_permission("read")
+@limiter.limit("120 per minute")
+def api_models():
+    org_id = g.user["organization_id"]
+    page, offset = _parse_page()
+    with _db().transaction(org_id=org_id) as s:
+        total = int(
+            s.scalar(
+                "SELECT COUNT(*) FROM model_runs WHERE organization_id = ? AND deleted_at IS NULL",
+                (org_id,),
+            )
+            or 0
+        )
+        rows = s.fetchall(
+            "SELECT id, dataset_id, champion_name, target_column, "
+            "positive_label, status, created_at "
+            "FROM model_runs WHERE organization_id = ? AND deleted_at IS NULL "
+            "ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
+            (org_id, PAGE_SIZE, offset),
+        )
+    return jsonify({"items": rows, "page": page, "page_size": PAGE_SIZE, "total": total})
+
+
+def _error_response(code: int, message: str):
+    if _wants_json():
+        return jsonify(
+            {"error": message, "code": code, "request_id": getattr(g, "request_id", None)}
+        ), code
+    return render_template("error.html", code=code, message=message), code
+
+
+@bp.app_errorhandler(400)
+def bad_request(error):
+    return _error_response(
+        400, getattr(error, "description", "The request could not be validated.")
+    )
+
+
+@bp.app_errorhandler(403)
+def forbidden(error):
+    return _error_response(
+        403, getattr(error, "description", "You do not have permission for this resource.")
+    )
+
+
+@bp.app_errorhandler(404)
+def not_found(_error):
+    return _error_response(404, "The requested resource was not found.")
+
+
+@bp.app_errorhandler(405)
+def method_not_allowed(_error):
+    return _error_response(405, "That HTTP method is not allowed for this endpoint.")
+
+
+@bp.app_errorhandler(413)
+def upload_too_large(_error):
+    return _error_response(413, "The upload exceeds the configured 20 MB file-size limit.")
+
+
+@bp.app_errorhandler(429)
+def rate_limited(_error):
+    return _error_response(
+        429, "The operation limit was reached. Wait before submitting another request."
+    )
+
+
+@bp.app_errorhandler(503)
+def service_unavailable(_error):
+    body, code = _error_response(
+        503, "A required service is temporarily unavailable. Retry shortly."
+    )
+    resp = make_response(body, code)
+    resp.headers["Retry-After"] = "30"
+    return resp
+
+
+@bp.app_errorhandler(500)
+def internal_server_error(_error):
+    request_id = getattr(g, "request_id", "unavailable")
+    current_app.logger.exception("Unhandled application error request_id=%s", request_id)
+    return _error_response(
+        500,
+        f"The request could not be completed. Reference {request_id} when contacting support.",
+    )
+
+
+def create_app(test_config: dict[str, Any] | None = None) -> Flask:
+    app = Flask(__name__, template_folder="templates", static_folder="static")
+    instance_root = Path(
+        os.environ.get("BANKPROPENSITY_INSTANCE", Path.cwd() / "instance")
+    ).resolve()
+    environment = os.environ.get("BANKPROPENSITY_ENV", "development").strip().lower()
+    configured_secret = os.environ.get("BANKPROPENSITY_SECRET_KEY")
+    cookie_secure = os.environ.get("BANKPROPENSITY_COOKIE_SECURE", "0") == "1"
+    default_db_url = f"sqlite:///{(instance_root / 'bankpropensity.db').as_posix()}"
+    db_url = os.environ.get("BANKPROPENSITY_DATABASE_URL", default_db_url)
+    trusted_proxies = _parse_trusted_proxy_hops(
+        os.environ.get("BANKPROPENSITY_TRUSTED_PROXIES", "0")
+    )
+    session_hours = int(os.environ.get("BANKPROPENSITY_SESSION_HOURS", "8"))
+
+    app.config.from_mapping(
+        ENVIRONMENT=environment,
+        SECRET_KEY=(
+            configured_secret
+            or (None if environment == "production" else secrets.token_urlsafe(48))
+        ),
+        ARTIFACT_SIGNING_KEY=os.environ.get("BANKPROPENSITY_ARTIFACT_SIGNING_KEY"),
+        DATA_ROOT=instance_root,
+        DATABASE_URL=db_url,
+        MAX_CONTENT_LENGTH=20 * 1024 * 1024,
+        MAX_FORM_MEMORY_SIZE=512 * 1024,
+        MAX_FORM_PARTS=250,
+        CSRF_ENABLED=True,
+        SESSION_COOKIE_HTTPONLY=True,
+        SESSION_COOKIE_SAMESITE="Lax",
+        SESSION_COOKIE_SECURE=cookie_secure,
+        SESSION_COOKIE_NAME="__Host-bp_session" if cookie_secure else "bp_session",
+        SESSION_REFRESH_EACH_REQUEST=False,
+        PERMANENT_SESSION_LIFETIME=timedelta(hours=max(1, min(session_hours, 24))),
+        RATELIMIT_STORAGE_URI=os.environ.get("BANKPROPENSITY_RATE_LIMIT_STORAGE_URI", "memory://"),
+        RATELIMIT_HEADERS_ENABLED=True,
+        RATELIMIT_SWALLOW_ERRORS=False,
+        TRUSTED_PROXIES=trusted_proxies,
+        METRICS_TOKEN=os.environ.get("BANKPROPENSITY_METRICS_TOKEN"),
+        AUTO_MIGRATE=environment != "production",
+        LOCAL_AUTO_AUTH=environment == "development",
+        DATABASE_POOL_REQUIRED=environment == "production",
+    )
+    if test_config:
+        app.config.update(test_config)
+        if "LOCAL_AUTO_AUTH" not in test_config:
+            app.config["LOCAL_AUTO_AUTH"] = (
+                app.config.get("ENVIRONMENT") == "development" and not app.config.get("TESTING")
+            )
+        if "DATABASE_POOL_REQUIRED" not in test_config:
+            app.config["DATABASE_POOL_REQUIRED"] = app.config.get("ENVIRONMENT") == "production"
+
+    configure_logging(
+        level=os.environ.get("BANKPROPENSITY_LOG_LEVEL", "INFO"),
+        json_format=app.config.get("ENVIRONMENT") == "production"
+        or os.environ.get("BANKPROPENSITY_LOG_FORMAT", "json") == "json",
+    )
+
+    # Resolve after test_config so explicit test/development keys remain authoritative.
+    secret = app.config.get("SECRET_KEY")
+    if is_placeholder_secret(secret):
+        raise RuntimeError(
+            "BANKPROPENSITY_SECRET_KEY contains a sample placeholder; configure a unique secret."
+        )
+    if app.config.get("ENVIRONMENT") == "production" and (
+        not isinstance(secret, str) or len(secret) < 32
+    ):
+        raise RuntimeError(
+            "Production requires BANKPROPENSITY_SECRET_KEY with at least 32 characters."
+        )
+
+    app.config["ARTIFACT_SIGNING_KEY"] = resolve_signing_key(
+        app.config.get("ARTIFACT_SIGNING_KEY"),
+        environment=str(app.config.get("ENVIRONMENT", environment)),
+        key_path=Path(app.config["DATA_ROOT"]) / ".artifact-signing-key",
+    )
+
+    if app.config.get("ENVIRONMENT") == "production":
+        secret = app.config.get("SECRET_KEY")
+        if not isinstance(secret, str) or len(secret) < 32:
+            raise RuntimeError(
+                "Production requires BANKPROPENSITY_SECRET_KEY with at least 32 characters."
+            )
+        resolve_signing_key(app.config.get("ARTIFACT_SIGNING_KEY"), environment="production")
+        if not app.config.get("SESSION_COOKIE_SECURE"):
+            raise RuntimeError("Production requires BANKPROPENSITY_COOKIE_SECURE=1 behind HTTPS.")
+        if not app.config.get("CSRF_ENABLED"):
+            raise RuntimeError("CSRF protection cannot be disabled in production.")
+        rate_store = str(app.config.get("RATELIMIT_STORAGE_URI", ""))
+        app.config["RATELIMIT_STORAGE_URI"] = secure_redis_url(
+            rate_store, os.environ.get("BANKPROPENSITY_REDIS_CA_FILE")
+        )
+        db_url_cfg = str(app.config.get("DATABASE_URL", ""))
+        app.config["DATABASE_URL"] = secure_postgres_url(
+            db_url_cfg, os.environ.get("BANKPROPENSITY_POSTGRES_CA_FILE")
+        )
+        if app.config.get("RATELIMIT_SWALLOW_ERRORS"):
+            raise RuntimeError("Rate limiting must not fail open in production.")
+
+    # Never blindly trust arbitrary X-Forwarded-For headers; apply exact hop count only.
+    hops = int(app.config.get("TRUSTED_PROXIES", 0))
+    if not 0 <= hops <= MAX_TRUSTED_PROXY_HOPS:
+        raise RuntimeError(f"TRUSTED_PROXIES must be between 0 and {MAX_TRUSTED_PROXY_HOPS}.")
+    if hops > 0:
+        app.wsgi_app = ProxyFix(
+            app.wsgi_app,
+            x_for=hops,
+            x_proto=hops,
+            x_host=0,
+        )  # type: ignore[method-assign]
+
+    db = Database(
+        str(app.config["DATABASE_URL"]),
+        require_tls=app.config.get("ENVIRONMENT") == "production",
+        ca_file=os.environ.get("BANKPROPENSITY_POSTGRES_CA_FILE"),
+    )
+    if app.config.get("LOCAL_AUTO_AUTH") and (
+        app.config.get("ENVIRONMENT") != "development" or db.backend != "sqlite"
+    ):
+        raise RuntimeError(
+            "LOCAL_AUTO_AUTH is permitted only in development with a SQLite database."
+        )
+    if (
+        app.config.get("DATABASE_POOL_REQUIRED")
+        and db.backend == "postgres"
+        and not db.uses_postgres_pool
+    ):
+        raise RuntimeError(
+            "Production requires psycopg-pool. Install the production extra "
+            "with pip install '.[prod]'."
+        )
+    if app.config.get("ENVIRONMENT") == "production" and not app.testing:
+        validate_postgres_runtime_role(db, worker=False)
+    if app.config.get("AUTO_MIGRATE"):
+        db.apply_migrations()
+    app.extensions["db"] = db
+
+    limiter.init_app(app)
+
+    # Explicit fail-closed handler if Redis/Valkey rate-limit backend is unavailable.
+    try:
+        from redis.exceptions import RedisError
+
+        @app.errorhandler(RedisError)
+        def handle_redis_error(_err):
+            current_app.logger.error("Rate-limit backend unavailable; failing closed with 503.")
+            body, code = _error_response(
+                503, "Rate-limit service temporarily unavailable. Retry shortly."
+            )
+            resp = make_response(body, code)
+            resp.headers["Retry-After"] = "30"
+            return resp
+    except ImportError:
+        pass
+
+    app.register_blueprint(bp)
+    return app

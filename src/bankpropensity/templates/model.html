@@ -1,0 +1,120 @@
+{% extends 'base.html' %}
+{% block title %}Model comparison · BankPropensity AI{% endblock %}
+{% block content %}
+<div class="breadcrumb">
+  <a href="{{ url_for('main.index') }}">Overview</a><span>/</span>
+  <a href="{{ url_for('main.list_models_page') }}">Models</a><span>/</span>
+  <span>Model evaluation</span>
+</div>
+<div class="page-heading compact">
+  <p class="eyebrow">MODEL LABORATORY / 04</p>
+  <h1>Model evaluation</h1>
+  <p>{{ metadata.filename }} · target <b>{{ metadata.target_column }}</b> · positive class <b>{{ metadata.positive_label }}</b></p>
+</div>
+<section class="champion-card">
+  <div><span class="pill light">VALIDATION-SELECTED CHAMPION · HMAC VERIFIED</span><h2>{{ bundle.champion_name }}</h2><p>Selected using validation ROC-AUC. Test data was held out strictly for final evaluation.</p></div>
+  <div class="champion-score"><small>TEST ROC-AUC</small><strong>{{ '%.3f'|format(bundle.champion_test_metrics.roc_auc) if bundle.champion_test_metrics.roc_auc is not none else 'N/A' }}</strong></div>
+</section>
+
+<section class="panel">
+  <div class="panel-heading"><div><p class="eyebrow">HELD-OUT TEST SET</p><h2>Compare model performance</h2></div><span class="pill">{{ bundle.split.test_rows }} test rows</span></div>
+  <div class="table-wrap">
+    <table class="metrics-table">
+      <caption>Held-out test metrics using validation-selected F1 decision thresholds</caption>
+      <thead>
+        <tr>
+          <th scope="col">Model</th><th scope="col">Accuracy</th><th scope="col">Precision</th><th scope="col">Recall</th>
+          <th scope="col">F1</th><th scope="col">ROC-AUC</th><th scope="col">PR-AUC</th><th scope="col">Threshold</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for name, metrics in bundle.test_metrics.items() %}
+          <tr class="{% if name == bundle.champion_name %}highlight-row{% endif %}">
+            <td><b>{{ name }}</b>{% if name == bundle.champion_name %}<small class="winner-label">CHAMPION</small>{% endif %}</td>
+            {% for key in ['accuracy','precision','recall','f1','roc_auc','pr_auc','threshold'] %}
+              <td>{{ '%.3f'|format(metrics[key]) if metrics[key] is not none else 'N/A' }}</td>
+            {% endfor %}
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="two-column">
+  <article class="panel">
+    <div class="panel-heading"><div><p class="eyebrow">CLASSIFICATION ERROR</p><h2>Champion confusion matrix</h2></div></div>
+    <div class="confusion-grid">
+      <div><small>TRUE NEGATIVE</small><b>{{ bundle.champion_test_metrics.confusion_matrix.tn }}</b></div>
+      <div><small>FALSE POSITIVE</small><b>{{ bundle.champion_test_metrics.confusion_matrix.fp }}</b></div>
+      <div><small>FALSE NEGATIVE</small><b>{{ bundle.champion_test_metrics.confusion_matrix.fn }}</b></div>
+      <div><small>TRUE POSITIVE</small><b>{{ bundle.champion_test_metrics.confusion_matrix.tp }}</b></div>
+    </div>
+  </article>
+  <article class="panel">
+    <div class="panel-heading"><div><p class="eyebrow">PROBABILITY QUALITY</p><h2>Calibration indicators</h2></div></div>
+    <div class="metric-pair"><span>Brier score</span><b>{{ '%.4f'|format(bundle.champion_test_metrics.brier_score) }}</b></div>
+    <div class="metric-pair"><span>Log loss</span><b>{{ '%.4f'|format(bundle.champion_test_metrics.log_loss) }}</b></div>
+    <div class="metric-pair"><span>Balanced accuracy</span><b>{{ '%.3f'|format(bundle.champion_test_metrics.balanced_accuracy) }}</b></div>
+    <div class="metric-pair"><span>Decision threshold</span><b>{{ '%.3f'|format(bundle.champion_test_metrics.threshold) }}</b></div>
+  </article>
+</section>
+
+<section class="panel">
+  <div class="panel-heading"><div><p class="eyebrow">GLOBAL INTERPRETABILITY</p><h2>Important features</h2><p class="panel-subtitle">Importance is normalized across all grouped predictors. Categorical predictors combine one-hot levels and therefore have no single positive or negative direction; numeric linear coefficients are on the standardized scale.</p></div></div>
+  <div class="importance-list">
+    {% for item in bundle.importance_by_model[bundle.champion_name][:15] %}
+      {% set categorical_feature = item.feature_kind == 'categorical' if item.feature_kind is defined else item.feature in bundle.get('categorical_columns', []) %}
+      <div class="importance-row">
+        <span>{{ item.feature }}{% if categorical_feature %} <small>(categorical aggregate)</small>{% endif %}</span>
+        <progress class="importance-progress" max="100" value="{{ item.relative_pct }}" aria-label="{{ item.feature }} share of total importance">{{ '%.1f'|format(item.relative_pct) }}%</progress>
+        <b>{{ '%.1f'|format(item.relative_pct) }}%{% if not categorical_feature and item.direction == 'positive' %} (+){% elif not categorical_feature and item.direction == 'negative' %} (−){% endif %}</b>
+      </div>
+    {% endfor %}
+  </div>
+</section>
+
+{% if can('score') %}
+<section class="panel">
+  <div class="panel-heading"><div><p class="eyebrow">SCORING / 05</p><h2>Use the trained model</h2></div></div>
+  <div class="action-grid">
+    <a class="action-card" href="{{ url_for('main.predict_customer', run_id=run_id) }}"><span>01</span><b>Score one customer</b><small>Guided form or JSON + local explanation</small><strong aria-hidden="true">→</strong></a>
+    <a class="action-card" href="{{ url_for('main.batch_score', run_id=run_id) }}"><span>02</span><b>Batch score customers</b><small>Async background job &amp; CSV download</small><strong aria-hidden="true">→</strong></a>
+  </div>
+</section>
+{% endif %}
+
+<section class="panel">
+  <div class="panel-heading"><div><p class="eyebrow">EXPORT / 06</p><h2>Decision-support reports</h2></div></div>
+  <div class="export-links">
+    <a href="{{ url_for('main.export_pdf_report', run_id=run_id) }}">↓ Download validation report (PDF)</a>
+    <a href="{{ url_for('main.export_metrics_xlsx', run_id=run_id) }}">↓ Download metrics workbook (Excel)</a>
+    <form method="post" class="inline-form" action="{{ url_for('main.enqueue_report_job', run_id=run_id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="idempotency_key" value="{{ report_idempotency_key }}">
+      <input type="hidden" name="format" value="pdf">
+      <button type="submit" class="button secondary">Generate PDF as async job</button>
+    </form>
+  </div>
+</section>
+
+{% if bundle.leakage_warning_columns %}
+  <section class="notice warn-notice"><b>Potential post-outcome leakage fields retained</b><p>{{ bundle.leakage_warning_columns|join(', ') }} may only be known after interaction. Verify availability at scoring time before operational use.</p></section>
+{% endif %}
+{% if bundle.excluded_outcome_columns %}
+  <section class="notice"><b>Potential outcome fields excluded from predictors</b><p>{{ bundle.excluded_outcome_columns|join(', ') }} were excluded to reduce target leakage risk.</p></section>
+{% endif %}
+<section class="notice"><b>Validation boundary &amp; causal disclaimer</b><p>{{ bundle.get('validation_assumptions', 'Single stratified random holdout split. Scores estimate historical propensity, not causal uplift.') }}</p></section>
+
+{% if can('delete') %}
+<section class="panel">
+  <div class="danger-zone compact-danger-zone">
+    <div><b>Delete model run</b><p class="footnote compact-footnote">Deletes this model and its generated export files from the active workspace.</p></div>
+    <form method="post" data-confirm="Delete this model and its generated export files? This cannot be undone." action="{{ url_for('main.delete_model', run_id=run_id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button type="submit" class="button danger-btn">Delete model</button>
+    </form>
+  </div>
+</section>
+{% endif %}
+{% endblock %}

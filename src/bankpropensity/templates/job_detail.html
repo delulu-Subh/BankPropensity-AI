@@ -1,0 +1,46 @@
+{% extends 'base.html' %}
+{% block title %}Job {{ job.id[:8] }} · BankPropensity AI{% endblock %}
+{% block content %}
+<div class="breadcrumb"><a href="{{ url_for('main.jobs_page') }}">Jobs</a><span>/</span><span>{{ job.id[:8] }}</span></div>
+<section class="panel" id="job-status-root" data-status="{{ job.status }}" data-poll-url="{{ url_for('main.api_job_status', job_id=job.id) }}">
+  <div class="panel-heading">
+    <div>
+      <p class="eyebrow">BACKGROUND JOB</p>
+      <h1>{{ job.kind.replace('_', ' ')|title }}</h1>
+      <p class="panel-subtitle">Job ID: {{ job.id }}</p>
+    </div>
+    <span id="job-status-pill" class="pill status-{{ job.status }}">{{ job.status }}</span>
+  </div>
+  <div class="job-progress-wrap">
+    <div class="job-progress-head">
+      <span>Progress</span>
+      <strong id="job-progress-text">{{ job.progress }}%</strong>
+    </div>
+    <progress id="job-progress-bar" class="job-progress" max="100" value="{{ job.progress }}" aria-label="Job progress">{{ job.progress }}%</progress>
+  </div>
+  <div class="metric-pair"><span>Attempts</span><b>{{ job.attempt_count }} / {{ job.max_attempts }}</b></div>
+  <div class="metric-pair"><span>Created</span><b>{{ job.created_at[:19].replace('T', ' ') }} UTC</b></div>
+  {% if job.completed_at %}<div class="metric-pair"><span>Completed</span><b>{{ job.completed_at[:19].replace('T', ' ') }} UTC</b></div>{% endif %}
+
+  <div id="job-result-area" class="job-result-area">
+    {% if job.status == 'succeeded' %}
+      {% if job.result.get('model_run_id') %}
+        <a class="button primary" href="{{ url_for('main.model_detail', run_id=job.result.model_run_id) }}">View trained model ({{ job.result.get('champion_name', 'Champion') }}) →</a>
+      {% elif job.result.get('export_id') %}
+        <a class="button primary" href="{{ url_for('main.download_export', export_id=job.result.export_id) }}">↓ Download {{ job.result.get('download_name', 'export') }}</a>
+        {% if job.result.get('rows_scored') %}<p class="footnote">Scored {{ job.result.rows_scored }} customer rows.</p>{% endif %}
+      {% endif %}
+    {% elif job.status == 'failed' %}
+      <div class="notice warn-notice"><b>Job failed ({{ job.error_code or 'Error' }})</b><p>{{ job.error_message or 'Check server logs using this job ID.' }}</p></div>
+    {% elif job.status in ['queued', 'running'] %}
+      <p class="footnote">Run <code>python -m bankpropensity.worker</code> to execute queued jobs in local development. This page updates automatically.</p>
+      {% if can('cancel_any_job') or (can('cancel_own_job') and job.requested_by == current_user.user_id) %}
+        <form method="post" class="job-cancel-form" action="{{ url_for('main.cancel_job', job_id=job.id) }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button type="submit" class="button danger-btn">Cancel job</button>
+        </form>
+      {% endif %}
+    {% endif %}
+  </div>
+</section>
+{% endblock %}

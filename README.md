@@ -1,0 +1,106 @@
+# BankPropensity AI
+
+**Banking campaign propensity modelling and decision-support workspace**
+
+BankPropensity AI is a Flask application for importing customer campaign datasets, profiling and validating the data, comparing binary classification models, producing customer-level propensity scores, explaining model outputs, and exporting reports. The current application includes login, organization-scoped access control, a database-backed job queue, and signed model-artifact manifests.
+
+The initial modelling task is **bank-product subscription propensity** (for example, term-deposit subscription). It is not a credit-default, creditworthiness, loan-approval, fraud, solvency, or causal-uplift model.
+
+## Main workflow
+
+1. In local loopback SQLite development, the application opens a private local workspace automatically without an administrator password or login page. Remote and production deployments require authenticated user accounts; there is no public self-registration.
+2. An authenticated user uploads a bounded CSV or XLSX file.
+3. The application profiles columns, missingness, duplicate rows, cardinality, and potential identifier, sensitive, or post-outcome leakage fields.
+4. The user selects a binary target, positive class, test fraction, and model settings.
+5. A durable job is queued. A separate worker performs training and records job progress and results.
+6. The user compares a NumPy logistic-regression implementation, scikit-learn logistic regression, and random forest using validation-selected thresholds and held-out test metrics.
+7. The user scores a customer or submits a batch, reviews explanations, and downloads reports.
+
+Model selection uses validation data. The final test partition is reserved for evaluation. Historical classification propensity does not establish incremental campaign impact; causal uplift requires treatment/control data and a suitable causal design.
+
+## Technology
+
+- Python 3.10+; Flask and Werkzeug.
+- Jinja templates, HTML, CSS, and JavaScript.
+- Pandas and NumPy for data handling and the from-scratch logistic regression implementation.
+- scikit-learn for reference logistic regression, random forest, preprocessing, and evaluation metrics.
+- SQLite for local development and tests; PostgreSQL with Row-Level Security for production.
+- Local filesystem storage for single-node development; not suitable for horizontally scaled production without an encrypted object-storage adapter.
+- Redis/Valkey-backed Flask-Limiter for production rate limits.
+- Database-polled background worker for training, batch scoring, and report jobs.
+- joblib model bundles protected by HMAC-SHA256 manifests; this protects artifact integrity only while the signing key and runtime remain trusted.
+- ReportLab PDF reports and openpyxl XLSX exports.
+- Pytest and Ruff for automated testing and linting.
+
+## Local development on Windows PowerShell
+
+From the project root:
+
+```powershell
+python --version
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+python -m pip install -e ".[dev]"
+```
+
+Start the application and worker in **two separate PowerShell terminals**:
+
+```powershell
+python run.py
+```
+
+```powershell
+python -m bankpropensity.worker
+```
+
+Open `http://127.0.0.1:5000` or `http://localhost:5000`. On the first loopback request, the development server creates a private local SQLite workspace and owner identity automatically. Existing active local workspace membership is reused. The bypass is restricted to `BANKPROPENSITY_ENV=development`, SQLite, an unproxied loopback client, and an exact loopback Host; it is disabled for tests and rejected for PostgreSQL or production. Do not bind the development server to a public interface. `python -m bankpropensity.cli bootstrap-dev` remains available when you explicitly want a password-protected development account.
+
+The local artifact signing key is created once at `instance/.artifact-signing-key`. Keep the entire `instance/` directory private and backed up. Do not delete or regenerate this key while retaining model artifacts: existing signed models will no longer verify.
+
+### Import datasets from the previous filesystem-only version
+
+The database-backed release does not automatically register datasets from a prior filesystem-only version. Open the local application once so the loopback-only SQLite workspace is initialized. Retrieve the active local organization and owner IDs without exposing customer data using this read-only command:
+
+```powershell
+python -c "import sqlite3; c=sqlite3.connect('instance/bankpropensity.db'); print('Organizations:', c.execute('SELECT id,name,slug FROM organizations').fetchall()); print('Users:', c.execute('SELECT id,email,display_name FROM users WHERE is_active=1').fetchall())"
+```
+
+Run the importer first without `--apply` using the intended local organization and user IDs:
+
+```powershell
+python scripts/import_legacy_datasets.py --instance instance --org-id "<organization-uuid>" --user-id "<user-uuid>"
+```
+
+After checking the report, add `--apply` to back up legacy metadata, rebuild privacy-preserving profiles, and register the existing CSV files in the selected organization. The script does not delete dataset files. Legacy model bundles remain on disk but are not automatically imported because joblib uses pickle deserialization; retrain from the imported datasets in this release.
+
+## Tests and quality checks
+
+```powershell
+python -m pytest -q
+python -m ruff check src tests scripts
+python -m compileall -q src tests scripts run.py wsgi.py
+python -m bankpropensity.cli migrate --dry-run
+```
+
+The dependency audit runs in CI with `pip-audit`. A passing local test suite does not establish PostgreSQL RLS correctness, Redis failover, browser compatibility, or production capacity.
+
+## Production boundary
+
+Production startup fails closed unless configured with a secret-manager-provided Flask secret, a separate artifact-signing key, HTTPS-secure cookies, PostgreSQL, Redis/Valkey, and the `psycopg-pool` production extra. Use a TLS-terminating trusted reverse proxy and set the exact `BANKPROPENSITY_TRUSTED_PROXIES` hop count. Only trust forwarded client IP and scheme headers; forwarded host is not trusted by the application.
+
+Run database migrations with a separate PostgreSQL superuser/migration DSN (`BANKPROPENSITY_ADMIN_DATABASE_URL`) because migration 0003 provisions the isolated `NOLOGIN BYPASSRLS` function-owner role. Use that DSN only for migration/provisioning commands; never expose it to web or worker. At startup, the application verifies the web login is a non-owner, `NOSUPERUSER`, `NOBYPASSRLS` member of `bankpropensity_runtime`, cannot execute global queue functions, and cannot create objects in `public`. The worker uses a separate `BANKPROPENSITY_WORKER_DATABASE_URL` login inheriting `bankpropensity_worker_runtime`; it can claim/recover jobs but cannot perform administrative idempotency purges. Both application logins are checked at startup and must remain `NOBYPASSRLS` and non-owners of tenant tables.
+
+The included Docker Compose file is a reference single-node stack. Configure TLS termination, PostgreSQL roles, persistent encrypted storage, backups, restore testing, monitoring, and operational alerts before using sensitive customer data. The current filesystem artifact store does not support multi-replica deployment safely.
+
+## Known limitations
+
+- PostgreSQL RLS, role separation, migration execution, connection pooling and queue-function grants must be tested against a real PostgreSQL instance using the required superuser migration role, restricted web role and restricted worker role. The runtime performs fail-closed checks on these role attributes at startup.
+- Redis rate-limit outage behaviour must be validated against a real Redis/Valkey service.
+- Browser E2E and sustained load tests must be run in CI/staging; the included lightweight smoke test is not a 100,000-concurrent-user benchmark.
+- Local filesystem artifact storage is single-node only. Use encrypted tenant-aware object storage before horizontal scaling.
+- joblib/pickle deserialization remains a trust boundary. HMAC verification does not protect against compromise of the signing key or runtime.
+- SSO, MFA, self-service password reset, temporal validation, drift monitoring, and subgroup fairness diagnostics are not currently implemented.
+- Propensity predictions estimate historical association, not causal uplift or treatment effect. They must not be the sole basis for consequential financial decisions.
+
+Use synthetic or appropriately de-identified data during development. Before operational use, establish lawful data processing, data minimization, retention/deletion, encryption, backup and restore, model governance, fairness assessment, and meaningful human oversight.
