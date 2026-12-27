@@ -2,4 +2,4 @@
 -r requirements.txt
 pytest>=8.0,<10
 ruff>=0.5,<1
-pip-audit>=2.7,<3
+pip-audit>=2.10.1,<3
