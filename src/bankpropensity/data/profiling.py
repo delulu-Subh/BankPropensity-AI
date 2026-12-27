@@ -115,7 +115,8 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
         if sensitive_field:
             warnings.append(
                 f"'{column_name}' may contain sensitive or protected information. Review legal "
-                "basis, fairness implications, and whether it is appropriate to use before modelling."
+                "basis, fairness implications, and whether it is appropriate "
+                "to use before modelling."
             )
         if identifier_field:
             warnings.append(
