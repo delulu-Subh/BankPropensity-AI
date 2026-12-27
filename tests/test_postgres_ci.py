@@ -148,3 +148,14 @@ def test_postgres_tenant_rls_and_worker_role_separation():
             )
             admin.execute("DELETE FROM users WHERE id IN (%s, %s)", (user_a, user_b))
             admin.execute("DELETE FROM organizations WHERE id IN (%s, %s)", (org_a, org_b))
+
+
+def test_postgres_model_run_deleting_status_is_allowed_by_schema():
+    with psycopg.connect(ADMIN_DSN) as admin:
+        row = admin.execute(
+            "SELECT pg_get_constraintdef(oid) FROM pg_constraint "
+            "WHERE conrelid = 'model_runs'::regclass "
+            "AND conname = 'model_runs_status_check'"
+        ).fetchone()
+    assert row is not None
+    assert 'deleting' in row[0]
