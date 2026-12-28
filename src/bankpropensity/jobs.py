@@ -1084,9 +1084,10 @@ def reconcile_deleting_resources(
             continue
         with db.transaction(org_id=org_id, immediate=True) as session:
             session.execute(
-                "UPDATE model_runs SET status = 'deleted' WHERE organization_id = ? "
+                "UPDATE model_runs SET status = 'deleted', is_promoted = ?, "
+                "promoted_at = NULL, promoted_by = NULL WHERE organization_id = ? "
                 "AND dataset_id = ? AND status = 'deleting'",
-                (org_id, dataset_id),
+                (False if db.backend == "postgres" else 0, org_id, dataset_id),
             )
             session.execute(
                 "UPDATE datasets SET status = 'deleted' WHERE organization_id = ? "
@@ -1135,9 +1136,10 @@ def reconcile_deleting_resources(
             continue
         with db.transaction(org_id=org_id, immediate=True) as session:
             session.execute(
-                "UPDATE model_runs SET status = 'deleted' WHERE organization_id = ? "
+                "UPDATE model_runs SET status = 'deleted', is_promoted = ?, "
+                "promoted_at = NULL, promoted_by = NULL WHERE organization_id = ? "
                 "AND id = ? AND status = 'deleting'",
-                (org_id, run_id),
+                (False if db.backend == "postgres" else 0, org_id, run_id),
             )
         reconciled += 1
     return reconciled
