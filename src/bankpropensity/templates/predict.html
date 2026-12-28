@@ -110,6 +110,12 @@
       {% endfor %}
       <p class="explain-caveat">{{ result.caveat }}</p>
       {% endif %}
+      {% if result.get('missing_input_columns') %}
+        <div class="notice compact-notice warn-notice">
+          <b>Some trained features were left blank</b>
+          <p>The fitted training-time imputers supplied values for: {{ result.missing_input_columns|join(', ') }}. Review this prediction with that limitation in mind.</p>
+        </div>
+      {% endif %}
     {% else %}
       <div class="empty-inline"><b>No prediction generated yet.</b><p>Adjust the prefilled training-reference attributes and submit to inspect the task-specific prediction.</p></div>
     {% endif %}
