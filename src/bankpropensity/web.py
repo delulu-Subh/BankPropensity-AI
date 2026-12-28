@@ -515,9 +515,20 @@ def readiness():
         checks["database"] = "unavailable"
 
     if current_app.config.get("REQUIRE_WORKER_HEARTBEAT", False):
-        checks["worker"] = (
-            "ok" if worker_heartbeat_is_fresh(max_age_seconds=90) else "stale_or_missing"
-        )
+        if _db().backend == "postgres":
+            try:
+                with _db().transaction() as session:
+                    fresh = bool(
+                        session.scalar("SELECT worker_heartbeat_is_fresh(?)", (90,))
+                    )
+                checks["worker"] = "ok" if fresh else "stale_or_missing"
+            except Exception:
+                current_app.logger.exception("Shared worker-heartbeat readiness check failed.")
+                checks["worker"] = "unavailable"
+        else:
+            checks["worker"] = (
+                "ok" if worker_heartbeat_is_fresh(max_age_seconds=90) else "stale_or_missing"
+            )
 
     if current_app.config.get("ENVIRONMENT") == "production":
         try:
@@ -2124,7 +2135,8 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         GUEST_ACCESS_ENABLED=os.environ.get("BANKPROPENSITY_GUEST_ACCESS", "0") == "1",
         GUEST_ACTIVITY_TOUCH_INTERVAL_SECONDS=300,
         REQUIRE_WORKER_HEARTBEAT=(
-            os.environ.get("BANKPROPENSITY_REQUIRE_WORKER_HEARTBEAT", "0") == "1"
+            environment == "production"
+            or os.environ.get("BANKPROPENSITY_REQUIRE_WORKER_HEARTBEAT", "0") == "1"
         ),
         REQUIRE_FEATURE_AVAILABILITY_ATTESTATION=environment in {"production", "demo"},
         DATABASE_POOL_REQUIRED=environment == "production",
