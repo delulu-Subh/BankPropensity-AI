@@ -857,6 +857,21 @@ def _render_dataset_detail(
 ) -> tuple[str, int]:
     metadata = dataset_row["metadata"]
     profile = metadata.get("profile") or {}
+    form_values = form_values or {}
+    profile_columns = profile.get("columns") or []
+    selected_target = form_values.get("target_column") or (
+        (profile.get("automl") or {}).get("recommended_target")
+    )
+    feature_options = [
+        item for item in profile_columns
+        if isinstance(item, dict) and str(item.get("name", "")) != str(selected_target or "")
+    ]
+    selected_features = form_values.get("include_columns")
+    if selected_features is None:
+        selected_features = [
+            str(item["name"]) for item in feature_options
+            if not item.get("sensitive")
+        ]
     # Use precomputed binary_targets from metadata so GET never reloads the full CSV.
     target_options = profile.get("binary_targets")
     if target_options is None:
@@ -909,7 +924,9 @@ def _render_dataset_detail(
             target_options=target_options or [],
             training_options=training_options,
             recommended_target=recommended_target,
-            form_values=form_values or {},
+            form_values=form_values,
+            feature_options=feature_options,
+            selected_features=selected_features,
             idempotency_key=secrets.token_hex(16),
         ),
         status_code,
@@ -1047,6 +1064,34 @@ def train_dataset(dataset_id: str):
     confirm_alt = request.form.get("confirm_alternative_target") == "yes"
     idempotency_key = request.form.get("idempotency_key") or request.headers.get("Idempotency-Key")
     exclude_columns = [c.strip() for c in request.form.getlist("exclude_columns") if c.strip()]
+    profile_columns = [
+        item for item in (profile.get("columns") or []) if isinstance(item, dict)
+    ]
+    profile_names = {str(item.get("name")) for item in profile_columns if item.get("name")}
+    feature_selection_enabled = request.form.get("feature_selection_enabled") == "1"
+    include_columns = list(dict.fromkeys(
+        str(column).strip()
+        for column in request.form.getlist("include_columns")
+        if str(column).strip()
+    ))
+    if feature_selection_enabled:
+        unknown_features = sorted(set(include_columns) - profile_names)
+        if unknown_features:
+            flash("The feature selection contains unknown dataset columns. Reload the dataset profile.", "error")
+            return _render_dataset_detail(dataset_row, status_code=400)
+        selected_features = set(include_columns) - {target_column}
+        exclude_columns.extend(sorted((profile_names - {target_column}) - selected_features))
+    allow_sensitive_features = request.form.get("allow_sensitive_features") == "yes"
+    sensitive_feature_justification = request.form.get(
+        "sensitive_feature_justification", ""
+    ).strip()
+    sensitive_columns = {
+        str(item["name"]) for item in profile_columns if item.get("sensitive")
+    }
+    selected_sensitive_columns = sorted(sensitive_columns.intersection(include_columns))
+    feature_availability_confirmed = (
+        request.form.get("confirm_feature_availability") == "yes"
+    )
     automl_assessment = profile.get("automl") or {}
     selected_target_assessment = next(
         (
@@ -1090,6 +1135,10 @@ def train_dataset(dataset_id: str):
         "false_negative_cost": false_negative_cost_raw,
         "subgroup_column": subgroup_column or "",
         "confirm_alternative_target": confirm_alt,
+        "include_columns": include_columns,
+        "allow_sensitive_features": allow_sensitive_features,
+        "sensitive_feature_justification": sensitive_feature_justification,
+        "confirm_feature_availability": feature_availability_confirmed,
     }
 
     try:
@@ -1130,6 +1179,21 @@ def train_dataset(dataset_id: str):
     if not target_column or not task_supported:
         flash(
             "Select a supported binary, multiclass, or regression target candidate.",
+            "error",
+        )
+        return _render_dataset_detail(dataset_row, form_values=form_values, status_code=400)
+    if allow_sensitive_features and selected_sensitive_columns and len(sensitive_feature_justification) < 30:
+        flash(
+            "Including sensitive attributes requires a documented justification of at least 30 characters.",
+            "error",
+        )
+        return _render_dataset_detail(dataset_row, form_values=form_values, status_code=400)
+    if (
+        current_app.config.get("REQUIRE_FEATURE_AVAILABILITY_ATTESTATION", False)
+        and not feature_availability_confirmed
+    ):
+        flash(
+            "Confirm that every selected predictor is available at the intended prediction time before training.",
             "error",
         )
         return _render_dataset_detail(dataset_row, form_values=form_values, status_code=400)
@@ -1205,6 +1269,17 @@ def train_dataset(dataset_id: str):
                 "false_positive_cost": false_positive_cost,
                 "false_negative_cost": false_negative_cost,
                 "subgroup_column": subgroup_column,
+                "allow_sensitive_features": bool(
+                    allow_sensitive_features and selected_sensitive_columns
+                ),
+                "sensitive_feature_justification": (
+                    sensitive_feature_justification
+                    if allow_sensitive_features and selected_sensitive_columns
+                    else ""
+                ),
+                "selected_features": sorted(set(include_columns)),
+                "selected_sensitive_features": selected_sensitive_columns,
+                "confirm_feature_availability": feature_availability_confirmed,
             },
             idempotency_key=idempotency_key,
             request_id=g.request_id,
