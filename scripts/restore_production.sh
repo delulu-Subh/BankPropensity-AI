@@ -2,6 +2,7 @@
 # Restore an encrypted backup into a NEW empty database and a DIFFERENT object bucket/prefix.
 set -Eeuo pipefail
 umask 077
+script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
 : "${BANKPROPENSITY_RESTORE_DATABASE_URL:?Set a dedicated, empty restore database URL}"
 : "${BANKPROPENSITY_BACKUP_DIR:?Set BANKPROPENSITY_BACKUP_DIR to one encrypted backup directory}"
@@ -94,9 +95,9 @@ restore_root="$BANKPROPENSITY_RESTORE_INSTANCE"
   exit 1
 }
 mkdir -m 0700 -p "$restore_root"
-python3 /app/scripts/safe_extract_tar.py "$work/storage-cache.tar" "$restore_root"
+python3 "$script_dir/safe_extract_tar.py" "$work/storage-cache.tar" "$restore_root"
 mkdir -m 0700 "$work/restore-object-storage"
-python3 /app/scripts/safe_extract_tar.py \
+python3 "$script_dir/safe_extract_tar.py" \
   "$work/object-storage.tar" "$work/restore-object-storage"
 aws "${restore_aws_args[@]}" s3 sync --only-show-errors "$work/restore-object-storage/" "$target_uri/"
 
