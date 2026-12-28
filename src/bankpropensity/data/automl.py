@@ -95,6 +95,16 @@ def _target_name_score(name: str, task_type: str) -> int:
     if task_type == "regression" and normalized in _REGRESSION_TARGET_NAMES:
         return 40
     tokens = set(re.findall(r"[a-z0-9]+", str(name).lower()))
+    if task_type == "multiclass_classification" and tokens & {
+        "class",
+        "grade",
+        "tier",
+        "segment",
+        "category",
+        "status",
+        "level",
+    }:
+        return 22
     return 22 if tokens & _TARGET_WORDS else 0
 
 
