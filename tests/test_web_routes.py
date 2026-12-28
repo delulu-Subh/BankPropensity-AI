@@ -1,5 +1,6 @@
 """Authenticated route and async background-job workflow tests."""
 
+import json
 import re
 import time
 from datetime import datetime, timedelta, timezone
@@ -9,8 +10,12 @@ import pytest
 
 pytest.importorskip("flask")
 
+import bankpropensity.jobs as jobs_module
 from bankpropensity.auth import create_organization, provision_user
-from bankpropensity.jobs import cleanup_expired_guest_workspaces
+from bankpropensity.jobs import (
+    cleanup_expired_guest_workspaces,
+    reconcile_deleting_resources,
+)
 from bankpropensity.storage import Storage
 from bankpropensity.web import create_app
 from bankpropensity.worker import run_worker_loop
@@ -630,3 +635,184 @@ def test_dataset_training_picker_supports_multiclass_and_regression_targets(tmp_
     assert 'data-recommended-target="revenue"' in regression_html
     assert 'id="positive-label-field" hidden' in regression_html
 
+
+
+def test_ambiguous_binary_targets_require_manual_business_selection(tmp_path):
+    import numpy as np
+    import pandas as pd
+
+    app, _org, _user = _make_app_and_user(tmp_path, csrf_enabled=False)
+    client = _login(app.test_client())
+    rng = np.random.default_rng(712)
+    rows = 900
+    frame = pd.DataFrame(
+        {
+            "default": np.where(rng.random(rows) < 0.08, "yes", "no"),
+            "y": np.where(rng.random(rows) < 0.13, "yes", "no"),
+            "balance": rng.normal(1200, 450, rows),
+        }
+    )
+    uploaded = client.post(
+        "/datasets/upload",
+        data={"file": (BytesIO(frame.to_csv(index=False).encode()), "bank-targets.csv")},
+        content_type="multipart/form-data",
+    )
+    assert uploaded.status_code == 302
+    dataset_id = uploaded.headers["Location"].rstrip("/").split("/")[-1]
+    profile_page = client.get(uploaded.headers["Location"])
+    html = profile_page.get_data(as_text=True)
+    assert "Multiple plausible prediction targets" in html
+    assert 'data-recommended-target=""' in html
+    assert 'value="default"' in html
+    assert 'value="y"' in html
+
+    queued = client.post(
+        f"/datasets/{dataset_id}/train",
+        data={
+            "target_column": "y",
+            "positive_label": "yes",
+            "test_size": "0.2",
+            "scratch_epochs": "200",
+            "rf_estimators": "25",
+            "feature_selection_enabled": "1",
+            "include_columns": ["default", "balance"],
+        },
+    )
+    assert queued.status_code == 302
+    job_id = queued.headers["Location"].rstrip("/").split("/")[-1]
+    job = client.get(f"/api/v1/jobs/{job_id}").get_json()
+    assert job["status"] == "queued"
+    with app.extensions["db"].transaction() as session:
+        row = session.fetchone("SELECT payload FROM jobs WHERE id = ?", (job_id,))
+    payload = json.loads(row["payload"])
+    assert payload["target_column"] == "y"
+
+
+def test_sensitive_feature_override_requires_justification_and_is_recorded(tmp_path):
+    app, _org, _user = _make_app_and_user(tmp_path, csrf_enabled=False)
+    client = _login(app.test_client())
+    uploaded = client.post(
+        "/datasets/upload",
+        data={"file": (BytesIO(sample_csv()), "sensitive-features.csv")},
+        content_type="multipart/form-data",
+    )
+    dataset_id = uploaded.headers["Location"].rstrip("/").split("/")[-1]
+    profile_page = client.get(uploaded.headers["Location"])
+    html = profile_page.get_data(as_text=True)
+    age_checkbox = re.search(
+        r'<input type="checkbox" name="include_columns" value="age"([^>]*)>',
+        html,
+    )
+    assert age_checkbox
+    assert "checked" not in age_checkbox.group(1)
+
+    base_form = {
+        "target_column": "subscribed",
+        "positive_label": "yes",
+        "test_size": "0.2",
+        "scratch_epochs": "200",
+        "rf_estimators": "25",
+        "feature_selection_enabled": "1",
+        "include_columns": ["age", "balance", "job", "housing_loan"],
+        "allow_sensitive_features": "yes",
+    }
+    rejected = client.post(f"/datasets/{dataset_id}/train", data=base_form)
+    assert rejected.status_code == 400
+    assert b"documented justification" in rejected.data
+
+    accepted = client.post(
+        f"/datasets/{dataset_id}/train",
+        data={
+            **base_form,
+            "sensitive_feature_justification": (
+                "Approved research purpose with necessity, access limitation and safeguards."
+            ),
+        },
+    )
+    assert accepted.status_code == 302
+    job_id = accepted.headers["Location"].rstrip("/").split("/")[-1]
+    store = Storage(tmp_path, signing_key=app.config["ARTIFACT_SIGNING_KEY"])
+    assert run_worker_loop(app.extensions["db"], store, once=True) == 1
+    job = client.get(f"/api/v1/jobs/{job_id}").get_json()
+    assert job["status"] == "succeeded"
+    run_id = job["result"]["model_run_id"]
+    with app.extensions["db"].transaction() as session:
+        model = session.fetchone("SELECT metadata FROM model_runs WHERE id = ?", (run_id,))
+    metadata = json.loads(model["metadata"])
+    governance = metadata["feature_governance"]
+    assert "age" in governance["included_sensitive_columns"]
+    assert "age" not in governance["excluded_sensitive_columns"]
+    assert "Approved research purpose" in governance["sensitive_feature_justification"]
+    assert metadata["data_lineage"]["dataset_sha256"]
+    assert metadata["reproducibility"]["scikit_learn_version"]
+    assert metadata["model_version"] == run_id
+
+
+def test_transient_training_failure_is_requeued_then_succeeds(tmp_path, monkeypatch):
+    app, _org, _user = _make_app_and_user(tmp_path, csrf_enabled=False)
+    client = _login(app.test_client())
+    store = Storage(tmp_path, signing_key=app.config["ARTIFACT_SIGNING_KEY"])
+    uploaded = client.post(
+        "/datasets/upload",
+        data={"file": (BytesIO(sample_csv()), "retry.csv")},
+        content_type="multipart/form-data",
+    )
+    dataset_id = uploaded.headers["Location"].rstrip("/").split("/")[-1]
+    queued = client.post(
+        f"/datasets/{dataset_id}/train",
+        data={
+            "target_column": "subscribed",
+            "positive_label": "yes",
+            "test_size": "0.2",
+            "scratch_epochs": "200",
+            "rf_estimators": "25",
+        },
+    )
+    job_id = queued.headers["Location"].rstrip("/").split("/")[-1]
+    original_train_models = jobs_module.train_models
+    calls = {"count": 0}
+
+    def fail_once(*args, **kwargs):
+        calls["count"] += 1
+        if calls["count"] == 1:
+            raise TimeoutError("temporary model-service timeout")
+        return original_train_models(*args, **kwargs)
+
+    monkeypatch.setattr(jobs_module, "train_models", fail_once)
+    assert run_worker_loop(app.extensions["db"], store, once=True) == 1
+    pending = client.get(f"/api/v1/jobs/{job_id}").get_json()
+    assert pending["status"] == "queued"
+    assert pending["attempt_count"] == 1
+    assert pending["error_code"] == "transient_error"
+
+    assert run_worker_loop(app.extensions["db"], store, once=True) == 1
+    completed = client.get(f"/api/v1/jobs/{job_id}").get_json()
+    assert completed["status"] == "succeeded"
+    assert completed["attempt_count"] == 2
+    assert calls["count"] == 2
+
+
+def test_deleting_dataset_is_reconciled_after_interrupted_storage_cleanup(tmp_path):
+    app, _org, _user = _make_app_and_user(tmp_path, csrf_enabled=False)
+    client = _login(app.test_client())
+    store = Storage(tmp_path, signing_key=app.config["ARTIFACT_SIGNING_KEY"])
+    uploaded = client.post(
+        "/datasets/upload",
+        data={"file": (BytesIO(sample_csv()), "interrupted-delete.csv")},
+        content_type="multipart/form-data",
+    )
+    dataset_id = uploaded.headers["Location"].rstrip("/").split("/")[-1]
+    assert store.dataset_dir(dataset_id).is_dir()
+    with app.extensions["db"].transaction(immediate=True) as session:
+        session.execute(
+            "UPDATE datasets SET status = 'deleting' WHERE id = ?",
+            (dataset_id,),
+        )
+
+    reconciled = reconcile_deleting_resources(app.extensions["db"], store)
+
+    assert reconciled == 1
+    assert not store.dataset_dir(dataset_id).exists()
+    with app.extensions["db"].transaction() as session:
+        row = session.fetchone("SELECT status FROM datasets WHERE id = ?", (dataset_id,))
+    assert row["status"] == "deleted"
