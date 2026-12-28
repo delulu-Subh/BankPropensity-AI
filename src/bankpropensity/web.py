@@ -1098,11 +1098,14 @@ def train_dataset(dataset_id: str):
     sensitive_columns = {
         str(item["name"]) for item in profile_columns if item.get("sensitive")
     }
-    selected_sensitive_columns = sorted(sensitive_columns.intersection(include_columns))
+    selected_feature_columns = sorted(set(include_columns) - {target_column})
+    selected_sensitive_columns = sorted(
+        sensitive_columns.intersection(selected_feature_columns)
+    )
     allowed_availability_states = {"unknown", "available_before_prediction", "post_event"}
     feature_availability = {
         column: request.form.get(f"feature_availability__{column}", "unknown")
-        for column in include_columns
+        for column in selected_feature_columns
     }
     invalid_availability = {
         column: state for column, state in feature_availability.items()
@@ -1313,7 +1316,7 @@ def train_dataset(dataset_id: str):
                     if allow_sensitive_features and selected_sensitive_columns
                     else ""
                 ),
-                "selected_features": sorted(set(include_columns)),
+                "selected_features": selected_feature_columns,
                 "selected_sensitive_features": selected_sensitive_columns,
                 "confirm_feature_availability": feature_availability_confirmed,
                 "feature_availability": feature_availability,
