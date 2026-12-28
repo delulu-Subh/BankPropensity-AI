@@ -94,6 +94,8 @@ def _psi(expected_counts: list[int], actual_counts: list[int]) -> float:
     actual = np.asarray(actual_counts, dtype=float)
     if expected.size != actual.size or expected.size == 0:
         return 0.0
+    if np.array_equal(expected, actual):
+        return 0.0
     expected = (expected + _EPSILON) / (expected.sum() + _EPSILON * expected.size)
     actual = (actual + _EPSILON) / (actual.sum() + _EPSILON * actual.size)
     score = float(np.sum((actual - expected) * np.log(actual / expected)))
