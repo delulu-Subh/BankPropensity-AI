@@ -873,12 +873,16 @@ def _render_dataset_detail(
                     )
         except FileNotFoundError:
             target_options = []
-    automl_assessment = profile.get("automl") or {}
-    recommended_target = (
-        automl_assessment.get("recommended_target")
-        if automl_assessment.get("training_supported")
-        else None
-    ) or _recommended_target(target_options)
+    automl_assessment = profile.get("automl")
+    if automl_assessment:
+        recommended_target = (
+            automl_assessment.get("recommended_target")
+            if automl_assessment.get("training_supported")
+            else None
+        )
+    else:
+        # Preserve the legacy heuristic for datasets profiled before AutoML metadata.
+        recommended_target = _recommended_target(target_options)
     return (
         render_template(
             "dataset.html",
