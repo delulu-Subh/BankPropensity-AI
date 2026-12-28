@@ -511,6 +511,9 @@ def test_subgroup_diagnostics_exclude_subgroup_from_predictors():
     assert bundle["subgroup_column"] == "region"
     assert len(bundle["subgroup_metrics"]) == 3
     assert all(item["rows"] >= 20 for item in bundle["subgroup_metrics"])
+    assert bundle["fairness_summary"]["group_count"] == 3
+    assert 0 <= bundle["fairness_summary"]["selection_rate_ratio"] <= 1
+    assert 0 <= bundle["fairness_summary"]["selection_rate_gap"] <= 1
 
 
 def test_classification_metrics_include_reliability_diagnostics():
