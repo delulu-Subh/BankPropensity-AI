@@ -399,7 +399,10 @@ def build_automl_assessment(
         model_recommendations = [
             {
                 "name": "Logistic Regression (from scratch)",
-                "reason": "Fast, interpretable baseline trained with the project's NumPy implementation.",
+                "reason": (
+                    "Fast, interpretable baseline trained with the project's NumPy "
+                    "implementation."
+                ),
             },
             {
                 "name": "Logistic Regression (reference)",
@@ -414,7 +417,10 @@ def build_automl_assessment(
         model_recommendations = [
             {
                 "name": "Multinomial Logistic Regression",
-                "reason": "Interpretable linear baseline with a probability distribution across all classes.",
+                "reason": (
+                    "Interpretable linear baseline with a probability distribution "
+                    "across all classes."
+                ),
             },
             {
                 "name": "Random Forest Classifier",
