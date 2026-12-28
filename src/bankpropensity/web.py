@@ -151,6 +151,18 @@ def _recommended_target(target_options: list[dict[str, Any]]) -> str | None:
     return None
 
 
+
+def _training_recommended_target(
+    automl_assessment: dict[str, Any],
+    target_options: list[dict[str, Any]],
+) -> str | None:
+    """Use legacy name heuristics only when a stored profile has no AutoML assessment."""
+    if automl_assessment:
+        recommended = automl_assessment.get("recommended_target")
+        return str(recommended) if recommended else None
+    return _recommended_target(target_options)
+
+
 def _safe_next_url(target: str | None) -> str:
     if not target:
         return url_for("main.index")
@@ -1134,10 +1146,9 @@ def train_dataset(dataset_id: str):
         )
         return _render_dataset_detail(dataset_row, form_values=form_values, status_code=400)
     if task_type == "binary_classification":
-        recommended_target = (
-            automl_assessment.get("recommended_target")
-            if automl_assessment.get("problem_type") == "binary_classification"
-            else _recommended_target(target_options)
+        recommended_target = _training_recommended_target(
+            automl_assessment,
+            target_options,
         )
         if recommended_target and target_column != recommended_target and not confirm_alt:
             flash(
