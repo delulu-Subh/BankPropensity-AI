@@ -10,7 +10,7 @@
   <p>Upload a CSV or Excel file to queue a durable background scoring job. You can track progress and download the sanitized CSV once complete.</p>
 </div>
 <section class="upload-panel narrow">
-  <div class="panel-heading"><div><p class="eyebrow">ACTIVE MODEL</p><h2>{{ bundle.champion_name }}</h2><p class="panel-subtitle">Target: {{ bundle.target_column }} · Positive class: {{ bundle.positive_label }}</p></div></div>
+  <div class="panel-heading"><div><p class="eyebrow">ACTIVE MODEL</p><h2>{{ bundle.champion_name }}</h2><p class="panel-subtitle">Target: {{ bundle.target_column }} · Task: {{ bundle.get('task_type', 'binary_classification')|replace('_', ' ')|title }}{% if bundle.get('task_type', 'binary_classification') == 'binary_classification' %} · Positive class: {{ bundle.positive_label }}{% endif %}</p></div></div>
   <form method="post" enctype="multipart/form-data">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <input type="hidden" name="idempotency_key" value="{{ idempotency_key }}">
@@ -29,6 +29,6 @@
 <section class="panel">
   <h2>Required input columns</h2>
   <div class="chips">{% for column in bundle.input_columns %}<span>{{ column }}</span>{% endfor %}</div>
-  <p class="footnote">Additional columns are preserved in the exported CSV. Formula-like text is neutralized for spreadsheet safety.</p>
+  <p class="footnote">Additional columns are preserved in the exported CSV. Formula-like text is neutralized for spreadsheet safety. Multiclass exports include predicted class, confidence, and per-class probabilities; regression exports include the predicted numeric value.</p>
 </section>
 {% endblock %}
