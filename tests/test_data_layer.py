@@ -183,7 +183,7 @@ def test_automl_recommends_binary_target_and_excludes_high_confidence_leakage():
     )
 
 
-def test_automl_detects_regression_and_multiclass_without_claiming_support():
+def test_automl_detects_supported_regression_and_multiclass_targets():
     regression_frame = pd.DataFrame(
         {
             "account_age": [index % 35 for index in range(200)],
@@ -194,7 +194,7 @@ def test_automl_detects_regression_and_multiclass_without_claiming_support():
 
     assert regression["problem_type"] == "regression"
     assert regression["recommended_target"] == "revenue"
-    assert regression["training_supported"] is False
+    assert regression["training_supported"] is True
 
     multiclass_frame = pd.DataFrame(
         {
@@ -206,5 +206,11 @@ def test_automl_detects_regression_and_multiclass_without_claiming_support():
 
     assert multiclass["problem_type"] == "multiclass_classification"
     assert multiclass["recommended_target"] == "risk_grade"
-    assert multiclass["training_supported"] is False
+    assert multiclass["training_supported"] is True
+    candidate = next(
+        item
+        for item in multiclass["target_candidates"]
+        if item["name"] == "risk_grade"
+    )
+    assert candidate["classes"] == ["high", "low", "medium"]
 
