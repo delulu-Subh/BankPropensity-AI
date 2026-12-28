@@ -63,9 +63,12 @@ def test_binary_batch_scoring_imputes_absent_trained_feature_and_discloses_it():
     from bankpropensity.modeling.trainer import score_frame
 
     bundle = _binary_bundle()
+    progress = []
     scored = score_frame(
         bundle,
         pd.DataFrame({"balance": [500.0, 2_500.0, 4_500.0], "external_note": ["a", "b", "c"]}),
+        chunk_rows=2,
+        progress_callback=progress.append,
     )
 
     assert len(scored) == 3
@@ -74,18 +77,26 @@ def test_binary_batch_scoring_imputes_absent_trained_feature_and_discloses_it():
     assert scored["propensity_probability"].between(0, 1).all()
     assert scored.attrs["missing_input_columns"] == ["age"]
     assert scored["external_note"].tolist() == ["a", "b", "c"]
+    assert progress == [66, 100]
 
 
 def test_regression_batch_scoring_imputes_absent_trained_feature():
     from bankpropensity.modeling.trainer import score_frame
 
     bundle = _regression_bundle()
-    scored = score_frame(bundle, pd.DataFrame({"balance": [500.0, 2_500.0]}))
+    progress = []
+    scored = score_frame(
+        bundle,
+        pd.DataFrame({"balance": [500.0, 2_500.0]}),
+        chunk_rows=1,
+        progress_callback=progress.append,
+    )
 
     assert len(scored) == 2
     assert scored["age"].isna().all()
     assert np.isfinite(scored["predicted_value"]).all()
     assert scored.attrs["missing_input_columns"] == ["age"]
+    assert progress == [50, 100]
 
 
 def test_scoring_rejects_files_with_no_trained_predictor_columns():
@@ -100,3 +111,13 @@ def test_scoring_rejects_empty_input_frames():
 
     with pytest.raises(ValueError, match="contains no records"):
         score_frame(_binary_bundle(), pd.DataFrame(columns=["age", "balance"]))
+
+
+
+def test_scoring_rejects_invalid_chunk_sizes():
+    from bankpropensity.modeling.preprocessing import resolve_scoring_chunk_rows
+
+    with pytest.raises(ValueError, match="between 1 and 20,000"):
+        resolve_scoring_chunk_rows(0)
+    with pytest.raises(ValueError, match="between 1 and 20,000"):
+        resolve_scoring_chunk_rows(20_001)
