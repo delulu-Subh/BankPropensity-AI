@@ -433,7 +433,7 @@ def _execute_job_inner(
                             requested_by,
                             bundle["champion_name"],
                             str(payload["target_column"]),
-                            str(payload["positive_label"]),
+                            str(payload.get("positive_label") or ""),
                             f"models/{run_id}/model.joblib",
                             artifact_sha,
                             json_dumps(metadata),
