@@ -17,7 +17,9 @@ EXCEL_EPOCH = datetime(1899, 12, 30, tzinfo=UTC)
 _YYYYMMDD = re.compile(r"^\d{8}$")
 _NUMERIC_TEXT = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$")
 _NUMERIC_DATE_PARTS = re.compile(
-    r"^(\d{1,4})([-/.])(\d{1,2})\\2(\d{1,4})(?:[ T](.*))?$"
+    r"^(?P<first>\d{1,4})(?P<separator>[-/.])"
+    r"(?P<second>\d{1,2})(?P=separator)(?P<third>\d{1,4})"
+    r"(?:[ T](?P<time>.*))?$"
 )
 
 
@@ -27,7 +29,13 @@ def _parse_unambiguous_numeric_date(text: str) -> datetime | None:
     if not match:
         return None
 
-    first, separator, second, third, time_text = match.groups()
+    first, separator, second, third, time_text = (
+        match.group("first"),
+        match.group("separator"),
+        match.group("second"),
+        match.group("third"),
+        match.group("time"),
+    )
     if len(first) == 4:
         date_format = f"%Y{separator}%m{separator}%d"
     elif len(third) == 4:
