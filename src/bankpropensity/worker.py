@@ -99,7 +99,7 @@ def run_worker_loop(
     processed = 0
     next_guest_cleanup = 0.0
     next_deletion_reconciliation = 0.0
-    write_worker_heartbeat()
+    write_worker_heartbeat(db, worker_id)
     logger.info("Worker started worker_id=%s backend=%s", worker_id, db.backend)
     while not _STOP:
         try:
@@ -119,7 +119,7 @@ def run_worker_loop(
             if reclaimed:
                 logger.warning("Reclaimed %d stale running job(s)", reclaimed)
             job = claim_next_job(db, worker_id=worker_id)
-            write_worker_heartbeat()
+            write_worker_heartbeat(db, worker_id)
             if job is None:
                 if once:
                     break
