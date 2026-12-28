@@ -580,9 +580,13 @@ def train_multitask_models(
         column for column in sensitive_columns
         if column not in included_sensitive_columns
     ]
-    if included_sensitive_columns and len((sensitive_feature_justification or "").strip()) < 30:
+    if (
+        included_sensitive_columns
+        and len((sensitive_feature_justification or "").strip()) < 30
+    ):
         raise ValueError(
-            "Including sensitive features requires a documented justification of at least 30 characters."
+            "Including sensitive features requires a documented justification "
+            "of at least 30 characters."
         )
     excluded_outcome_columns = [
         str(column)
