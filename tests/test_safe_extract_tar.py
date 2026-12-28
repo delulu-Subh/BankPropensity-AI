@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import io
 import subprocess
 import sys
 import tarfile
-from pathlib import Path
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "safe_extract_tar.py"
