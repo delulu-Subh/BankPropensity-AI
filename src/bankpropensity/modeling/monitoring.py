@@ -3,6 +3,7 @@
 The report uses population stability index (PSI) as a screening statistic. Its
 thresholds are operational heuristics, not hypothesis tests or proof of model decay.
 Only aggregate distributions are persisted; customer-level rows are never stored.
+Constant-valued and two-valued numeric predictors have dedicated binning rules.
 """
 
 from __future__ import annotations
