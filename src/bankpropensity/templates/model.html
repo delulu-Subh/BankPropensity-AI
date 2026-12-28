@@ -9,8 +9,10 @@
 <div class="page-heading compact">
   <p class="eyebrow">MODEL LABORATORY / 04</p>
   <h1>Model evaluation</h1>
-  <p>{{ metadata.filename }} · target <b>{{ metadata.target_column }}</b> · positive class <b>{{ metadata.positive_label }}</b></p>
+  <p>{{ metadata.filename }} · {{ bundle.get('task_type', 'binary_classification')|replace('_', ' ')|title }} · target <b>{{ metadata.target_column }}</b>{% if bundle.get('task_type', 'binary_classification') == 'binary_classification' %} · positive class <b>{{ metadata.positive_label }}</b>{% endif %}</p>
 </div>
+{% set model_task = bundle.get('task_type', 'binary_classification') %}
+{% if model_task == 'binary_classification' %}
 <section class="champion-card">
   <div><span class="pill light">VALIDATION-SELECTED CHAMPION · HMAC VERIFIED</span><h2>{{ bundle.champion_name }}</h2><p>Selected using validation ROC-AUC. Test data was held out strictly for final evaluation.</p><small>Validation: {{ bundle.split.method|replace('_', ' ')|title }} · threshold objective: {{ bundle.get('threshold_objective', 'f1')|replace('_', ' ')|upper }}</small></div>
   <div class="champion-score"><small>TEST ROC-AUC</small><strong>{{ '%.3f'|format(bundle.champion_test_metrics.roc_auc) if bundle.champion_test_metrics.roc_auc is not none else 'N/A' }}</strong></div>
@@ -87,6 +89,135 @@
     {% endfor %}
   </div>
 </section>
+
+{% else %}
+<section class="champion-card">
+  <div>
+    <span class="pill light">VALIDATION-SELECTED CHAMPION · HMAC VERIFIED</span>
+    <h2>{{ bundle.champion_name }}</h2>
+    <p>
+      {% if model_task == 'multiclass_classification' %}
+        Selected using validation macro F1 and balanced accuracy. The held-out test set was reserved for final evaluation.
+      {% else %}
+        Selected using validation RMSE, with MAE and R-squared as tie-breakers. The held-out test set was reserved for final evaluation.
+      {% endif %}
+    </p>
+    <small>Validation: {{ bundle.split.method|replace('_', ' ')|title }}</small>
+  </div>
+  <div class="champion-score">
+    {% if model_task == 'multiclass_classification' %}
+      <small>TEST MACRO F1</small>
+      <strong>{{ '%.3f'|format(bundle.champion_test_metrics.macro_f1) }}</strong>
+    {% else %}
+      <small>TEST RMSE</small>
+      <strong>{{ '%.3f'|format(bundle.champion_test_metrics.rmse) }}</strong>
+    {% endif %}
+  </div>
+</section>
+
+{% set fit_info = bundle.get('training_sample', {}) %}
+<section class="notice" aria-label="Training resource summary">
+  {% if fit_info.get('sampled') %}
+    <b>Adaptive training sample used</b>
+    <p>Each model was fitted on {{ fit_info.fit_rows|int }} of {{ fit_info.available_train_rows|int }} available training rows ({{ '%.1f'|format(fit_info.fit_fraction * 100) }}%). Validation and held-out test partitions remained complete.</p>
+  {% else %}
+    <b>Full training partition used</b>
+    <p>All {{ fit_info.get('fit_rows', bundle.split.train_rows)|int }} training rows were used to fit the models. Validation and test partitions remained separate.</p>
+  {% endif %}
+  <p class="footnote">Effective settings: {{ fit_info.get('rf_estimators_used', 'legacy') }} random-forest trees · {{ fit_info.get('boosting_rounds_used', 'legacy') }} boosting rounds.</p>
+</section>
+
+<section class="panel">
+  <div class="panel-heading">
+    <div><p class="eyebrow">HELD-OUT TEST SET</p><h2>Compare task-specific model performance</h2></div>
+    <span class="pill">{{ bundle.split.test_rows }} test rows</span>
+  </div>
+  <div class="table-wrap">
+    <table class="metrics-table">
+      <thead>
+        {% if model_task == 'multiclass_classification' %}
+          <tr><th scope="col">Model</th><th scope="col">Accuracy</th><th scope="col">Balanced accuracy</th><th scope="col">Macro precision</th><th scope="col">Macro recall</th><th scope="col">Macro F1</th><th scope="col">Macro ROC-AUC</th><th scope="col">Log loss</th></tr>
+        {% else %}
+          <tr><th scope="col">Model</th><th scope="col">MAE</th><th scope="col">RMSE</th><th scope="col">Median AE</th><th scope="col">R-squared</th><th scope="col">MAPE (%)</th></tr>
+        {% endif %}
+      </thead>
+      <tbody>
+        {% for name, metrics in bundle.test_metrics.items() %}
+          <tr class="{% if name == bundle.champion_name %}highlight-row{% endif %}">
+            <td><b>{{ name }}</b>{% if name == bundle.champion_name %}<small class="winner-label">CHAMPION</small>{% endif %}</td>
+            {% if model_task == 'multiclass_classification' %}
+              {% for key in ['accuracy','balanced_accuracy','macro_precision','macro_recall','macro_f1','macro_roc_auc_ovr','log_loss'] %}
+                <td>{{ '%.3f'|format(metrics[key]) if metrics[key] is not none else 'N/A' }}</td>
+              {% endfor %}
+            {% else %}
+              {% for key in ['mae','rmse','median_absolute_error','r2','mape_pct'] %}
+                <td>{{ '%.3f'|format(metrics[key]) if metrics[key] is not none else 'N/A' }}</td>
+              {% endfor %}
+            {% endif %}
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+{% if model_task == 'multiclass_classification' %}
+<section class="two-column">
+  <article class="panel">
+    <div class="panel-heading"><div><p class="eyebrow">CLASS DISTRIBUTION</p><h2>Held-out target classes</h2></div></div>
+    {% for item in bundle.champion_test_metrics.per_class %}
+      <div class="metric-pair"><span>{{ item.class }} · {{ item.support }} rows</span><b>F1 {{ '%.3f'|format(item.f1) }}</b></div>
+    {% endfor %}
+    <p class="footnote">Macro averages weight each class equally. Weighted F1 reflects class frequencies. Review per-class support before interpreting aggregate scores.</p>
+  </article>
+  <article class="panel">
+    <div class="panel-heading"><div><p class="eyebrow">MULTI-CLASS ERROR</p><h2>Champion confusion matrix</h2></div></div>
+    <div class="table-wrap">
+      <table class="metrics-table">
+        <thead><tr><th>Actual / predicted</th>{% for label in bundle.champion_test_metrics.class_labels %}<th>{{ label }}</th>{% endfor %}</tr></thead>
+        <tbody>
+          {% for row in bundle.champion_test_metrics.confusion_matrix %}
+            <tr><th scope="row">{{ bundle.champion_test_metrics.class_labels[loop.index0] }}</th>{% for value in row %}<td>{{ value }}</td>{% endfor %}</tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </article>
+</section>
+{% else %}
+<section class="two-column">
+  <article class="panel">
+    <div class="panel-heading"><div><p class="eyebrow">REGRESSION ERROR</p><h2>Champion prediction error</h2></div></div>
+    <div class="metric-pair"><span>Mean absolute error</span><b>{{ '%.4f'|format(bundle.champion_test_metrics.mae) }}</b></div>
+    <div class="metric-pair"><span>Root mean squared error</span><b>{{ '%.4f'|format(bundle.champion_test_metrics.rmse) }}</b></div>
+    <div class="metric-pair"><span>Median absolute error</span><b>{{ '%.4f'|format(bundle.champion_test_metrics.median_absolute_error) }}</b></div>
+    <div class="metric-pair"><span>R-squared</span><b>{{ '%.4f'|format(bundle.champion_test_metrics.r2) if bundle.champion_test_metrics.r2 is not none else 'N/A' }}</b></div>
+    <div class="metric-pair"><span>MAPE on non-zero targets</span><b>{{ '%.2f'|format(bundle.champion_test_metrics.mape_pct) if bundle.champion_test_metrics.mape_pct is not none else 'N/A' }}{% if bundle.champion_test_metrics.mape_pct is not none %}%{% endif %}</b></div>
+  </article>
+  <article class="panel">
+    <div class="panel-heading"><div><p class="eyebrow">TARGET RANGE</p><h2>Held-out target summary</h2></div></div>
+    {% set target_stats = bundle.split.test_target_distribution %}
+    <div class="metric-pair"><span>Mean</span><b>{{ '%.4f'|format(target_stats.mean) }}</b></div>
+    <div class="metric-pair"><span>Median</span><b>{{ '%.4f'|format(target_stats.median) }}</b></div>
+    <div class="metric-pair"><span>Minimum / maximum</span><b>{{ '%.4f'|format(target_stats.min) }} / {{ '%.4f'|format(target_stats.max) }}</b></div>
+    <p class="footnote">R-squared can be negative when the model performs worse than predicting the test-set mean. MAPE excludes zero-valued actual targets.</p>
+  </article>
+</section>
+{% endif %}
+
+<section class="panel">
+  <div class="panel-heading"><div><p class="eyebrow">GLOBAL INTERPRETABILITY</p><h2>Important features</h2><p class="panel-subtitle">Importance is grouped by original predictor. It describes model reliance and is not a causal effect.</p></div></div>
+  <div class="importance-list">
+    {% for item in bundle.importance_by_model[bundle.champion_name][:15] %}
+      <div class="importance-row">
+        <span>{{ item.feature }}{% if item.feature_kind == 'categorical' %} <small>(categorical aggregate)</small>{% endif %}</span>
+        <progress class="importance-progress" max="100" value="{{ item.relative_pct }}" aria-label="{{ item.feature }} share of total importance">{{ '%.1f'|format(item.relative_pct) }}%</progress>
+        <b>{{ '%.1f'|format(item.relative_pct) }}%</b>
+      </div>
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
 
 {% if can('score') %}
 <section class="panel">
