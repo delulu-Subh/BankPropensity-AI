@@ -23,9 +23,9 @@ from bankpropensity.modeling.preprocessing import (
     align_scoring_features,
     build_preprocessor,
     normalize_input_features,
+    reference_values,
     resolve_scoring_chunk_rows,
     scoring_missing_columns,
-    reference_values,
 )
 from bankpropensity.models.logistic_regression import LogisticRegressionScratch
 
