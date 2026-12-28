@@ -174,7 +174,7 @@ jobs:
               ).fetchone()[0]
               assert tls_active is True, "PostgreSQL test connection did not negotiate TLS"
           PY
-          python -m pytest -q tests/test_postgres_ci.py
+          python -m pytest -q tests/test_postgres_ci.py tests/test_postgres_50k_e2e.py
 
   container-build:
     runs-on: ubuntu-latest
