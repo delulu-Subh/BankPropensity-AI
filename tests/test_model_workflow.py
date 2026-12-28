@@ -266,14 +266,14 @@ def test_metrics_workbook_has_readable_tables_and_correct_feature_direction_labe
         for row in range(8, features.max_row + 1)
     }
     job_row = feature_rows[(target_model, "job")]
-    age_row = feature_rows[(target_model, "age")]
+    balance_row = feature_rows[(target_model, "balance")]
     assert features.cell(job_row, header["Signed coefficient (standardized)"]).value is None
     assert features.cell(job_row, header["Direction / interpretation"]).value.startswith(
         "Not applicable"
     )
-    assert features.cell(age_row, header["Signed coefficient (standardized)"]).value is not None
+    assert features.cell(balance_row, header["Signed coefficient (standardized)"]).value is not None
     assert "standardized value" in features.cell(
-        age_row, header["Direction / interpretation"]
+        balance_row, header["Direction / interpretation"]
     ).value
     assert features.cell(8, header["Share of model importance (%)"]).number_format == '0.0"%"'
 
@@ -545,3 +545,46 @@ def test_large_training_uses_stratified_fit_sample_and_keeps_holdouts_complete()
     )
     assert total_partition_rows == len(frame)
     assert bundle["champion_test_metrics"]["roc_auc"] is not None
+
+
+def test_sensitive_predictors_are_excluded_by_default_and_require_justification():
+    frame = make_frame(520)
+    rng = np.random.default_rng(41)
+    frame["marital"] = rng.choice(["single", "married", "divorced"], len(frame))
+
+    default_bundle = train_models(
+        frame,
+        "subscribed",
+        "yes",
+        scratch_epochs=200,
+        rf_estimators=25,
+    )
+    assert "age" not in default_bundle["input_columns"]
+    assert "marital" not in default_bundle["input_columns"]
+    assert set(default_bundle["excluded_sensitive_columns"]) == {"age", "marital"}
+    assert default_bundle["included_sensitive_columns"] == []
+
+    with pytest.raises(ValueError, match="documented justification"):
+        train_models(
+            frame,
+            "subscribed",
+            "yes",
+            scratch_epochs=200,
+            rf_estimators=25,
+            allow_sensitive_features=True,
+        )
+
+    reviewed_bundle = train_models(
+        frame,
+        "subscribed",
+        "yes",
+        scratch_epochs=200,
+        rf_estimators=25,
+        allow_sensitive_features=True,
+        sensitive_feature_justification=(
+            "Approved, documented research purpose with necessity and access safeguards."
+        ),
+    )
+    assert {"age", "marital"}.issubset(reviewed_bundle["input_columns"])
+    assert set(reviewed_bundle["included_sensitive_columns"]) == {"age", "marital"}
+    assert reviewed_bundle["excluded_sensitive_columns"] == []
