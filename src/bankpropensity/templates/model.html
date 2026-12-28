@@ -370,9 +370,19 @@
     {% if bundle.subgroup_metrics %}
       <div class="table-wrap">
         <table class="metrics-table">
-          <thead><tr><th>Group</th><th>Test rows</th><th>Positive rate</th><th>Selection rate</th><th>True-positive rate</th><th>False-positive rate</th><th>Precision</th></tr></thead>
+          <thead><tr><th>Group</th><th>Test rows</th><th>Positive rate</th><th>Selection rate</th><th>Selection rate 95% CI</th><th>True-positive rate</th><th>TPR 95% CI</th><th>False-positive rate</th><th>FPR 95% CI</th><th>Precision</th></tr></thead>
           <tbody>{% for item in bundle.subgroup_metrics %}
-            <tr><td>{{ item.group }}</td><td>{{ item.rows }}</td><td>{{ '%.3f'|format(item.positive_rate) }}</td><td>{{ '%.3f'|format(item.selection_rate) }}</td><td>{{ '%.3f'|format(item.true_positive_rate) if item.true_positive_rate is not none else 'N/A' }}</td><td>{{ '%.3f'|format(item.false_positive_rate) if item.false_positive_rate is not none else 'N/A' }}</td><td>{{ '%.3f'|format(item.precision) }}</td></tr>
+            <tr>
+              <td>{{ item.group }}</td><td>{{ item.rows }}</td>
+              <td>{{ '%.3f'|format(item.positive_rate) }}</td>
+              <td>{{ '%.3f'|format(item.selection_rate) }}</td>
+              <td>{% if item.selection_rate_ci95 %}{{ '%.1f'|format(item.selection_rate_ci95[0] * 100) }}–{{ '%.1f'|format(item.selection_rate_ci95[1] * 100) }}%{% else %}N/A{% endif %}</td>
+              <td>{{ '%.3f'|format(item.true_positive_rate) if item.true_positive_rate is not none else 'N/A' }}</td>
+              <td>{% if item.true_positive_rate_ci95 %}{{ '%.1f'|format(item.true_positive_rate_ci95[0] * 100) }}–{{ '%.1f'|format(item.true_positive_rate_ci95[1] * 100) }}%{% else %}N/A{% endif %}</td>
+              <td>{{ '%.3f'|format(item.false_positive_rate) if item.false_positive_rate is not none else 'N/A' }}</td>
+              <td>{% if item.false_positive_rate_ci95 %}{{ '%.1f'|format(item.false_positive_rate_ci95[0] * 100) }}–{{ '%.1f'|format(item.false_positive_rate_ci95[1] * 100) }}%{% else %}N/A{% endif %}</td>
+              <td>{{ '%.3f'|format(item.precision) }}</td>
+            </tr>
           {% endfor %}</tbody>
         </table>
       </div>
