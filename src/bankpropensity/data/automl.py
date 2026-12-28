@@ -252,7 +252,7 @@ def build_automl_assessment(
                     "high" if name_score >= 22 else "medium" if unique_count <= 5 else "low"
                 ),
                 "class_count": unique_count,
-                "classes": [str(label) for label in counts.index.tolist()],
+                "classes": sorted(str(label) for label in counts.index.tolist()),
                 "minority_pct": round(100.0 * int(counts.min()) / len(series), 2),
                 "reason": (
                     f"{unique_count} complete classes detected with at least "
