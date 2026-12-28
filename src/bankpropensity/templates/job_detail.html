@@ -30,6 +30,12 @@
       {% elif job.result.get('export_id') %}
         <a class="button primary" href="{{ url_for('main.download_export', export_id=job.result.export_id) }}">↓ Download {{ job.result.get('download_name', 'export') }}</a>
         {% if job.result.get('rows_scored') %}<p class="footnote">Scored {{ job.result.rows_scored }} customer rows.</p>{% endif %}
+        {% if job.result.get('missing_input_columns') %}
+          <div class="notice compact-notice warn-notice">
+            <b>Some trained features were absent from the scoring file</b>
+            <p>The fitted training-time imputers supplied values for: {{ job.result.missing_input_columns|join(', ') }}. Review these results before operational use.</p>
+          </div>
+        {% endif %}
       {% endif %}
     {% elif job.status == 'failed' %}
       <div class="notice warn-notice"><b>Job failed ({{ job.error_code or 'Error' }})</b><p>{{ job.error_message or 'Check server logs using this job ID.' }}</p></div>
