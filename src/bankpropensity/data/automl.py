@@ -296,6 +296,14 @@ def build_automl_assessment(
     )
 
     binary_candidates.sort(key=lambda item: int(item["score"]), reverse=True)
+    multiclass_candidates.sort(key=lambda item: int(item["score"]), reverse=True)
+    regression_candidates.sort(key=lambda item: int(item["score"]), reverse=True)
+    named_multiclass = [
+        item for item in multiclass_candidates if int(item["score"]) >= 57
+    ]
+    named_regression = [
+        item for item in regression_candidates if int(item["score"]) >= 57
+    ]
     for candidate in binary_candidates[:5]:
         candidate_suspects = _leakage_suspects(frame, str(candidate["name"]))
         candidate["leakage_suspects"] = candidate_suspects
@@ -304,9 +312,8 @@ def build_automl_assessment(
             for item in candidate_suspects
             if item.get("auto_exclude")
         ]
-    if binary_candidates and (
-        int(binary_candidates[0]["score"]) >= 60 or len(binary_candidates) == 1
-    ):
+
+    if binary_candidates and int(binary_candidates[0]["score"]) >= 60:
         recommended = binary_candidates[0]
         problem_type = "binary_classification"
         problem_label = "Binary classification"
@@ -316,43 +323,34 @@ def build_automl_assessment(
             f"'{recommended['name']}' is the strongest binary outcome candidate. "
             "The current training workflow supports this task."
         )
-    else:
-        multiclass_candidates.sort(key=lambda item: int(item["score"]), reverse=True)
-        regression_candidates.sort(key=lambda item: int(item["score"]), reverse=True)
-        named_multiclass = [
-            item for item in multiclass_candidates if int(item["score"]) >= 57
-        ]
-        named_regression = [
-            item for item in regression_candidates if int(item["score"]) >= 57
-        ]
-        if named_multiclass:
-            recommended = named_multiclass[0]
-            problem_type = "multiclass_classification"
-            problem_label = "Multiclass classification"
-            confidence = str(recommended["confidence"])
-            rationale = (
-                f"'{recommended['name']}' looks like a multi-class outcome. "
-                "This task is detected, but the current trainer supports binary classification only."
-            )
-        elif named_regression:
-            recommended = named_regression[0]
-            problem_type = "regression"
-            problem_label = "Regression"
-            confidence = str(recommended["confidence"])
-            rationale = (
-                f"'{recommended['name']}' looks like a continuous outcome. "
-                "This task is detected, but regression training is not enabled yet."
-            )
-        elif len(binary_candidates) == 1:
-            recommended = binary_candidates[0]
-            problem_type = "binary_classification"
-            problem_label = "Binary classification"
-            confidence = "medium"
-            supported = True
-            rationale = (
-                f"'{recommended['name']}' is the only eligible two-class column. "
-                "Confirm that it is the outcome you intend to predict."
-            )
+    elif named_multiclass:
+        recommended = named_multiclass[0]
+        problem_type = "multiclass_classification"
+        problem_label = "Multiclass classification"
+        confidence = str(recommended["confidence"])
+        rationale = (
+            f"'{recommended['name']}' looks like a multi-class outcome. "
+            "This task is detected, but the current trainer supports binary classification only."
+        )
+    elif named_regression:
+        recommended = named_regression[0]
+        problem_type = "regression"
+        problem_label = "Regression"
+        confidence = str(recommended["confidence"])
+        rationale = (
+            f"'{recommended['name']}' looks like a continuous outcome. "
+            "This task is detected, but regression training is not enabled yet."
+        )
+    elif len(binary_candidates) == 1:
+        recommended = binary_candidates[0]
+        problem_type = "binary_classification"
+        problem_label = "Binary classification"
+        confidence = "medium"
+        supported = True
+        rationale = (
+            f"'{recommended['name']}' is the only eligible two-class column. "
+            "Confirm that it is the outcome you intend to predict."
+        )
 
     leakage_suspects = (
         recommended.get("leakage_suspects", [])
