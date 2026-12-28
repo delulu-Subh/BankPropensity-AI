@@ -494,7 +494,16 @@ def _execute_job_inner(
                 display_name,
             )
             _update_job_progress(db, organization_id=org_id, job_id=job_id, progress=55)
-            scored = score_frame(bundle, frame)
+            scored = score_frame(
+                bundle,
+                frame,
+                progress_callback=lambda percent: _update_job_progress(
+                    db,
+                    organization_id=org_id,
+                    job_id=job_id,
+                    progress=min(90, 55 + int(percent * 0.35)),
+                ),
+            )
             export_id = new_id()
             store.save_export(export_id, ".csv", csv_bytes(scored))
             # Keep the staged input until the job's terminal state is committed.
