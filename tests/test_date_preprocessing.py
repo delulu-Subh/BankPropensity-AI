@@ -52,6 +52,29 @@ def test_date_parser_supports_excel_serials_and_ambiguous_small_numbers():
     assert np.isnan(dates.date_value_to_epoch_days(42))
 
 
+
+def test_ambiguous_numeric_dates_are_not_silently_reinterpreted():
+    for value in ("1-08-01 00:00:00", "01/08/2024", "01/08/24"):
+        assert np.isnan(dates.date_value_to_epoch_days(value))
+
+    january_31 = datetime(2024, 1, 31, tzinfo=timezone.utc)
+    assert dates.date_value_to_epoch_days("31/01/2024") == pytest.approx(
+        _days(january_31)
+    )
+    assert dates.date_value_to_epoch_days("01/31/2024") == pytest.approx(
+        _days(january_31)
+    )
+    assert dates.date_value_to_epoch_days("2024/01/31") == pytest.approx(
+        _days(january_31)
+    )
+
+
+def test_numeric_looking_text_columns_are_not_inferred_as_dates():
+    values = pd.Series(["101", "202", "303", "404"], dtype="object")
+    assert not column_detection.is_date_like(values, "segment_code")
+
+
+
 def test_date_parser_returns_nan_for_invalid_and_out_of_range_values():
     for value in ("not a date", "", "2024-02-30", 1e30):
         assert np.isnan(dates.date_value_to_epoch_days(value))
