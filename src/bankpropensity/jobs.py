@@ -985,7 +985,7 @@ def _cleanup_staged_batch_input(store: Storage, payload: dict[str, Any]) -> None
         if not re.fullmatch(r"[a-f0-9]{32}\.(csv|xlsx)", resolved_candidate.name):
             logger.error("Refusing to remove staged input with unexpected name.")
             return
-        resolved_candidate.unlink(missing_ok=True)
+        store.delete_secure_file(resolved_candidate)
     except OSError:
         logger.exception("Could not remove staged batch input.")
 
