@@ -166,7 +166,7 @@
   <article class="panel">
     <div class="panel-heading"><div><p class="eyebrow">CLASS DISTRIBUTION</p><h2>Held-out target classes</h2></div></div>
     {% for item in bundle.champion_test_metrics.per_class %}
-      <div class="metric-pair"><span>{{ item.class }} · {{ item.support }} rows</span><b>F1 {{ '%.3f'|format(item.f1) }}</b></div>
+      <div class="metric-pair"><span>{{ item['class'] }} · {{ item.support }} rows</span><b>F1 {{ '%.3f'|format(item.f1) }}</b></div>
     {% endfor %}
     <p class="footnote">Macro averages weight each class equally. Weighted F1 reflects class frequencies. Review per-class support before interpreting aggregate scores.</p>
   </article>
