@@ -96,7 +96,9 @@ def _psi(expected_counts: list[int], actual_counts: list[int]) -> float:
         return 0.0
     expected = (expected + _EPSILON) / (expected.sum() + _EPSILON * expected.size)
     actual = (actual + _EPSILON) / (actual.sum() + _EPSILON * actual.size)
-    return float(np.sum((actual - expected) * np.log(actual / expected)))
+    score = float(np.sum((actual - expected) * np.log(actual / expected)))
+    # Epsilon smoothing can produce tiny positive round-off for identical histograms.
+    return 0.0 if score < 1e-6 else score
 
 
 def calculate_feature_drift(
