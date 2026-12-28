@@ -106,3 +106,31 @@ def test_identifier_binary_field_is_not_auto_recommended():
     assert candidate["manual_only"] is True
     assert "identifier-like field" in candidate["manual_only_reasons"]
     assert profile["automl"]["recommended_target"] is None
+
+
+
+def test_ambiguous_automl_target_does_not_use_legacy_name_fallback():
+    from bankpropensity.web import _training_recommended_target
+
+    options = [
+        {"name": "subscribed", "classes": ["no", "yes"]},
+        {"name": "churn", "classes": ["no", "yes"]},
+    ]
+    assessment = {
+        "problem_type": "undetermined",
+        "training_supported": False,
+        "recommended_target": None,
+    }
+
+    assert _training_recommended_target(assessment, options) is None
+
+
+def test_legacy_profile_without_automl_keeps_backward_compatible_target_hint():
+    from bankpropensity.web import _training_recommended_target
+
+    options = [
+        {"name": "churn", "classes": ["no", "yes"]},
+        {"name": "subscribed", "classes": ["no", "yes"]},
+    ]
+
+    assert _training_recommended_target({}, options) == "subscribed"
