@@ -11,7 +11,11 @@ from sklearn.impute import SimpleImputer
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
-from bankpropensity.data.dates import date_value_to_epoch_days, epoch_days_to_iso
+from bankpropensity.data.dates import (
+    date_value_to_epoch_days,
+    epoch_days_to_iso,
+    is_ambiguous_date_value,
+)
 
 
 def build_preprocessor(frame: pd.DataFrame) -> tuple[ColumnTransformer, list[str], list[str]]:
@@ -163,12 +167,14 @@ def normalize_input_features(
             invalid = parsed.isna() & ~source_missing
             non_missing_count = int((~source_missing).sum())
             invalid_count = int(invalid.sum())
+            ambiguous_count = int(source.map(is_ambiguous_date_value).sum())
             date_parse_diagnostics.append(
                 {
                     "column": str(column),
                     "non_missing_values": non_missing_count,
                     "parsed_values": non_missing_count - invalid_count,
                     "invalid_values": invalid_count,
+                    "ambiguous_values": ambiguous_count,
                     "invalid_pct": round(
                         100.0 * invalid_count / max(1, non_missing_count), 2
                     ),
