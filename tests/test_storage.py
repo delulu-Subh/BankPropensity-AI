@@ -274,6 +274,7 @@ def test_s3_object_storage_encrypts_and_rehydrates_complete_resources(
     boto3_module = types.ModuleType("boto3")
     boto3_module.client = lambda **kwargs: client
     botocore_module = types.ModuleType("botocore")
+    botocore_module.__path__ = []
     config_module = types.ModuleType("botocore.config")
 
     class FakeConfig:
