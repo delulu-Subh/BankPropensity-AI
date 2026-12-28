@@ -1944,6 +1944,36 @@ def api_datasets():
     return jsonify({"items": rows, "page": page, "page_size": PAGE_SIZE, "total": total})
 
 
+@bp.get("/api/v1/models/promoted")
+@login_required
+@require_permission("read")
+@limiter.limit("120 per minute")
+def api_promoted_model():
+    """Resolve the single model promoted as this organization's workspace champion."""
+    org_id = g.user["organization_id"]
+    with _db().transaction(org_id=org_id) as session:
+        row = session.fetchone(
+            "SELECT id, champion_name, target_column, positive_label, metadata, promoted_at "
+            "FROM model_runs WHERE organization_id = ? AND is_promoted = ? "
+            "AND status = 'succeeded' AND deleted_at IS NULL LIMIT 1",
+            (org_id, True if _db().backend == "postgres" else 1),
+        )
+    if row is None:
+        return jsonify({"error": "no_promoted_model"}), 404
+    metadata = json_loads(row.get("metadata"), {})
+    return jsonify(
+        {
+            "model_run_id": row["id"],
+            "champion_name": row["champion_name"],
+            "target_column": row["target_column"],
+            "positive_label": row["positive_label"],
+            "task_type": metadata.get("task_type", "binary_classification"),
+            "promoted_at": row["promoted_at"],
+            "model_version": metadata.get("model_version", row["id"]),
+        }
+    )
+
+
 @bp.get("/api/v1/models")
 @login_required
 @require_permission("read")
