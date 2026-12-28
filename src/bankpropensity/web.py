@@ -1395,6 +1395,13 @@ def predict_customer(run_id: str):
                         "model": bundle["champion_name"],
                         "predicted_value": float(scored.iloc[0]["predicted_value"]),
                     }
+            missing_input_columns = [
+                column
+                for column in bundle["input_columns"]
+                if column not in record or record.get(column) is None or record.get(column) == ""
+            ]
+            if missing_input_columns:
+                result["missing_input_columns"] = missing_input_columns
             record_json = json.dumps(record, indent=2, default=str)
             with _db().transaction(
                 org_id=g.user["organization_id"], user_id=g.user["user_id"]
