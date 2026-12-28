@@ -1163,8 +1163,10 @@ def train_dataset(dataset_id: str):
     )
     if (
         task_type == "binary_classification"
-        and selected_target_assessment is not None
-        and "auto_excluded_columns" not in selected_target_assessment
+        and (
+            selected_target_assessment is None
+            or "auto_excluded_columns" not in selected_target_assessment
+        )
     ):
         # Ambiguous profiles defer the expensive full leakage scan until the user
         # chooses one target. This keeps upload/profile latency bounded without
