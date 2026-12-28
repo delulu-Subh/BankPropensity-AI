@@ -514,6 +514,11 @@ def test_subgroup_diagnostics_exclude_subgroup_from_predictors():
     assert bundle["fairness_summary"]["group_count"] == 3
     assert 0 <= bundle["fairness_summary"]["selection_rate_ratio"] <= 1
     assert 0 <= bundle["fairness_summary"]["selection_rate_gap"] <= 1
+    assert all(
+        len(item["selection_rate_ci95"]) == 2
+        and item["selection_rate_ci95"][0] <= item["selection_rate_ci95"][1]
+        for item in bundle["subgroup_metrics"]
+    )
 
 
 def test_classification_metrics_include_reliability_diagnostics():
