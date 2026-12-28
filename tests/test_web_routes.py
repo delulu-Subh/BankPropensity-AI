@@ -162,7 +162,7 @@ def test_upload_train_predict_batch_and_exports(tmp_path):
     # Raw JSON prediction.
     score = client.post(
         f"/models/{run_id}/predict",
-        data={"input_mode": "json", "record_json": '{"age": 38, "balance": 1200, "job": "admin"}'},
+        data={"input_mode": "json", "record_json": '{"balance": 1200, "job": "admin"}'},
     )
     assert score.status_code == 200
     assert b"Largest score influences" in score.data
