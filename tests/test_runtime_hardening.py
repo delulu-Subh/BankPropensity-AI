@@ -289,7 +289,9 @@ def test_public_demo_worker_refuses_missing_or_placeholder_storage_key(
         build_worker_dependencies()
 
 
-def test_worker_heartbeat_freshness_and_readiness_gate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_worker_heartbeat_freshness_and_readiness_gate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
     import os
     import time
 
