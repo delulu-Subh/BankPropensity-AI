@@ -1006,8 +1006,8 @@ def train_dataset(dataset_id: str):
     target_column = request.form.get("target_column", "").strip()
     positive_label = request.form.get("positive_label", "").strip()
     test_size_raw = request.form.get("test_size", "0.2").strip()
-    epochs_raw = request.form.get("scratch_epochs", "300").strip()
-    rf_raw = request.form.get("rf_estimators", "50").strip()
+    epochs_raw = request.form.get("scratch_epochs", "200").strip()
+    rf_raw = request.form.get("rf_estimators", "25").strip()
     split_strategy = request.form.get("split_strategy", "random").strip().lower()
     time_column = request.form.get("time_column", "").strip() or None
     group_column = request.form.get("group_column", "").strip() or None
