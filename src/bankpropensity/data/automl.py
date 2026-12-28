@@ -329,13 +329,14 @@ def build_automl_assessment(
             if item.get("auto_exclude")
         ]
 
-    plausible_targets: list[dict[str, Any]] = []
-    if binary_candidates and int(binary_candidates[0]["score"]) >= 80:
-        plausible_targets.append(binary_candidates[0])
-    if named_multiclass:
-        plausible_targets.append(named_multiclass[0])
-    if named_regression:
-        plausible_targets.append(named_regression[0])
+    # Every high-confidence supervised target participates in ambiguity checks.
+    # Considering only the top binary candidate can silently choose churn over
+    # subscription (or another outcome) when a dataset contains multiple labels.
+    plausible_targets: list[dict[str, Any]] = [
+        item for item in binary_candidates if int(item["score"]) >= 80
+    ]
+    plausible_targets.extend(named_multiclass)
+    plausible_targets.extend(named_regression)
 
     if len(plausible_targets) > 1:
         problem_type = "undetermined"
