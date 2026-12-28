@@ -189,10 +189,10 @@
         <select name="target_column" id="target-column" data-recommended-target="{{ recommended_target or '' }}" aria-describedby="target-hint" required>
           <option value="">Select outcome field</option>
           {% for option in training_options %}
-            <option value="{{ option.name }}" data-task-type="{{ option.task_type }}" data-classes='{{ option.classes|tojson }}' {% if option.name == chosen_target %}selected{% endif %}>{{ option.name }} · {{ option.task_label }}{% if option.classes %} ({{ option.classes|join(' / ') }}){% endif %}{% if option.name == recommended_target %} · recommended{% endif %}</option>
+            <option value="{{ option.name }}" data-task-type="{{ option.task_type }}" data-classes='{{ option.classes|tojson }}' {% if option.name == chosen_target %}selected{% endif %}>{{ option.name }} · {{ option.task_label }}{% if option.manual_only %} · manual selection only{% endif %}{% if option.classes %} ({{ option.classes|join(' / ') }}){% endif %}{% if option.name == recommended_target %} · recommended{% endif %}</option>
           {% endfor %}
         </select>
-        <small id="target-hint">A suggestion is preselected when the dataset contains a plausible supported outcome. Verify it before training.</small>
+        <small id="target-hint">A suggestion is preselected when the dataset contains a plausible supported outcome. Sensitive, identifier-like or date fields are never auto-selected; choosing one requires an explicit review of its suitability as the actual outcome.</small>
       </label>
       {% set chosen_option = training_options|selectattr('name', 'equalto', chosen_target)|first %}
       <label for="positive-label" id="positive-label-field" {% if chosen_option and chosen_option.task_type != 'binary_classification' %}hidden{% endif %}>Positive class
