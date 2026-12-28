@@ -36,7 +36,7 @@ The bucket must be private, block public access, require TLS, and have versionin
 - Backup identity: list/get objects under the prefix; it must not modify application objects.
 - Restore identity: write only to the dedicated empty restore bucket/prefix.
 
-Use separate credentials/roles for runtime, backup and restore. Configure lifecycle rules and object version retention to match the data-retention policy. The application stores encrypted object bodies; object names contain only opaque resource IDs and known file names.
+Use separate credentials/roles for runtime, backup and restore. Configure lifecycle rules and object version retention to match the data-retention policy. **Important:** with bucket versioning enabled, application deletes create delete markers; prior object versions remain recoverable until lifecycle expiration or an explicit version purge. Treat this as retained customer data, not immediate physical erasure. If a legal or contractual erasure request requires immediate purge, run a separately authorized version-purge procedure and verify it before closing the request. The restore script checks current versions and delete markers before accepting a destination prefix. The application stores encrypted object bodies; object names contain only opaque resource IDs and known file names.
 
 ## PostgreSQL backup
 
