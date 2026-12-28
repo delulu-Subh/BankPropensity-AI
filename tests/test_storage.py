@@ -355,7 +355,10 @@ def test_s3_object_storage_encrypts_and_rehydrates_complete_resources(
     with pytest.raises(ArtifactIntegrityError, match="failed deletions"):
         store.delete_dataset_files(dataset_id)
     assert dataset_directory.is_dir()
-    assert any(key.startswith(f"unit-tests/bankpropensity/datasets/{dataset_id}/") for key in objects)
+    assert any(
+        key.startswith(f"unit-tests/bankpropensity/datasets/{dataset_id}/")
+        for key in objects
+    )
 
     # A retry after permissions recover must remove the remaining remote and local data.
     delete_failures["enabled"] = False
