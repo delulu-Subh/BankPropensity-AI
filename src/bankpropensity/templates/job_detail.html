@@ -2,7 +2,7 @@
 {% block title %}Job {{ job.id[:8] }} · BankPropensity AI{% endblock %}
 {% block content %}
 <div class="breadcrumb"><a href="{{ url_for('main.jobs_page') }}">Jobs</a><span>/</span><span>{{ job.id[:8] }}</span></div>
-<section class="panel" id="job-status-root" data-status="{{ job.status }}" data-poll-url="{{ url_for('main.api_job_status', job_id=job.id) }}">
+<section class="panel" id="job-status-root" data-status="{{ job.status }}" data-kind="{{ job.kind }}" data-poll-url="{{ url_for('main.api_job_status', job_id=job.id) }}">
   <div class="panel-heading">
     <div>
       <p class="eyebrow">BACKGROUND JOB</p>
@@ -11,6 +11,7 @@
     </div>
     <span id="job-status-pill" class="pill status-{{ job.status }}">{{ job.status }}</span>
   </div>
+  <p id="job-stage-text" class="footnote" role="status" aria-live="polite">{% if job.status == 'queued' %}Waiting for an available worker.{% elif job.kind == 'train' and job.progress <= 25 %}Preparing features and evaluation data.{% else %}Processing background task.{% endif %}</p>
   <div class="job-progress-wrap">
     <div class="job-progress-head">
       <span>Progress</span>
@@ -18,7 +19,7 @@
     </div>
     <progress id="job-progress-bar" class="job-progress" max="100" value="{{ job.progress }}" aria-label="Job progress">{{ job.progress }}%</progress>
   </div>
-  <div class="metric-pair"><span>Attempts</span><b>{{ job.attempt_count }} / {{ job.max_attempts }}</b></div>
+  <div class="metric-pair"><span>Attempts</span><b id="job-attempts-text">{{ job.attempt_count }} / {{ job.max_attempts }}</b></div>
   <div class="metric-pair"><span>Created</span><b>{{ job.created_at[:19].replace('T', ' ') }} UTC</b></div>
   {% if job.completed_at %}<div class="metric-pair"><span>Completed</span><b>{{ job.completed_at[:19].replace('T', ' ') }} UTC</b></div>{% endif %}
 
