@@ -386,6 +386,12 @@ class Storage:
                 os.fsync(handle.fileno())
             os.replace(temporary, target)
             temporary = None
+            if self.object_client is not None:
+                try:
+                    self._s3_put(self._object_key(target), payload)
+                except Exception:
+                    target.unlink(missing_ok=True)
+                    raise
             return target
         finally:
             if temporary is not None:
@@ -400,6 +406,8 @@ class Storage:
         """Read an encrypted envelope, or upgrade legacy plaintext when requested."""
         target = Path(path)
         _assert_not_symlink(target)
+        if self.object_client is not None:
+            self._download_object_to_path(self._object_key(target), target)
         if not target.is_file():
             raise FileNotFoundError("Stored file was not found.")
         payload = target.read_bytes()
