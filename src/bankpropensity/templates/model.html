@@ -20,6 +20,18 @@
     <p class="notice warn-notice">Sensitive features included: {{ governance.get('included_sensitive_columns')|join(', ') }}. Justification: {{ governance.get('sensitive_feature_justification') or 'Not recorded' }}</p>
   {% endif %}
   <p>Prediction-time feature availability attested: {{ 'Yes' if governance.get('feature_availability_confirmed') else 'No' }}.</p>
+  {% if governance.get('feature_availability_by_column') %}
+    <div class="table-wrap">
+      <table class="metrics-table">
+        <thead><tr><th>Predictor</th><th>Declared availability</th></tr></thead>
+        <tbody>
+          {% for feature, state in governance.get('feature_availability_by_column', {}).items() %}
+            <tr><td>{{ feature }}</td><td>{{ state|replace('_', ' ')|title }}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% endif %}
 </section>
 {% endif %}
 {% if metadata.get('reproducibility') or metadata.get('data_lineage') %}
