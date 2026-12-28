@@ -206,6 +206,8 @@ def build_automl_assessment(
         candidate = {
             "name": name,
             "task_type": "binary_classification",
+            "manual_only": bool(item.get("manual_only")),
+            "manual_only_reasons": list(item.get("manual_only_reasons") or []),
             "task_label": "Binary classification",
             "supported": True,
             "score": score,
@@ -333,7 +335,9 @@ def build_automl_assessment(
     # Considering only the top binary candidate can silently choose churn over
     # subscription (or another outcome) when a dataset contains multiple labels.
     plausible_targets: list[dict[str, Any]] = [
-        item for item in binary_candidates if int(item["score"]) >= 80
+        item
+        for item in binary_candidates
+        if int(item["score"]) >= 80 and not item.get("manual_only")
     ]
     plausible_targets.extend(named_multiclass)
     plausible_targets.extend(named_regression)
@@ -362,7 +366,7 @@ def build_automl_assessment(
             f"'{recommended['name']}' is the strongest outcome candidate. "
             f"The {problem_label.lower()} training workflow supports this task."
         )
-    elif len(binary_candidates) == 1:
+    elif len(binary_candidates) == 1 and not binary_candidates[0].get("manual_only"):
         recommended = binary_candidates[0]
         problem_type = "binary_classification"
         problem_label = "Binary classification"
@@ -371,6 +375,18 @@ def build_automl_assessment(
         rationale = (
             f"'{recommended['name']}' is the only eligible two-class column. "
             "Confirm that it is the outcome you intend to predict."
+        )
+    elif len(binary_candidates) == 1 and binary_candidates[0].get("manual_only"):
+        candidate = binary_candidates[0]
+        problem_type = "undetermined"
+        problem_label = "Manual target confirmation required"
+        confidence = "low"
+        supported = False
+        reasons = ", ".join(candidate.get("manual_only_reasons") or [])
+        rationale = (
+            f"'{candidate['name']}' is a two-class field but is flagged as {reasons}. "
+            "It will not be auto-selected. Choose it explicitly only if it is genuinely "
+            "the outcome you intend to model."
         )
 
     if recommended and recommended["task_type"] in {
