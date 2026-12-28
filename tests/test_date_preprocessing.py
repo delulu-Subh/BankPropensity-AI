@@ -210,9 +210,9 @@ def test_dataset_profile_reports_invalid_date_values_without_sample_values():
 
 
 def test_datetime_parser_rejects_timezone_conversion_overflow():
-    from bankpropensity.data import dates
-
     import datetime as dt
+
+    from bankpropensity.data import dates
 
     extreme_offset = dt.timezone(dt.timedelta(hours=14))
     value = dt.datetime(1, 1, 1, tzinfo=extreme_offset)
