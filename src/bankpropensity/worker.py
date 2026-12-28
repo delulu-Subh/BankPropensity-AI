@@ -16,6 +16,7 @@ from bankpropensity.jobs import (
     claim_next_job,
     cleanup_expired_guest_workspaces,
     execute_job,
+    reconcile_deleting_resources,
     reclaim_stale_jobs,
 )
 from bankpropensity.logging_utils import configure_logging
@@ -97,6 +98,8 @@ def run_worker_loop(
     worker_id = f"{socket.gethostname()}:{os.getpid()}"
     processed = 0
     next_guest_cleanup = 0.0
+    next_deletion_reconciliation = 0.0
+    write_worker_heartbeat()
     logger.info("Worker started worker_id=%s backend=%s", worker_id, db.backend)
     while not _STOP:
         try:
@@ -105,6 +108,12 @@ def run_worker_loop(
                 if expired:
                     logger.info("Expired %d inactive guest workspace(s)", expired)
                 next_guest_cleanup = time.monotonic() + 300.0
+
+            if db.backend == "sqlite" and time.monotonic() >= next_deletion_reconciliation:
+                reconciled = reconcile_deleting_resources(db, store)
+                if reconciled:
+                    logger.info("Reconciled %d interrupted resource deletion(s)", reconciled)
+                next_deletion_reconciliation = time.monotonic() + 60.0
 
             reclaimed = reclaim_stale_jobs(db)
             if reclaimed:
