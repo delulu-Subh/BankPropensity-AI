@@ -2177,3 +2177,10 @@ body.app-shell {
   .app-content .dashboard-list { margin: 0 -16px -16px; }
   .app-content .dashboard-progress { min-width: 82px; }
 }
+
+.app-shell .skip-link:focus {
+  transform: translateY(0);
+}
+body.app-shell.sidebar-open {
+  overflow: hidden;
+}
