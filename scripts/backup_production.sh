@@ -6,7 +6,7 @@ set -Eeuo pipefail
 : "${BANKPROPENSITY_INSTANCE:?Set BANKPROPENSITY_INSTANCE to the application storage directory}"
 : "${BANKPROPENSITY_BACKUP_DIR:?Set BANKPROPENSITY_BACKUP_DIR to the backup parent directory}"
 
-for command in pg_dump tar sha256sum; do
+for command in pg_dump tar sha256sum realpath date; do
   command -v "$command" >/dev/null 2>&1 || {
     echo "Required command not found: $command" >&2
     exit 127
