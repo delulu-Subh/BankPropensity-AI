@@ -1243,6 +1243,7 @@ def list_models_page():
     for row in rows:
         meta = json_loads(row.get("metadata"), {})
         row["filename"] = meta.get("filename", "Dataset")
+        row["task_type"] = meta.get("task_type", "binary_classification")
     total_pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
     return render_template(
         "models.html", models=rows, page=page, total_pages=total_pages, total=total
