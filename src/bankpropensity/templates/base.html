@@ -7,12 +7,16 @@
   <meta name="theme-color" content="#070b12">
   <title>{% block title %}BankPropensity AI{% endblock %}</title>
   <link rel="stylesheet" href="{{ asset_url('style.css') }}">
+  {% if request.endpoint != 'main.landing' %}
+    <link rel="stylesheet" href="{{ asset_url('workspace.css') }}">
+  {% endif %}
   {% block page_head %}{% endblock %}
   {% block page_scripts %}
     <script src="{{ asset_url('app.js') }}" defer></script>
   {% endblock %}
 </head>
-<body class="{% block body_class %}{% endblock %}">
+{% if request.endpoint == 'main.landing' %}
+<body class="landing-body">
   <a class="skip-link" href="#main-content">Skip to main content</a>
   <header class="topbar">
     <a class="brand" href="{{ url_for('main.index') }}">
@@ -54,4 +58,113 @@
     </span>
   </footer>
 </body>
+{% else %}
+<body class="app-shell">
+  <a class="skip-link" href="#main-content">Skip to main content</a>
+  <div class="app-layout">
+    {% if current_user %}
+      <aside class="app-sidebar" id="app-sidebar" aria-label="Workspace navigation">
+        <a class="app-brand" href="{{ url_for('main.index') }}" aria-label="BankPropensity AI workspace">
+          <span class="app-brand-mark" aria-hidden="true">BP</span>
+          <span class="app-brand-copy">BankPropensity <b>AI</b><small>BANKING INTELLIGENCE</small></span>
+        </a>
+
+        <p class="sidebar-caption">Workspace</p>
+        <nav class="sidebar-nav" aria-label="Workspace">
+          <a href="{{ url_for('main.index') }}" {% if active_endpoint == 'main.index' %}aria-current="page"{% endif %}>
+            <span class="sidebar-icon" aria-hidden="true">⌂</span><span>Overview</span>
+          </a>
+          {% if can('read') %}
+            <a href="{{ url_for('main.list_datasets_page') }}" {% if active_endpoint in ['main.list_datasets_page', 'main.dataset_detail'] %}aria-current="page"{% endif %}>
+              <span class="sidebar-icon" aria-hidden="true">▤</span><span>Datasets</span>
+            </a>
+            <a href="{{ url_for('main.list_models_page') }}" {% if active_endpoint in ['main.list_models_page', 'main.model_detail', 'main.predict_customer', 'main.batch_score'] %}aria-current="page"{% endif %}>
+              <span class="sidebar-icon" aria-hidden="true">◈</span><span>Model laboratory</span>
+            </a>
+            <a href="{{ url_for('main.jobs_page') }}" {% if active_endpoint in ['main.jobs_page', 'main.job_detail'] %}aria-current="page"{% endif %}>
+              <span class="sidebar-icon" aria-hidden="true">◷</span><span>Activity</span>
+            </a>
+          {% endif %}
+        </nav>
+
+        {% if can('audit_read') %}
+          <p class="sidebar-caption">Governance</p>
+          <nav class="sidebar-nav" aria-label="Governance">
+            <a href="{{ url_for('main.audit_page') }}" {% if active_endpoint == 'main.audit_page' %}aria-current="page"{% endif %}>
+              <span class="sidebar-icon" aria-hidden="true">≡</span><span>Audit trail</span>
+            </a>
+          </nav>
+        {% endif %}
+
+        <div class="sidebar-bottom">
+          <div class="sidebar-workspace">
+            <small>Current workspace</small>
+            <strong>{{ current_user.organization_name }}</strong>
+            <span>{% if current_user.guest %}Private guest session{% else %}{{ current_user.role|replace('_', ' ')|title }} access{% endif %}</span>
+          </div>
+          <form method="post" action="{{ url_for('main.logout') }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button class="sidebar-signout" type="submit"><span aria-hidden="true">↗</span>{% if current_user.guest %}End guest session{% else %}Sign out{% endif %}</button>
+          </form>
+        </div>
+      </aside>
+      <button class="sidebar-overlay" type="button" data-sidebar-close aria-label="Close navigation"></button>
+    {% endif %}
+
+    <div class="app-main {% if current_user %}has-sidebar{% else %}public-main{% endif %}">
+      <header class="topbar app-topbar">
+        <div class="app-topbar-left">
+          {% if current_user %}
+            <button class="sidebar-toggle" type="button" data-sidebar-toggle aria-label="Open workspace navigation" aria-controls="app-sidebar" aria-expanded="false">
+              <span></span><span></span><span></span>
+            </button>
+            <div class="app-topbar-label">
+              <small>BankPropensity AI / Workspace</small>
+              <strong>{{ current_user.organization_name }}</strong>
+            </div>
+          {% else %}
+            <a class="app-brand" href="{{ url_for('main.landing') }}">
+              <span class="app-brand-mark" aria-hidden="true">BP</span>
+              <span class="app-brand-copy">BankPropensity <b>AI</b><small>CUSTOMER INTELLIGENCE</small></span>
+            </a>
+          {% endif %}
+        </div>
+        <div class="app-topbar-right">
+          {% if current_user %}
+            {% if current_user.guest %}
+              <span class="app-context-pill">Private guest session</span>
+            {% else %}
+              <span class="app-user-pill">{{ current_user.role|replace('_', ' ')|title }}</span>
+            {% endif %}
+          {% else %}
+            <a class="button secondary" href="{{ url_for('main.login') }}">Sign in</a>
+          {% endif %}
+        </div>
+      </header>
+
+      <main class="container app-content {% block main_class_app %}{% endblock %}" id="main-content" tabindex="-1">
+        {% with messages = get_flashed_messages(with_categories=true) %}
+          {% if messages %}
+            <section class="flash-stack" aria-label="Notifications">
+              {% for category, message in messages %}
+                <div class="flash {{ category }}" {% if category == 'error' %}role="alert" aria-live="assertive"{% else %}role="status" aria-live="polite"{% endif %}>
+                  <span>{{ message }}</span>
+                  <button type="button" class="flash-dismiss" data-dismiss-flash aria-label="Dismiss notification">&times;</button>
+                </div>
+              {% endfor %}
+            </section>
+          {% endif %}
+        {% endwith %}
+        {% block content %}{% endblock %}
+      </main>
+
+      <footer class="footer app-footer">
+        <span>BankPropensity AI · Customer propensity intelligence</span>
+        <span>Use synthetic or appropriately de-identified data in the public demo.</span>
+        <span><a href="{{ url_for('main.privacy_notice') }}">Privacy</a> · <a href="{{ url_for('main.terms_of_use') }}">Terms</a></span>
+      </footer>
+    </div>
+  </div>
+</body>
+{% endif %}
 </html>
