@@ -1099,6 +1099,15 @@ def train_dataset(dataset_id: str):
         str(item["name"]) for item in profile_columns if item.get("sensitive")
     }
     selected_sensitive_columns = sorted(sensitive_columns.intersection(include_columns))
+    allowed_availability_states = {"unknown", "available_before_prediction", "post_event"}
+    feature_availability = {
+        column: request.form.get(f"feature_availability__{column}", "unknown")
+        for column in include_columns
+    }
+    invalid_availability = {
+        column: state for column, state in feature_availability.items()
+        if state not in allowed_availability_states
+    }
     feature_availability_confirmed = (
         request.form.get("confirm_feature_availability") == "yes"
     )
@@ -1149,6 +1158,7 @@ def train_dataset(dataset_id: str):
         "allow_sensitive_features": allow_sensitive_features,
         "sensitive_feature_justification": sensitive_feature_justification,
         "confirm_feature_availability": feature_availability_confirmed,
+        "feature_availability": feature_availability,
     }
 
     try:
@@ -1203,16 +1213,26 @@ def train_dataset(dataset_id: str):
             "error",
         )
         return _render_dataset_detail(dataset_row, form_values=form_values, status_code=400)
-    if (
-        current_app.config.get("REQUIRE_FEATURE_AVAILABILITY_ATTESTATION", False)
-        and not feature_availability_confirmed
-    ):
-        flash(
-            "Confirm that every selected predictor is available at the intended "
-            "prediction time before training.",
-            "error",
-        )
+    if invalid_availability:
+        flash("The feature availability declaration contains an unsupported value.", "error")
         return _render_dataset_detail(dataset_row, form_values=form_values, status_code=400)
+    if current_app.config.get("REQUIRE_FEATURE_AVAILABILITY_ATTESTATION", False):
+        unverified_features = [
+            column for column, state in feature_availability.items()
+            if state != "available_before_prediction"
+        ]
+        if unverified_features or not feature_availability_confirmed:
+            names = ", ".join(unverified_features[:6])
+            message = (
+                "Mark every selected predictor as available before prediction. "
+                f"Review: {names}."
+                if unverified_features
+                else "Confirm that every selected predictor is available before prediction."
+            )
+            flash(message, "error")
+            return _render_dataset_detail(
+                dataset_row, form_values=form_values, status_code=400
+            )
     if task_type == "binary_classification":
         recommended_target = (
             automl_assessment.get("recommended_target")
@@ -1296,6 +1316,7 @@ def train_dataset(dataset_id: str):
                 "selected_features": sorted(set(include_columns)),
                 "selected_sensitive_features": selected_sensitive_columns,
                 "confirm_feature_availability": feature_availability_confirmed,
+                "feature_availability": feature_availability,
             },
             idempotency_key=idempotency_key,
             request_id=g.request_id,
