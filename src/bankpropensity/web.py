@@ -1534,7 +1534,13 @@ def predict_customer(run_id: str):
     if request.method == "POST":
         try:
             if input_mode == "json":
-                record = parse_prediction_record(record_json, bundle)
+                supplied_record = parse_prediction_record(record_json, bundle)
+                # Match the form flow: omitted fields use training-reference values,
+                # while explicit JSON values override those defaults.
+                record = {
+                    **dict(bundle.get("reference_values") or {}),
+                    **supplied_record,
+                }
             else:
                 record = {}
                 for column in bundle["input_columns"]:
