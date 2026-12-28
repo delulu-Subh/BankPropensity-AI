@@ -20,6 +20,7 @@ from bankpropensity.modeling.metrics import (
     select_f1_threshold,
 )
 from bankpropensity.modeling.preprocessing import (
+    align_scoring_features,
     build_preprocessor,
     normalize_input_features,
     reference_values,
@@ -778,11 +779,9 @@ def score_frame(bundle: dict[str, Any], frame: pd.DataFrame) -> pd.DataFrame:
         from bankpropensity.modeling.multitask import score_multitask_frame
 
         return score_multitask_frame(bundle, frame)
-    missing = [column for column in bundle["input_columns"] if column not in frame.columns]
-    if missing:
-        raise ValueError("Scoring data is missing required feature columns: " + ", ".join(missing))
+    raw_features, missing = align_scoring_features(frame, bundle["input_columns"])
     features = normalize_input_features(
-        frame[bundle["input_columns"]],
+        raw_features,
         bundle["numeric_columns"],
         bundle["categorical_columns"],
         bundle.get("boolean_columns"),
@@ -793,6 +792,8 @@ def score_frame(bundle: dict[str, Any], frame: pd.DataFrame) -> pd.DataFrame:
     probabilities = estimator.predict_proba(transformed)[:, 1]
     threshold = float(bundle["thresholds"][bundle["champion_name"]])
     output = frame.copy()
+    for column in missing:
+        output[column] = np.nan
     output["propensity_probability"] = probabilities
     output["propensity_percent"] = np.round(probabilities * 100.0, 2)
     output["predicted_class"] = np.where(
@@ -802,4 +803,5 @@ def score_frame(bundle: dict[str, Any], frame: pd.DataFrame) -> pd.DataFrame:
     )
     output["decision_threshold"] = threshold
     output["model_used"] = bundle["champion_name"]
+    output.attrs["missing_input_columns"] = missing
     return output
