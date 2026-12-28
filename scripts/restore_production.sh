@@ -6,7 +6,7 @@ set -Eeuo pipefail
 : "${BANKPROPENSITY_BACKUP_DIR:?Set BANKPROPENSITY_BACKUP_DIR to one backup directory}"
 : "${BANKPROPENSITY_RESTORE_INSTANCE:?Set a new restore storage directory}"
 
-for command in pg_restore tar sha256sum; do
+for command in pg_restore tar sha256sum realpath; do
   command -v "$command" >/dev/null 2>&1 || {
     echo "Required command not found: $command" >&2
     exit 127
