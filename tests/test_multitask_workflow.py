@@ -90,7 +90,12 @@ def test_multiclass_training_metrics_scoring_and_artifact_roundtrip(tmp_path):
         "per_class",
         "confusion_matrix",
     }
-    assert bundle["split"]["train_rows"] + bundle["split"]["validation_rows"] + bundle["split"]["test_rows"] == len(frame)
+    assert (
+        bundle["split"]["train_rows"]
+        + bundle["split"]["validation_rows"]
+        + bundle["split"]["test_rows"]
+        == len(frame)
+    )
     assert len(bundle["champion_test_metrics"]["per_class"]) == 3
     assert len(bundle["champion_test_metrics"]["confusion_matrix"]) == 3
     assert "thresholds" in bundle and bundle["thresholds"] == {}
