@@ -816,3 +816,49 @@ def test_deleting_dataset_is_reconciled_after_interrupted_storage_cleanup(tmp_pa
     with app.extensions["db"].transaction() as session:
         row = session.fetchone("SELECT status FROM datasets WHERE id = ?", (dataset_id,))
     assert row["status"] == "deleted"
+
+
+def test_model_detail_page_survives_missing_champion_feature_importance(tmp_path, monkeypatch):
+    import numpy as np
+    import pandas as pd
+
+    import bankpropensity.web as web_module
+    from bankpropensity.modeling.trainer import train_models
+
+    app, _org, _user = _make_app_and_user(tmp_path, csrf_enabled=False)
+    client = _login(app.test_client())
+    rng = np.random.default_rng(91)
+    labels = np.repeat(["low", "medium", "high"], 70)
+    signal = np.repeat([0.0, 1.0, 2.0], 70) + rng.normal(0, 0.4, len(labels))
+    frame = pd.DataFrame(
+        {
+            "signal": signal,
+            "balance": rng.normal(1500, 350, len(labels)),
+            "region": rng.choice(["north", "south", "west"], len(labels)),
+            "risk_grade": labels,
+        }
+    )
+    bundle = train_models(
+        frame,
+        "risk_grade",
+        None,
+        task_type="multiclass_classification",
+        rf_estimators=25,
+    )
+    bundle["importance_by_model"].pop(bundle["champion_name"], None)
+    metadata = {
+        "filename": "risk.csv",
+        "target_column": "risk_grade",
+        "task_type": "multiclass_classification",
+    }
+    monkeypatch.setattr(
+        web_module,
+        "_load_verified_bundle",
+        lambda _run_id: (bundle, metadata, {}),
+    )
+
+    response = client.get(f"/models/{'a' * 32}")
+
+    assert response.status_code == 200
+    assert b"Global feature importance is unavailable" in response.data
+    assert bundle["champion_name"].encode() in response.data
