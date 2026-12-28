@@ -290,7 +290,11 @@ class Storage:
         except Exception as exc:
             response_data = getattr(exc, "response", {}) or {}
             error = response_data.get("Error", {}) if isinstance(response_data, dict) else {}
-            metadata = response_data.get("ResponseMetadata", {}) if isinstance(response_data, dict) else {}
+            metadata = (
+                response_data.get("ResponseMetadata", {})
+                if isinstance(response_data, dict)
+                else {}
+            )
             code = str(error.get("Code", ""))
             status = metadata.get("HTTPStatusCode")
             if code in {"NoSuchKey", "NotFound", "404"} or status == 404:
