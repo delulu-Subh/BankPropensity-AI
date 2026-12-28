@@ -258,7 +258,8 @@ def test_multitask_training_applies_sensitive_feature_governance():
         rf_estimators=25,
     )
     assert "age" not in excluded["input_columns"]
-    assert excluded["excluded_sensitive_columns"] == ["age"]
+    assert "account_age" not in excluded["input_columns"]
+    assert excluded["excluded_sensitive_columns"] == ["account_age", "age"]
 
     approved = train_models(
         frame,
@@ -272,5 +273,6 @@ def test_multitask_training_applies_sensitive_feature_governance():
         ),
     )
     assert "age" in approved["input_columns"]
-    assert approved["included_sensitive_columns"] == ["age"]
+    assert "account_age" in approved["input_columns"]
+    assert approved["included_sensitive_columns"] == ["account_age", "age"]
     assert approved["excluded_sensitive_columns"] == []
