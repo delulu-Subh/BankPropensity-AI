@@ -42,7 +42,7 @@ Use separate credentials/roles for runtime, backup and restore. Configure lifecy
 
 Use a dedicated read-only backup identity. The backup script exports PostgreSQL in custom format, synchronizes the encrypted object-storage prefix, archives the local cache for operational completeness, age-encrypts all backup payloads, and writes SHA-256 checksums.
 
-Set `BANKPROPENSITY_DATABASE_URL`, `BANKPROPENSITY_INSTANCE`, `BANKPROPENSITY_OBJECT_STORAGE_BUCKET`, `BANKPROPENSITY_OBJECT_STORAGE_PREFIX`, `BANKPROPENSITY_BACKUP_DIR`, and `BANKPROPENSITY_BACKUP_AGE_RECIPIENT`. Configure the AWS CLI credential chain with read-only access to the bucket. Keep the backup directory on encrypted storage with independent retention and off-region copies.
+Before running the script, pause web uploads and background workers so the PostgreSQL dump and object-store sync describe one quiescent application state. Set `BANKPROPENSITY_BACKUP_QUIESCED=1` only after confirming writes are paused. Then set `BANKPROPENSITY_DATABASE_URL`, `BANKPROPENSITY_INSTANCE`, `BANKPROPENSITY_OBJECT_STORAGE_BUCKET`, `BANKPROPENSITY_OBJECT_STORAGE_PREFIX`, `BANKPROPENSITY_BACKUP_DIR`, and `BANKPROPENSITY_BACKUP_AGE_RECIPIENT`. Configure the AWS CLI credential chain with read-only access to the bucket. Keep the backup directory on encrypted storage with independent retention and off-region copies.
 
 ```bash
 BANKPROPENSITY_DATABASE_URL='postgresql://…' \
@@ -51,10 +51,11 @@ BANKPROPENSITY_OBJECT_STORAGE_BUCKET='bankpropensity-production' \
 BANKPROPENSITY_OBJECT_STORAGE_PREFIX='bankpropensity' \
 BANKPROPENSITY_BACKUP_DIR='/srv/backups/bankpropensity' \
 BANKPROPENSITY_BACKUP_AGE_RECIPIENT='age1…' \
+BANKPROPENSITY_BACKUP_QUIESCED='1' \
 bash scripts/backup_production.sh
 ```
 
-Required commands: `pg_dump`, `tar`, `sha256sum`, `realpath`, `date`, `age`, `aws`, and `mktemp`. Backup artifacts are encrypted before being retained in the backup directory. Protect the age recipient identity separately; never store its private key alongside backups.
+Required commands: `pg_dump`, `tar`, `sha256sum`, `realpath`, `date`, `age`, `aws`, and `mktemp`. The restore path additionally requires `pg_restore`, `psql`, and `python3`. Backup artifacts are encrypted before being retained in the backup directory. Protect the age recipient identity separately; never store its private key alongside backups.
 
 ## Restore drill
 
