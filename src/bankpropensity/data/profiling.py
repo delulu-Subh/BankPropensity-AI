@@ -9,6 +9,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from bankpropensity.data.automl import build_automl_assessment
 from bankpropensity.data.column_detection import (
     infer_date_columns,
     infer_identifier_columns,
@@ -278,9 +279,32 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
         )
     duplicates = int(frame.duplicated().sum())
     binary_targets = _binary_target_candidates(frame)
+    automl = build_automl_assessment(frame, binary_targets, columns)
     observations = _build_observations(
         columns, binary_targets, missing_total, duplicates, row_count
     )
+    leakage_suspects = automl.get("leakage_suspects") or []
+    if leakage_suspects:
+        suspect_names = ", ".join(
+            str(item["column"]) for item in leakage_suspects[:4]
+        )
+        auto_excluded = automl.get("auto_excluded_columns") or []
+        observations.append(
+            {
+                "severity": "warning",
+                "title": "Potential target leakage requires review",
+                "detail": (
+                    f"Review these fields for post-outcome information or copied labels: "
+                    f"{suspect_names}. "
+                    + (
+                        f"{len(auto_excluded)} high-confidence field(s) will be excluded "
+                        "from model predictors automatically."
+                        if auto_excluded
+                        else "No field has been automatically excluded."
+                    )
+                ),
+            }
+        )
     if duplicates:
         warnings.append(f"The dataset contains {duplicates:,} fully duplicated rows.")
     if not warnings:
@@ -290,7 +314,7 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
         )
 
     return {
-        "schema_version": 3,
+        "schema_version": 4,
         "rows": int(row_count),
         "columns_count": int(column_count),
         "memory_mb": round(float(frame.memory_usage(index=True, deep=True).sum()) / (1024**2), 3),
@@ -301,6 +325,7 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
         "date_columns": sorted(date_columns),
         "identifier_columns": sorted(identifier_columns),
         "binary_targets": binary_targets,
+        "automl": automl,
         "columns": columns,
         "observations": observations,
         "warnings": list(dict.fromkeys(warnings)),

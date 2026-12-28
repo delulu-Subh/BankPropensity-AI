@@ -101,9 +101,15 @@ def test_upload_train_predict_batch_and_exports(tmp_path):
     html = page.get_data(as_text=True)
     assert 'data-recommended-target="subscribed"' in html
     assert 'value="subscribed"' in html
-    assert "Recommended prediction target: subscribed" in html
-    # Regression assertion: column profile table MUST render all 5 column rows.
-    assert html.count("<td><b>") == 5
+    assert "Suggested prediction target: subscribed" in html
+    assert "AUTOMATED ML ASSESSMENT" in html
+    assert "Binary classification" in html
+    # Count only the column-profile table; AutoML adds separate candidate tables.
+    column_table = re.search(
+        r"<caption>Summary statistics per column.*?</table>", html, flags=re.DOTALL
+    )
+    assert column_table
+    assert column_table.group(0).count("<td><b>") == 5
 
     match = re.search(r"/datasets/([a-f0-9]{32})$", dataset_url)
     assert match

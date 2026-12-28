@@ -1,0 +1,424 @@
+"""Fast, privacy-preserving AutoML task and leakage assessment."""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+import numpy as np
+import pandas as pd
+
+_CLASSIFICATION_TARGET_NAMES = {
+    "subscribed",
+    "subscription",
+    "subscriptionstatus",
+    "churn",
+    "churned",
+    "ischurned",
+    "churnflag",
+    "churnstatus",
+    "attrition",
+    "attrited",
+    "converted",
+    "isconverted",
+    "conversionflag",
+    "conversion",
+    "conversionstatus",
+    "response",
+    "responseflag",
+    "responsestatus",
+    "targetflag",
+    "campaignoutcome",
+    "outcome",
+    "target",
+    "label",
+    "y",
+    "deposit",
+    "default",
+    "defaulted",
+    "isdefault",
+    "defaultflag",
+    "fraud",
+    "purchased",
+    "purchase",
+    "clicked",
+    "accepted",
+    "survived",
+}
+_REGRESSION_TARGET_NAMES = {
+    "revenue",
+    "sales",
+    "monthlyspend",
+    "annualspend",
+    "profit",
+    "loss",
+    "price",
+    "demand",
+    "amount",
+    "value",
+    "targetvalue",
+}
+_TARGET_WORDS = {
+    "target",
+    "label",
+    "outcome",
+    "response",
+    "churn",
+    "subscribed",
+    "subscription",
+    "converted",
+    "conversion",
+    "default",
+    "fraud",
+    "purchase",
+    "revenue",
+    "sales",
+    "spend",
+    "profit",
+    "loss",
+    "demand",
+}
+_POST_EVENT_FIELDS = {
+    "duration",
+    "callduration",
+    "resultaftercall",
+    "subscriptionstatus",
+}
+_POST_EVENT_PATTERN = re.compile(
+    r"(?:aftercall|postcontact|postcampaign|resultafter|outcomeafter|"
+    r"conversionresult|convertedat)",
+    re.IGNORECASE,
+)
+
+
+def _normalise_name(value: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", str(value).lower())
+
+
+def _target_name_score(name: str, task_type: str) -> int:
+    """Return a conservative semantic score; column names are only weak evidence."""
+    normalized = _normalise_name(name)
+    if task_type == "binary_classification" and normalized in _CLASSIFICATION_TARGET_NAMES:
+        return 40
+    if task_type == "regression" and normalized in _REGRESSION_TARGET_NAMES:
+        return 40
+    tokens = set(re.findall(r"[a-z0-9]+", str(name).lower()))
+    if task_type == "multiclass_classification" and tokens & {
+        "class",
+        "grade",
+        "tier",
+        "segment",
+        "category",
+        "status",
+        "level",
+    }:
+        return 22
+    return 22 if tokens & _TARGET_WORDS else 0
+
+
+def _leakage_suspects(frame: pd.DataFrame, target_column: str) -> list[dict[str, Any]]:
+    """Find high-confidence target copies and common post-event fields without storing values."""
+    target = frame[target_column]
+    minimum_pairs = max(20, int(np.ceil(len(frame) * 0.5)))
+    suspects: list[dict[str, Any]] = []
+
+    for column in frame.columns:
+        name = str(column)
+        if name == target_column:
+            continue
+
+        normalized = _normalise_name(name)
+        if normalized in _POST_EVENT_FIELDS or _POST_EVENT_PATTERN.search(normalized):
+            suspects.append(
+                {
+                    "column": name,
+                    "severity": "warning",
+                    "reason": "This field may only be available after a campaign interaction.",
+                    "auto_exclude": True,
+                    "agreement_pct": None,
+                }
+            )
+            continue
+
+        paired = pd.DataFrame(
+            {
+                "target": target.astype("string"),
+                "feature": frame[column].astype("string"),
+            }
+        ).dropna()
+        if len(paired) < minimum_pairs:
+            continue
+
+        agreement = float(
+            paired["target"].str.strip().eq(paired["feature"].str.strip()).mean()
+        )
+        if agreement < 0.995:
+            target_numeric = pd.to_numeric(paired["target"], errors="coerce")
+            feature_numeric = pd.to_numeric(paired["feature"], errors="coerce")
+            numeric_mask = target_numeric.notna() & feature_numeric.notna()
+            if int(numeric_mask.sum()) >= minimum_pairs:
+                agreement = max(
+                    agreement,
+                    float(
+                        np.isclose(
+                            target_numeric[numeric_mask].to_numpy(dtype=float),
+                            feature_numeric[numeric_mask].to_numpy(dtype=float),
+                            rtol=0,
+                            atol=1e-12,
+                        ).mean()
+                    ),
+                )
+
+        if agreement >= 0.995:
+            suspects.append(
+                {
+                    "column": name,
+                    "severity": "critical",
+                    "reason": (
+                        "This field matches the selected target on at least 99.5% of "
+                        "comparable rows and may be a copied outcome or target proxy."
+                    ),
+                    "auto_exclude": True,
+                    "agreement_pct": round(agreement * 100.0, 2),
+                }
+            )
+
+    return suspects[:12]
+
+
+def build_automl_assessment(
+    frame: pd.DataFrame,
+    binary_targets: list[dict[str, Any]],
+    columns: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Infer plausible target/problem types and a bounded model plan from aggregate data."""
+    by_name = {str(item["name"]): item for item in columns}
+    candidates: list[dict[str, Any]] = []
+    binary_candidates: list[dict[str, Any]] = []
+
+    for item in binary_targets:
+        name = str(item["name"])
+        minority_pct = float(item.get("minority_pct", 0.0))
+        name_score = _target_name_score(name, "binary_classification")
+        balance_score = 8 if 1.0 <= minority_pct <= 40.0 else 0
+        sample_score = 5 if len(frame) >= 500 else 0
+        score = min(99, 45 + name_score + balance_score + sample_score)
+        candidate = {
+            "name": name,
+            "task_type": "binary_classification",
+            "task_label": "Binary classification",
+            "supported": True,
+            "score": score,
+            "confidence": (
+                "high" if name_score >= 22 else "medium" if len(binary_targets) == 1 else "low"
+            ),
+            "class_count": 2,
+            "minority_pct": minority_pct,
+            "reason": (
+                f"Two complete classes detected; the smaller class represents "
+                f"{minority_pct:.2f}% of records."
+            ),
+        }
+        candidates.append(candidate)
+        binary_candidates.append(candidate)
+
+    multiclass_candidates: list[dict[str, Any]] = []
+    regression_candidates: list[dict[str, Any]] = []
+    for name, item in by_name.items():
+        if name not in frame.columns:
+            continue
+        series = frame[name]
+        if (
+            item.get("sensitive")
+            or item.get("identifier_like")
+            or item.get("date_like")
+            or float(item.get("missing_pct", 100.0)) > 5.0
+        ):
+            continue
+
+        counts = series.value_counts(dropna=True)
+        unique_count = int(len(counts))
+        if 3 <= unique_count <= 12 and int(counts.min()) >= 10:
+            name_score = _target_name_score(name, "multiclass_classification")
+            score = 35 + name_score + (5 if len(frame) >= 500 else 0)
+            candidate = {
+                "name": name,
+                "task_type": "multiclass_classification",
+                "task_label": "Multiclass classification",
+                "supported": False,
+                "score": min(99, score),
+                "confidence": (
+                    "high" if name_score >= 22 else "medium" if unique_count <= 5 else "low"
+                ),
+                "class_count": unique_count,
+                "minority_pct": round(100.0 * int(counts.min()) / len(series), 2),
+                "reason": (
+                    f"{unique_count} complete classes detected with at least "
+                    f"{int(counts.min())} records in the smallest class."
+                ),
+            }
+            candidates.append(candidate)
+            multiclass_candidates.append(candidate)
+
+        if (
+            pd.api.types.is_numeric_dtype(series.dtype)
+            and unique_count >= 10
+        ):
+            name_score = _target_name_score(name, "regression")
+            if name_score:
+                candidate = {
+                    "name": name,
+                    "task_type": "regression",
+                    "task_label": "Regression",
+                    "supported": False,
+                    "score": min(99, 35 + name_score + (5 if len(frame) >= 500 else 0)),
+                    "confidence": "medium" if name_score >= 22 else "low",
+                    "class_count": None,
+                    "minority_pct": None,
+                    "reason": (
+                        f"Numeric field with {unique_count:,} distinct values; "
+                        "it may represent a continuous outcome."
+                    ),
+                }
+                candidates.append(candidate)
+                regression_candidates.append(candidate)
+
+    candidates.sort(
+        key=lambda item: (
+            int(item["score"]),
+            item["task_type"] == "binary_classification",
+            item["name"],
+        ),
+        reverse=True,
+    )
+
+    recommended: dict[str, Any] | None = None
+    problem_type = "undetermined"
+    problem_label = "Target not confidently identified"
+    confidence = "low"
+    supported = False
+    rationale = (
+        "No unambiguous outcome column was identified. Select the field that represents "
+        "the result you want to predict."
+    )
+
+    binary_candidates.sort(key=lambda item: int(item["score"]), reverse=True)
+    multiclass_candidates.sort(key=lambda item: int(item["score"]), reverse=True)
+    regression_candidates.sort(key=lambda item: int(item["score"]), reverse=True)
+    named_multiclass = [
+        item for item in multiclass_candidates if int(item["score"]) >= 57
+    ]
+    named_regression = [
+        item for item in regression_candidates if int(item["score"]) >= 57
+    ]
+    for candidate in binary_candidates[:5]:
+        candidate_suspects = _leakage_suspects(frame, str(candidate["name"]))
+        candidate["leakage_suspects"] = candidate_suspects
+        candidate["auto_excluded_columns"] = [
+            item["column"]
+            for item in candidate_suspects
+            if item.get("auto_exclude")
+        ]
+
+    if binary_candidates and int(binary_candidates[0]["score"]) >= 80:
+        recommended = binary_candidates[0]
+        problem_type = "binary_classification"
+        problem_label = "Binary classification"
+        confidence = str(recommended["confidence"])
+        supported = True
+        rationale = (
+            f"'{recommended['name']}' is the strongest binary outcome candidate. "
+            "The current training workflow supports this task."
+        )
+    elif named_multiclass:
+        recommended = named_multiclass[0]
+        problem_type = "multiclass_classification"
+        problem_label = "Multiclass classification"
+        confidence = str(recommended["confidence"])
+        rationale = (
+            f"'{recommended['name']}' looks like a multi-class outcome. "
+            "This task is detected, but the current trainer supports binary classification only."
+        )
+    elif named_regression:
+        recommended = named_regression[0]
+        problem_type = "regression"
+        problem_label = "Regression"
+        confidence = str(recommended["confidence"])
+        rationale = (
+            f"'{recommended['name']}' looks like a continuous outcome. "
+            "This task is detected, but regression training is not enabled yet."
+        )
+    elif len(binary_candidates) == 1:
+        recommended = binary_candidates[0]
+        problem_type = "binary_classification"
+        problem_label = "Binary classification"
+        confidence = "medium"
+        supported = True
+        rationale = (
+            f"'{recommended['name']}' is the only eligible two-class column. "
+            "Confirm that it is the outcome you intend to predict."
+        )
+
+    leakage_suspects = (
+        recommended.get("leakage_suspects", [])
+        if recommended and recommended["task_type"] == "binary_classification"
+        else []
+    )
+    auto_excluded = (
+        recommended.get("auto_excluded_columns", [])
+        if recommended and recommended["task_type"] == "binary_classification"
+        else []
+    )
+
+    model_recommendations = []
+    if supported:
+        model_recommendations = [
+            {
+                "name": "Logistic Regression (from scratch)",
+                "reason": "Fast baseline that exposes the optimisation process and coefficients.",
+            },
+            {
+                "name": "Logistic Regression (reference)",
+                "reason": "Established linear benchmark for a stable, interpretable comparison.",
+            },
+            {
+                "name": "Random Forest",
+                "reason": "Non-linear challenger that can capture feature interactions.",
+            },
+            {
+                "name": "Validation-based champion",
+                "reason": (
+                    "Compare candidates on validation metrics; reserve the held-out test "
+                    "partition for final reporting."
+                ),
+            },
+        ]
+
+    large_dataset = len(frame) >= 10_000
+    return {
+        "schema_version": 1,
+        "problem_type": problem_type,
+        "problem_label": problem_label,
+        "confidence": confidence,
+        "training_supported": supported,
+        "recommended_target": recommended["name"] if recommended else None,
+        "rationale": rationale,
+        "target_candidates": candidates[:8],
+        "leakage_suspects": leakage_suspects,
+        "auto_excluded_columns": auto_excluded,
+        "model_recommendations": model_recommendations,
+        "training_plan": {
+            "profile_rows": int(len(frame)),
+            "fit_sample_cap": 8000 if large_dataset else None,
+            "mode": "bounded fast fit" if large_dataset else "full eligible training partition",
+            "note": (
+                "Large datasets use a stratified fit sample; validation and test rows remain "
+                "separate and complete."
+                if large_dataset
+                else (
+                    "The current workflow fits all eligible training rows, "
+                    "subject to resource caps."
+                )
+            ),
+        },
+    }

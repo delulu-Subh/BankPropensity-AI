@@ -29,6 +29,84 @@
 </section>
 {% endif %}
 
+{% set automl = metadata.profile.get('automl', {}) %}
+{% if automl %}
+<section class="panel">
+  <div class="panel-heading">
+    <div>
+      <p class="eyebrow">AUTOMATED ML ASSESSMENT</p>
+      <h2>{{ automl.get('problem_label', 'Dataset assessment') }}</h2>
+      <p class="panel-subtitle">{{ automl.get('rationale', 'Review the detected target and task before training.') }}</p>
+    </div>
+    <span class="pill">{{ automl.get('confidence', 'low')|title }} confidence</span>
+  </div>
+  <div class="stat-grid three">
+    <article class="stat-card">
+      <span>DETECTED TASK</span>
+      <strong>{{ automl.get('problem_label', 'Undetermined') }}</strong>
+      <small>{% if automl.get('training_supported') %}Supported by the current trainer{% else %}Detection only; training not enabled{% endif %}</small>
+    </article>
+    <article class="stat-card">
+      <span>RECOMMENDED TARGET</span>
+      <strong>{{ automl.get('recommended_target') or 'Manual selection' }}</strong>
+      <small>Heuristic suggestion; verify its business meaning</small>
+    </article>
+    <article class="stat-card">
+      <span>TRAINING MODE</span>
+      <strong>{{ automl.get('training_plan', {}).get('mode', 'Not selected') }}</strong>
+      <small>{{ automl.get('training_plan', {}).get('profile_rows', metadata.profile.rows) }} rows profiled</small>
+    </article>
+  </div>
+  {% if automl.get('target_candidates') %}
+    <div class="table-wrap">
+      <table>
+        <caption>Potential outcome fields ranked by column name and distribution; ranking is a suggestion, not proof of target intent.</caption>
+        <thead>
+          <tr><th scope="col">Candidate field</th><th scope="col">Detected task</th><th scope="col">Confidence</th><th scope="col">Availability</th></tr>
+        </thead>
+        <tbody>
+          {% for candidate in automl.get('target_candidates', [])[:6] %}
+            <tr>
+              <td><b>{{ candidate.name }}</b><small>{{ candidate.reason }}</small></td>
+              <td>{{ candidate.task_label }}</td>
+              <td>{{ candidate.confidence|title }}</td>
+              <td>{% if candidate.supported %}<span class="pill status-succeeded">Ready</span>{% else %}<span class="pill">Detected only</span>{% endif %}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% endif %}
+  {% if automl.get('leakage_suspects') %}
+    <div class="notice warn-notice">
+      <b>Potential target leakage detected</b>
+      <p>High-confidence target copies and known post-contact fields are automatically excluded from model predictors for the selected recommended target. Review all remaining fields for prediction-time availability.</p>
+      <ul class="warning-list">
+        {% for suspect in automl.get('leakage_suspects', []) %}
+          <li><b>{{ suspect.column }}</b> — {{ suspect.reason }} <span class="pill">Automatically excluded</span></li>
+        {% endfor %}
+      </ul>
+    </div>
+  {% endif %}
+  {% if automl.get('model_recommendations') %}
+    <div class="form-note">
+      <b>Model comparison plan</b>
+      <ul class="warning-list">
+        {% for item in automl.get('model_recommendations', []) %}
+          <li><b>{{ item.name }}</b> — {{ item.reason }}</li>
+        {% endfor %}
+      </ul>
+    </div>
+  {% elif automl.get('problem_type') in ['regression', 'multiclass_classification'] %}
+    <div class="notice warn-notice">
+      <b>Task detected, but not yet trainable here</b>
+      <p>This release can analyse and identify the task type, but its training engine currently supports binary classification only. It will not silently treat a regression or multiclass target as a binary outcome.</p>
+    </div>
+  {% endif %}
+  <p class="footnote">Automated detection uses column names and aggregate distributions. It is an assistant for review, not a guarantee that the selected target is correct or that leakage has been fully eliminated.</p>
+</section>
+{% endif %}
+
 <section class="panel">
   <div class="panel-heading"><div><p class="eyebrow">DATA QUALITY</p><h2>Review flags</h2></div><span class="pill">{{ metadata.profile.warnings|length }} notes</span></div>
   <ul class="warning-list">{% for warning in metadata.profile.warnings %}<li>{{ warning }}</li>{% endfor %}</ul>
@@ -94,12 +172,12 @@
     <div>
       <p class="eyebrow">MODEL LABORATORY / 03</p>
       <h2>Train and compare models (async job)</h2>
-      <p class="panel-subtitle">Choose a binary target and positive class. Training runs in the background worker so web requests never block.</p>
+      <p class="panel-subtitle">The strongest supported binary target is preselected when one can be inferred. Confirm the outcome and positive class; training runs in the background worker.</p>
     </div>
   </div>
   {% if target_options %}
     {% if recommended_target %}
-      <div class="notice compact-notice"><b>Recommended prediction target: {{ recommended_target }}</b><p>Fields such as housing_loan and personal_loan describe customer attributes; confirm explicitly if you intend to model a different objective.</p></div>
+      <div class="notice compact-notice"><b>Suggested prediction target: {{ recommended_target }}</b><p>This suggestion uses column naming and class distribution, not business context. Verify that it is the actual outcome you want to predict.</p></div>
     {% else %}
       <div class="notice compact-notice warn-notice"><b>No recognised campaign outcome found.</b><p>Choose the binary column representing the actual outcome to predict.</p></div>
     {% endif %}
@@ -114,7 +192,7 @@
             <option value="{{ option.name }}" data-classes='{{ option.classes|tojson }}' {% if option.name == chosen_target %}selected{% endif %}>{{ option.name }} ({{ option.classes|join(' / ') }}){% if option.name == recommended_target %} · recommended{% endif %}</option>
           {% endfor %}
         </select>
-        <small id="target-hint">Preselected for subscription propensity when recognised.</small>
+        <small id="target-hint">A suggestion is preselected when the dataset contains a plausible supported outcome. Verify it before training.</small>
       </label>
       <label for="positive-label">Positive class
         <select name="positive_label" id="positive-label" data-initial-value="{{ form_values.get('positive_label', '') }}" aria-describedby="pos-hint" required>
