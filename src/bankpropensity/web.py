@@ -16,6 +16,8 @@ from urllib.parse import unquote, urlparse
 
 import pandas as pd
 
+import pandas as pd
+
 from flask import (
     Blueprint,
     Flask,
@@ -1115,7 +1117,10 @@ def train_dataset(dataset_id: str):
             )
         if split_strategy not in {"random", "time", "group"}:
             raise ValueError("Choose random, chronological, or customer-group validation.")
-        if task_type == "binary_classification" and threshold_objective not in {"f1", "expected_cost"}:
+        if task_type == "binary_classification" and threshold_objective not in {
+            "f1",
+            "expected_cost",
+        }:
             raise ValueError("Choose F1 or expected-cost threshold selection.")
     except ValueError:
         flash(
@@ -1361,7 +1366,9 @@ def predict_customer(run_id: str):
                 scored = score_frame(bundle, pd.DataFrame([scoring_record]))
                 if bundle["task_type"] == "multiclass_classification":
                     class_probabilities = {
-                        str(column).removeprefix("class_probability__"): float(scored.iloc[0][column])
+                        str(column).removeprefix("class_probability__"): float(
+                            scored.iloc[0][column]
+                        )
                         for column in scored.columns
                         if str(column).startswith("class_probability__")
                     }
