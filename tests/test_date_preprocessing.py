@@ -103,7 +103,6 @@ def test_date_detection_uses_python_datetime_not_pandas_nanosecond_parser():
     assert infer_date_columns(frame) == ["event_time"]
 
 
-
 def test_reference_date_formatting_supports_years_outside_pandas_ns_range():
     epoch_days = date_value_to_epoch_days("0001-08-01")
 
