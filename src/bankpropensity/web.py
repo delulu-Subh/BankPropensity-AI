@@ -1052,9 +1052,18 @@ def train_dataset(dataset_id: str):
             item
             for item in automl_assessment.get("target_candidates", [])
             if item.get("name") == target_column
-            and item.get("task_type") == "binary_classification"
         ),
         None,
+    )
+    task_type = (
+        str(selected_target_assessment.get("task_type"))
+        if selected_target_assessment
+        else "binary_classification"
+    )
+    task_supported = (
+        bool(selected_target_assessment.get("supported"))
+        if selected_target_assessment
+        else any(str(item.get("name")) == target_column for item in target_options)
     )
     automatic_leakage_exclusions = (
         selected_target_assessment.get("auto_excluded_columns", [])
@@ -1067,6 +1076,7 @@ def train_dataset(dataset_id: str):
 
     form_values = {
         "target_column": target_column,
+        "task_type": task_type,
         "positive_label": positive_label,
         "test_size": test_size_raw,
         "scratch_epochs": epochs_raw,
@@ -1086,14 +1096,14 @@ def train_dataset(dataset_id: str):
         if not 0.15 <= test_size <= 0.35:
             raise ValueError("Test-set fraction must be between 0.15 and 0.35.")
         epochs = int(epochs_raw)
-        if not 200 <= epochs <= 10_000:
+        if task_type == "binary_classification" and not 200 <= epochs <= 10_000:
             raise ValueError("Scratch model epochs must be an integer between 200 and 10,000.")
         rf_estimators = int(rf_raw)
         if not 25 <= rf_estimators <= 500:
             raise ValueError("Random forest tree count must be an integer between 25 and 500.")
         false_positive_cost = float(false_positive_cost_raw)
         false_negative_cost = float(false_negative_cost_raw)
-        if (
+        if task_type == "binary_classification" and (
             not 0 <= false_positive_cost <= 1_000_000
             or not 0 <= false_negative_cost <= 1_000_000
             or false_positive_cost + false_negative_cost <= 0
@@ -1103,7 +1113,7 @@ def train_dataset(dataset_id: str):
             )
         if split_strategy not in {"random", "time", "group"}:
             raise ValueError("Choose random, chronological, or customer-group validation.")
-        if threshold_objective not in {"f1", "expected_cost"}:
+        if task_type == "binary_classification" and threshold_objective not in {"f1", "expected_cost"}:
             raise ValueError("Choose F1 or expected-cost threshold selection.")
     except ValueError:
         flash(
@@ -1113,17 +1123,33 @@ def train_dataset(dataset_id: str):
         )
         return _render_dataset_detail(dataset_row, form_values=form_values, status_code=400)
 
-    recommended_target = _recommended_target(target_options)
-    if recommended_target and target_column != recommended_target and not confirm_alt:
+    if not target_column or not task_supported:
         flash(
-            f"This banking campaign dataset recommends '{recommended_target}' as the "
-            f"prediction target. Confirm explicitly to train '{target_column}' instead.",
+            "Select a supported binary, multiclass, or regression target candidate.",
             "error",
         )
         return _render_dataset_detail(dataset_row, form_values=form_values, status_code=400)
-
-    if not target_column or not positive_label:
-        flash("Select both a target column and its positive class.", "error")
+    if task_type == "binary_classification":
+        recommended_target = (
+            automl_assessment.get("recommended_target")
+            if automl_assessment.get("problem_type") == "binary_classification"
+            else _recommended_target(target_options)
+        )
+        if recommended_target and target_column != recommended_target and not confirm_alt:
+            flash(
+                f"This dataset suggests '{recommended_target}' as the binary prediction "
+                f"target. Confirm explicitly to train '{target_column}' instead.",
+                "error",
+            )
+            return _render_dataset_detail(dataset_row, form_values=form_values, status_code=400)
+        if not positive_label:
+            flash("Select the positive class for binary classification.", "error")
+            return _render_dataset_detail(dataset_row, form_values=form_values, status_code=400)
+    elif subgroup_column:
+        flash(
+            "Subgroup diagnostics are currently available for binary classification only.",
+            "error",
+        )
         return _render_dataset_detail(dataset_row, form_values=form_values, status_code=400)
 
     profile_columns = profile.get("columns") or []
@@ -1162,6 +1188,7 @@ def train_dataset(dataset_id: str):
             dataset_id=dataset_id,
             payload={
                 "target_column": target_column,
+                "task_type": task_type,
                 "positive_label": positive_label,
                 "test_size": test_size,
                 "scratch_epochs": epochs,
