@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 
 _SENSITIVE_NAME_PATTERN = re.compile(
-    r"(?:^|[_\W])(?<!account_)(age|gender|sex|race|ethnicity|religion|caste|disability|"
+    r"(?:^|[_\W])(account_age|age|gender|sex|race|ethnicity|religion|caste|disability|"
     r"nationality|marital|pregnancy|health)(?:$|[_\W])",
     re.IGNORECASE,
 )
@@ -24,8 +24,9 @@ _IDENTIFIER_NAME_PATTERN = re.compile(
 def is_sensitive_like(column_name: str) -> bool:
     """Identify explicitly named sensitive/protected attributes for governance defaults.
 
-    Match semantic field names rather than arbitrary token suffixes: account_age
-    is tenure, not a person's age, while applicant_age and birth_date are sensitive.
+    Match explicitly named protected attributes. account_age is conservatively
+    flagged for review because its meaning is dataset-specific; users must explicitly
+    approve sensitive-like predictors with a documented justification.
     """
     return bool(_SENSITIVE_NAME_PATTERN.search(str(column_name)))
 
