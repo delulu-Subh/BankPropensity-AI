@@ -437,6 +437,12 @@ def validate_postgres_runtime_role(db: Database, *, worker: bool) -> None:
                 "'EXECUTE') AS can_claim, "
                 "has_function_privilege(current_user, 'reclaim_stale_jobs(integer)', "
                 "'EXECUTE') AS can_reclaim, "
+                "has_function_privilege(current_user, "
+                "'claim_deleting_datasets(text,integer,integer)', 'EXECUTE') "
+                "AS can_claim_deleting_datasets, "
+                "has_function_privilege(current_user, "
+                "'claim_deleting_models(text,integer,integer)', 'EXECUTE') "
+                "AS can_claim_deleting_models, "
                 "has_function_privilege(current_user, 'purge_expired_idempotency_keys(integer)', "
                 "'EXECUTE') AS can_purge, "
                 "has_schema_privilege(current_user, 'public', 'CREATE') AS can_create_public, "
@@ -476,7 +482,7 @@ def validate_postgres_runtime_role(db: Database, *, worker: bool) -> None:
         process = "worker" if worker else "web"
         raise RuntimeError(
             f"Could not validate the production PostgreSQL {process} role. "
-            "Apply migrations 0001-0011 and configure the dedicated restricted login."
+            "Apply migrations 0001-0012 and configure the dedicated restricted login."
         ) from exc
 
     process = "worker" if worker else "web"
@@ -515,6 +521,8 @@ def validate_postgres_runtime_role(db: Database, *, worker: bool) -> None:
             or bool(role["web_member"])
             or not bool(role["can_claim"])
             or not bool(role["can_reclaim"])
+            or not bool(role["can_claim_deleting_datasets"])
+            or not bool(role["can_claim_deleting_models"])
             or bool(role["can_purge"])
             or bool(role["can_lookup_login"])
             or bool(role["can_read_organizations"])
@@ -557,7 +565,16 @@ def validate_postgres_runtime_role(db: Database, *, worker: bool) -> None:
                     "can_read_session_version",
                 )
             )
-            or any(bool(role[key]) for key in ("can_claim", "can_reclaim", "can_purge"))
+            or any(
+                bool(role[key])
+                for key in (
+                    "can_claim",
+                    "can_reclaim",
+                    "can_claim_deleting_datasets",
+                    "can_claim_deleting_models",
+                    "can_purge",
+                )
+            )
         ):
             raise RuntimeError(
                 "The production web login must inherit bankpropensity_web_runtime, "
