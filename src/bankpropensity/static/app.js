@@ -178,6 +178,19 @@
       positive.required = binaryTask;
       positive.disabled = !binaryTask;
       if (!binaryTask) positive.value = "";
+      [
+        "subgroup-column-field",
+        "threshold-objective-field",
+        "false-positive-cost-field",
+        "false-negative-cost-field",
+        "scratch-epochs-field"
+      ].forEach(function (fieldId) {
+        const field = document.getElementById(fieldId);
+        if (!field) return;
+        field.hidden = !binaryTask;
+        const control = field.querySelector("input, select");
+        if (control) control.disabled = !binaryTask;
+      });
       const placeholder = document.createElement("option");
       placeholder.value = "";
       placeholder.textContent = "Select positive class";
