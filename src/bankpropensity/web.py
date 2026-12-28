@@ -1961,7 +1961,7 @@ def api_models():
         )
         rows = s.fetchall(
             "SELECT id, dataset_id, champion_name, target_column, "
-            "positive_label, status, created_at "
+            "positive_label, status, is_promoted, promoted_at, created_at "
             "FROM model_runs WHERE organization_id = ? AND deleted_at IS NULL "
             "ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
             (org_id, PAGE_SIZE, offset),
