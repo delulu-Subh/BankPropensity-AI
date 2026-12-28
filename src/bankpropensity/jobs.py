@@ -5,11 +5,14 @@ from __future__ import annotations
 import hashlib
 import io
 import logging
+import platform
 import re
+import sqlite3
 import threading
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
+from errno import ECONNABORTED, ECONNREFUSED, ECONNRESET, EHOSTUNREACH, ENETUNREACH, ETIMEDOUT, EPIPE
 from pathlib import Path
 from typing import Any
 
@@ -353,6 +356,31 @@ def _update_job_progress(db: Database, *, organization_id: str, job_id: str, pro
         )
 
 
+def _is_retryable_job_exception(exc: Exception) -> bool:
+    """Classify only transient infrastructure failures; validation and data errors stay terminal."""
+    if isinstance(exc, (TimeoutError, ConnectionError)):
+        return True
+    if isinstance(exc, OSError) and getattr(exc, "errno", None) in {
+        ECONNABORTED, ECONNREFUSED, ECONNRESET, EHOSTUNREACH, ENETUNREACH, ETIMEDOUT, EPIPE
+    }:
+        return True
+    if isinstance(exc, sqlite3.OperationalError):
+        message = str(exc).lower()
+        return any(token in message for token in ("database is locked", "database is busy", "disk i/o error"))
+    module = type(exc).__module__.lower()
+    name = type(exc).__name__.lower()
+    if module.startswith("psycopg") and name in {
+        "operationalerror", "interfaceerror", "serializationfailure",
+        "deadlockdetected", "connectiontimeout",
+    }:
+        return True
+    if module.startswith("redis") and name in {
+        "connectionerror", "timeout", "busyloadingerror", "loadingerror",
+    }:
+        return True
+    return False
+
+
 def _execute_job_inner(
     db: Database,
     store: Storage,
@@ -372,7 +400,7 @@ def _execute_job_inner(
             dataset_id = str(job["dataset_id"])
             with db.transaction(org_id=org_id) as s:
                 ds = s.fetchone(
-                    "SELECT id, filename, deleted_at FROM datasets "
+                    "SELECT id, filename, deleted_at, sha256, size_bytes, row_count FROM datasets "
                     "WHERE organization_id = ? AND id = ?",
                     (org_id, dataset_id),
                 )
@@ -395,6 +423,10 @@ def _execute_job_inner(
                 false_positive_cost=float(payload.get("false_positive_cost", 1.0)),
                 false_negative_cost=float(payload.get("false_negative_cost", 5.0)),
                 subgroup_column=payload.get("subgroup_column"),
+                allow_sensitive_features=bool(payload.get("allow_sensitive_features", False)),
+                sensitive_feature_justification=str(
+                    payload.get("sensitive_feature_justification") or ""
+                ),
                 progress_callback=lambda pct: _update_job_progress(
                     db, organization_id=org_id, job_id=job_id, progress=pct
                 ),
@@ -414,6 +446,45 @@ def _execute_job_inner(
                 "rows": bundle["row_count"],
                 "training_sample": bundle.get("training_sample", {}),
                 "schema_version": 2,
+                "model_version": run_id,
+                "data_lineage": {
+                    "dataset_sha256": ds.get("sha256"),
+                    "dataset_size_bytes": ds.get("size_bytes"),
+                    "dataset_row_count": ds.get("row_count"),
+                    "training_rows": bundle.get("row_count"),
+                },
+                "reproducibility": {
+                    "random_state": (bundle.get("split") or {}).get("random_state", 42),
+                    "python_version": platform.python_version(),
+                    "numpy_version": __import__("numpy").__version__,
+                    "pandas_version": __import__("pandas").__version__,
+                    "scikit_learn_version": __import__("sklearn").__version__,
+                },
+                "training_config": {
+                    "task_type": payload.get("task_type", "binary_classification"),
+                    "test_size": payload.get("test_size", 0.2),
+                    "split_strategy": payload.get("split_strategy", "random"),
+                    "rf_estimators_requested": payload.get("rf_estimators", 25),
+                    "scratch_epochs_requested": payload.get("scratch_epochs", 200),
+                    "exclude_columns": list(payload.get("exclude_columns") or []),
+                    "selected_features": list(payload.get("selected_features") or []),
+                },
+                "feature_governance": {
+                    "excluded_sensitive_columns": list(
+                        bundle.get("excluded_sensitive_columns") or []
+                    ),
+                    "included_sensitive_columns": list(
+                        bundle.get("included_sensitive_columns") or []
+                    ),
+                    "sensitive_feature_justification": (
+                        str(payload.get("sensitive_feature_justification") or "")
+                        if bundle.get("included_sensitive_columns")
+                        else None
+                    ),
+                    "feature_availability_confirmed": bool(
+                        payload.get("confirm_feature_availability", False)
+                    ),
+                },
             }
             manifest = store.save_model(run_id, bundle, metadata, organization_id=org_id)
             artifact_sha = manifest["sha256"] if manifest else None
@@ -584,6 +655,47 @@ def _execute_job_inner(
             extra={"job_id": job_id, "org_id": org_id},
         )
         error_code = exc.__class__.__name__[:80]
+        attempt_count = int(job.get("attempt_count") or 1)
+        max_attempts = int(job.get("max_attempts") or 1)
+        retryable = _is_retryable_job_exception(exc) and attempt_count < max_attempts
+        if retryable:
+            # A short bounded delay prevents a tight retry loop while retaining the
+            # original staged batch input and the same idempotent job identity.
+            retry_delay = min(2 ** max(0, attempt_count - 1), 15)
+            time.sleep(retry_delay)
+            with db.transaction(org_id=org_id, immediate=True) as s:
+                s.execute(
+                    "UPDATE jobs SET status = 'queued', progress = 0, worker_id = NULL, "
+                    "heartbeat_at = NULL, completed_at = NULL, error_code = 'transient_error', "
+                    "error_message = 'A temporary service failure occurred; the job is retrying.' "
+                    "WHERE organization_id = ? AND id = ? AND status = 'running'",
+                    (org_id, job_id),
+                )
+                record_audit_event(
+                    s,
+                    organization_id=org_id,
+                    actor_user_id=requested_by,
+                    action=f"job.retry_scheduled.{kind}",
+                    resource_type="job",
+                    resource_id=job_id,
+                    outcome="failure",
+                    details={
+                        "attempt": attempt_count,
+                        "max_attempts": max_attempts,
+                        "error_type": error_code,
+                        "retry_delay_seconds": retry_delay,
+                    },
+                )
+            metrics.inc(
+                "bankpropensity_jobs_retry_scheduled_total", labels={"kind": kind}
+            )
+            return {
+                "status": "retrying",
+                "attempt": attempt_count,
+                "max_attempts": max_attempts,
+                "retry_delay_seconds": retry_delay,
+            }
+
         # Only expose safe validation errors; mask internal/filesystem failures.
         if isinstance(exc, (ValueError, FileNotFoundError)):
             safe_message = str(exc)[:400]
@@ -603,7 +715,7 @@ def _execute_job_inner(
                 resource_type="job",
                 resource_id=job_id,
                 outcome="failure",
-                details={"error_code": error_code},
+                details={"error_code": error_code, "attempt": attempt_count},
             )
         if kind == "batch_score":
             _cleanup_staged_batch_input(store, payload)
