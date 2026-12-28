@@ -151,6 +151,7 @@ def test_profile_emits_actionable_aggregate_observations():
     assert "Potential binary target imbalance" in titles
     assert "High-cardinality categories may expand the feature space" in titles
 
+
 def test_automl_recommends_binary_target_and_excludes_high_confidence_leakage():
     rows = 240
     target = ["yes"] * 72 + ["no"] * (rows - 72)
