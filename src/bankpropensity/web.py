@@ -31,9 +31,9 @@ from flask import (
     session,
     url_for,
 )
+import pandas as pd
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
-import pandas as pd
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 from bankpropensity.artifacts import (
@@ -1353,7 +1353,11 @@ def predict_customer(run_id: str):
             if bundle.get("task_type", "binary_classification") == "binary_classification":
                 result = explain_record(bundle, record)
             else:
-                scored = score_frame(bundle, pd.DataFrame([record]))
+                scoring_record = {
+                    column: record.get(column)
+                    for column in bundle["input_columns"]
+                }
+                scored = score_frame(bundle, pd.DataFrame([scoring_record]))
                 if bundle["task_type"] == "multiclass_classification":
                     class_probabilities = {
                         str(column).removeprefix("class_probability__"): float(scored.iloc[0][column])
