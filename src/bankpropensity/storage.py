@@ -92,6 +92,7 @@ class Storage:
         *,
         signing_key: str | None = None,
         encryption_key: str | None = None,
+        object_storage_required: bool | None = None,
     ) -> None:
         self.root = _assert_no_symlink_ancestors(Path(root))
         self.datasets = self.root / "datasets"
@@ -122,8 +123,12 @@ class Storage:
         self.object_prefix = raw_prefix
         environment = os.environ.get("BANKPROPENSITY_ENV", "development").strip().lower()
         self.object_storage_required = (
-            environment == "production"
-            or os.environ.get("BANKPROPENSITY_REQUIRE_OBJECT_STORAGE", "0") == "1"
+            object_storage_required
+            if object_storage_required is not None
+            else (
+                environment == "production"
+                or os.environ.get("BANKPROPENSITY_REQUIRE_OBJECT_STORAGE", "0") == "1"
+            )
         )
         self.object_client: Any | None = None
         if self.object_storage_required and not self.object_bucket:
@@ -731,6 +736,7 @@ class Storage:
                             "signature": sign_payload(marker_body, self.signing_key),
                         },
                     )
+                    self._upload_existing_file(marker_path)
                     self._resume_model_encryption_migration(
                         run_id=run_id,
                         organization_id=organization_id,
