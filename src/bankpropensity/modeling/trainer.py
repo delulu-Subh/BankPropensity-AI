@@ -232,16 +232,60 @@ def _split_indices(
     return train, validation, test
 
 
+def _stratified_training_sample(
+    features: pd.DataFrame,
+    target: pd.Series,
+    max_rows: int,
+    random_state: int,
+) -> tuple[pd.DataFrame, pd.Series]:
+    """Select a deterministic class-stratified fit sample without touching holdout rows."""
+    limit = int(max_rows)
+    if limit < 2:
+        raise ValueError("The maximum training sample must contain at least two rows.")
+    if len(features) <= limit:
+        return features, target
+
+    values = target.to_numpy()
+    labels, counts = np.unique(values, return_counts=True)
+    if len(labels) != 2:
+        raise ValueError("Training requires exactly two target classes.")
+    ideal = counts.astype(float) * (limit / len(values))
+    quotas = np.maximum(1, np.floor(ideal).astype(int))
+    while int(quotas.sum()) > limit:
+        eligible = np.flatnonzero(quotas > 1)
+        if eligible.size == 0:
+            raise ValueError("The requested training sample is too small for both classes.")
+        reduce_at = eligible[int(np.argmax(quotas[eligible] - ideal[eligible]))]
+        quotas[reduce_at] -= 1
+
+    rng = np.random.default_rng(random_state)
+    selected: list[int] = []
+    remaining: list[int] = []
+    for label, quota in zip(labels, quotas, strict=True):
+        positions = np.flatnonzero(values == label)
+        rng.shuffle(positions)
+        selected.extend(positions[: int(quota)].tolist())
+        remaining.extend(positions[int(quota) :].tolist())
+
+    if len(selected) < limit:
+        rng.shuffle(remaining)
+        selected.extend(remaining[: limit - len(selected)])
+    rng.shuffle(selected)
+    positions = np.asarray(selected, dtype=int)
+    return features.iloc[positions], target.iloc[positions]
+
+
 def train_models(
     frame: pd.DataFrame,
     target_column: str,
     positive_label: str,
     test_size: float = 0.2,
     random_state: int = 42,
-    scratch_epochs: int = 1600,
+    scratch_epochs: int = 300,
     scratch_learning_rate: float = 0.05,
     scratch_l2: float = 0.01,
-    rf_estimators: int = 120,
+    rf_estimators: int = 50,
+    max_fit_rows: int | None = None,
     exclude_columns: list[str] | None = None,
     progress_callback: Any = None,
     split_strategy: str = "random",
@@ -384,8 +428,24 @@ def train_models(
     y_train, y_val, y_test = y.iloc[train_idx], y.iloc[validation_idx], y.iloc[test_idx]
     _report(15)
 
-    preprocessor, numeric_columns, categorical_columns = build_preprocessor(X_train)
-    preprocessor.fit(X_train)
+    configured_fit_rows = (
+        max_fit_rows
+        if max_fit_rows is not None
+        else int(os.environ.get("BANKPROPENSITY_MAX_FIT_ROWS", "15000"))
+    )
+    if configured_fit_rows < 2:
+        raise ValueError("BANKPROPENSITY_MAX_FIT_ROWS must be at least 2.")
+    _report(18)
+    X_fit, y_fit = _stratified_training_sample(
+        X_train, y_train, configured_fit_rows, random_state
+    )
+    sampled_training = len(X_fit) < len(X_train)
+    large_dataset = len(frame) >= 10_000 or sampled_training
+    effective_scratch_epochs = min(int(scratch_epochs), 300 if large_dataset else 800)
+    effective_rf_estimators = min(int(rf_estimators), 50 if large_dataset else 100)
+
+    preprocessor, numeric_columns, categorical_columns = build_preprocessor(X_fit)
+    preprocessor.fit(X_fit)
     feature_names = [str(name) for name in preprocessor.get_feature_names_out()]
     if len(feature_names) > 600:
         raise ValueError(
@@ -410,7 +470,7 @@ def train_models(
             "Remove high-cardinality columns or reduce the dataset size."
         )
 
-    X_train_t = np.asarray(preprocessor.transform(X_train), dtype=np.float64)
+    X_train_t = np.asarray(preprocessor.transform(X_fit), dtype=np.float64)
     X_val_t = np.asarray(preprocessor.transform(X_val), dtype=np.float64)
     X_test_t = np.asarray(preprocessor.transform(X_test), dtype=np.float64)
     feature_map = _make_feature_map(feature_names, numeric_columns, categorical_columns)
@@ -419,17 +479,17 @@ def train_models(
     estimators: dict[str, Any] = {
         "Logistic Regression (from scratch)": LogisticRegressionScratch(
             learning_rate=float(scratch_learning_rate),
-            epochs=int(scratch_epochs),
+            epochs=effective_scratch_epochs,
             l2=float(scratch_l2),
             threshold=0.5,
         ),
         "Logistic Regression (reference)": LogisticRegression(
-            max_iter=2500,
+            max_iter=500,
             solver="lbfgs",
             random_state=random_state,
         ),
         "Random Forest": RandomForestClassifier(
-            n_estimators=int(rf_estimators),
+            n_estimators=effective_rf_estimators,
             max_depth=14,
             min_samples_leaf=2,
             class_weight="balanced_subsample",
@@ -441,13 +501,23 @@ def train_models(
     validation_results: dict[str, dict[str, Any]] = {}
     thresholds: dict[str, float] = {}
     test_results: dict[str, dict[str, Any]] = {}
-    y_train_np = y_train.to_numpy(dtype=int)
+    y_train_np = y_fit.to_numpy(dtype=int)
     y_val_np = y_val.to_numpy(dtype=int)
     y_test_np = y_test.to_numpy(dtype=int)
 
     step_progress = [50, 70, 90]
+    _report(28)
     for idx, (name, estimator) in enumerate(estimators.items()):
-        estimator.fit(X_train_t, y_train_np)
+        if name == "Logistic Regression (from scratch)":
+            estimator.fit(
+                X_train_t,
+                y_train_np,
+                progress_callback=lambda epoch, total: _report(
+                    28 + int(17 * epoch / max(1, total))
+                ),
+            )
+        else:
+            estimator.fit(X_train_t, y_train_np)
         val_probabilities = estimator.predict_proba(X_val_t)[:, 1]
         threshold = (
             select_cost_threshold(
@@ -638,6 +708,16 @@ def train_models(
         "positive_label": str(positive_label),
         "negative_label": str(negative_label),
         "reference_values": reference_values(X_train, date_columns=date_columns),
+        "training_sample": {
+            "sampled": sampled_training,
+            "fit_rows": int(len(X_fit)),
+            "available_train_rows": int(len(X_train)),
+            "fit_fraction": float(len(X_fit) / max(1, len(X_train))),
+            "scratch_epochs_requested": int(scratch_epochs),
+            "scratch_epochs_used": int(effective_scratch_epochs),
+            "rf_estimators_requested": int(rf_estimators),
+            "rf_estimators_used": int(effective_rf_estimators),
+        },
         "split": {
             "method": split_strategy,
             "time_column": time_column if split_strategy == "time" else None,
