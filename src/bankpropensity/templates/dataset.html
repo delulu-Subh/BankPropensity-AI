@@ -44,7 +44,7 @@
     <article class="stat-card">
       <span>DETECTED TASK</span>
       <strong>{{ automl.get('problem_label', 'Undetermined') }}</strong>
-      <small>{% if automl.get('training_supported') %}Supported by the current trainer{% else %}Detection only; training not enabled{% endif %}</small>
+      <small>{% if automl.get('training_supported') %}Detected task can be trained{% elif automl.get('target_candidates') %}Choose a candidate manually; no target was auto-selected{% else %}No supported target was detected{% endif %}</small>
     </article>
     <article class="stat-card">
       <span>RECOMMENDED TARGET</span>
@@ -70,7 +70,7 @@
               <td><b>{{ candidate.name }}</b><small>{{ candidate.reason }}</small></td>
               <td>{{ candidate.task_label }}</td>
               <td>{{ candidate.confidence|title }}</td>
-              <td>{% if candidate.supported %}<span class="pill status-succeeded">Ready</span>{% else %}<span class="pill">Detected only</span>{% endif %}</td>
+              <td>{% if candidate.manual_only %}<span class="pill">Manual selection</span>{% elif candidate.supported %}<span class="pill status-succeeded">Ready</span>{% else %}<span class="pill">Detected only</span>{% endif %}</td>
             </tr>
           {% endfor %}
         </tbody>
@@ -98,9 +98,9 @@
       </ul>
     </div>
   {% elif automl.get('problem_type') in ['regression', 'multiclass_classification'] %}
-    <div class="notice warn-notice">
-      <b>Task detected, but not yet trainable here</b>
-      <p>This release can analyse and identify the task type, but its training engine currently supports binary classification only. It will not silently treat a regression or multiclass target as a binary outcome.</p>
+    <div class="notice compact-notice">
+      <b>Task-specific training is available</b>
+      <p>The trainer uses metrics and model families suited to this task. Review the target and prediction-time feature availability before queueing the run.</p>
     </div>
   {% endif %}
   <p class="footnote">Automated detection uses column names and aggregate distributions. It is an assistant for review, not a guarantee that the selected target is correct or that leakage has been fully eliminated.</p>
