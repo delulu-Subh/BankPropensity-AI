@@ -710,6 +710,39 @@ def train_models(
                 }
             )
 
+    fairness_summary: dict[str, Any] = {}
+    if subgroup_metrics:
+        selection_rates = [float(item["selection_rate"]) for item in subgroup_metrics]
+        tpr_values = [
+            float(item["true_positive_rate"])
+            for item in subgroup_metrics
+            if item["true_positive_rate"] is not None
+        ]
+        fpr_values = [
+            float(item["false_positive_rate"])
+            for item in subgroup_metrics
+            if item["false_positive_rate"] is not None
+        ]
+        selection_min, selection_max = min(selection_rates), max(selection_rates)
+        fairness_summary = {
+            "group_count": len(subgroup_metrics),
+            "selection_rate_gap": float(selection_max - selection_min),
+            "selection_rate_ratio": (
+                float(selection_min / selection_max) if selection_max > 0 else None
+            ),
+            "true_positive_rate_gap": (
+                float(max(tpr_values) - min(tpr_values)) if len(tpr_values) >= 2 else None
+            ),
+            "false_positive_rate_gap": (
+                float(max(fpr_values) - min(fpr_values)) if len(fpr_values) >= 2 else None
+            ),
+            "minimum_group_rows": min(int(item["rows"]) for item in subgroup_metrics),
+            "interpretation": (
+                "Descriptive screening statistics only; investigate sample sizes, uncertainty, "
+                "feature proxies, calibration, and applicable law before operational use."
+            ),
+        }
+
     _report(100)
     if split_strategy == "time":
         validation_assumptions = (
@@ -782,6 +815,7 @@ def train_models(
         "false_negative_cost": fn_cost,
         "subgroup_column": subgroup_column,
         "subgroup_metrics": subgroup_metrics,
+        "fairness_summary": fairness_summary,
         "subgroup_note": subgroup_note,
         "excluded_group_columns": excluded_group_columns,
         "excluded_subgroup_columns": excluded_subgroup_columns,
