@@ -161,3 +161,15 @@ def test_dataset_profile_reports_invalid_date_values_without_sample_values():
         observation["title"] == "Some date values could not be interpreted"
         for observation in profile["observations"]
     )
+
+
+
+def test_datetime_parser_rejects_timezone_conversion_overflow():
+    from datetime import timedelta
+
+    from bankpropensity.data.dates import datetime_to_epoch_days
+
+    extreme_offset = timezone(timedelta(hours=14))
+    value = datetime(1, 1, 1, tzinfo=extreme_offset)
+
+    assert np.isnan(datetime_to_epoch_days(value))
