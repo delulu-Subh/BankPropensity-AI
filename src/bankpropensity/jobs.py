@@ -29,6 +29,7 @@ from bankpropensity.data.io import read_dataset
 from bankpropensity.db import Database, json_dumps, json_loads, utcnow_iso
 from bankpropensity.metrics_obs import metrics
 from bankpropensity.modeling.exports import csv_bytes, metrics_xlsx_bytes
+from bankpropensity.modeling.monitoring import feature_drift_report
 from bankpropensity.modeling.trainer import score_frame, train_models
 from bankpropensity.reporting import build_decision_report
 from bankpropensity.storage import Storage, new_id, validate_id
@@ -591,6 +592,7 @@ def _execute_job_inner(
                 io.BytesIO(store.read_secure_file(input_path, migrate_legacy=True)),
                 display_name,
             )
+            drift_report = feature_drift_report(bundle, frame)
             _update_job_progress(db, organization_id=org_id, job_id=job_id, progress=55)
             scored = score_frame(bundle, frame)
             export_id = new_id()
@@ -602,6 +604,7 @@ def _execute_job_inner(
                 "extension": ".csv",
                 "download_name": f"bankpropensity_scores_{run_id[:8]}.csv",
                 "rows_scored": int(len(scored)),
+                "drift_report": drift_report,
             }
 
         elif kind == "report_pdf":
