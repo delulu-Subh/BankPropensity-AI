@@ -504,6 +504,9 @@ def _execute_job_inner(
                 "extension": ".csv",
                 "download_name": f"bankpropensity_scores_{run_id[:8]}.csv",
                 "rows_scored": int(len(scored)),
+                "missing_input_columns": list(
+                    scored.attrs.get("missing_input_columns") or []
+                ),
             }
 
         elif kind == "report_pdf":
