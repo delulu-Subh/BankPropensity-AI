@@ -11,7 +11,7 @@ from sklearn.impute import SimpleImputer
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
-from bankpropensity.data.dates import date_value_to_epoch_days
+from bankpropensity.data.dates import date_value_to_epoch_days, epoch_days_to_iso
 
 
 def build_preprocessor(frame: pd.DataFrame) -> tuple[ColumnTransformer, list[str], list[str]]:
@@ -119,9 +119,27 @@ def normalize_input_features(
     bool_set = set(boolean_columns or [])
     date_set = set(date_columns or [])
     normalized = frame.copy()
+    date_parse_diagnostics: list[dict[str, Any]] = []
     for column in numeric:
         if column in date_set:
-            normalized[column] = _date_to_days(normalized[column])
+            source = normalized[column]
+            source_missing = source.isna()
+            parsed = _date_to_days(source)
+            invalid = parsed.isna() & ~source_missing
+            non_missing_count = int((~source_missing).sum())
+            invalid_count = int(invalid.sum())
+            date_parse_diagnostics.append(
+                {
+                    "column": str(column),
+                    "non_missing_values": non_missing_count,
+                    "parsed_values": non_missing_count - invalid_count,
+                    "invalid_values": invalid_count,
+                    "invalid_pct": round(
+                        100.0 * invalid_count / max(1, non_missing_count), 2
+                    ),
+                }
+            )
+            normalized[column] = parsed
         elif column in bool_set:
             normalized[column] = normalized[column].map(_coerce_bool_to_float).astype(float)
         else:
@@ -129,6 +147,7 @@ def normalize_input_features(
             normalized[column] = normalized[column].replace([np.inf, -np.inf], np.nan)
     for column in categorical:
         normalized[column] = normalized[column].map(_canonicalize_category).astype(object)
+    normalized.attrs["date_parse_diagnostics"] = date_parse_diagnostics
     return normalized
 
 
@@ -144,9 +163,7 @@ def reference_values(
         if pd.api.types.is_numeric_dtype(series):
             value = series.median()
             if str(column) in date_set and pd.notna(value):
-                value = pd.to_datetime(float(value), unit="D", origin="unix", utc=True).strftime(
-                    "%Y-%m-%d"
-                )
+                value = epoch_days_to_iso(float(value))
         else:
             modes = series.mode(dropna=True)
             value = modes.iloc[0] if not modes.empty else None
