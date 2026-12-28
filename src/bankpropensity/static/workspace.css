@@ -2184,3 +2184,55 @@ body.app-shell {
 body.app-shell.sidebar-open {
   overflow: hidden;
 }
+
+
+/* Explicit layouts for the model-evaluation and customer-scoring templates. */
+.app-content .metrics-table {
+  min-width: 760px;
+  font-variant-numeric: tabular-nums;
+}
+.app-content .metrics-table th:not(:first-child),
+.app-content .metrics-table td:not(:first-child) {
+  text-align: right;
+}
+.app-content .metrics-table td:first-child {
+  min-width: 140px;
+}
+.app-content .importance-progress {
+  min-width: 90px;
+  accent-color: var(--bp-teal);
+}
+.app-content .importance-progress::-webkit-progress-value {
+  background: linear-gradient(90deg, #609dd0, #8ad9ce);
+}
+.app-content .importance-progress::-moz-progress-bar {
+  background: linear-gradient(90deg, #609dd0, #8ad9ce);
+}
+.app-content .prediction-layout {
+  align-items: start;
+}
+.app-content .prediction-layout > .panel {
+  min-width: 0;
+}
+.app-content .result-panel {
+  position: relative;
+  align-self: start;
+  border-color: rgba(138, 217, 206, .17);
+  background:
+    radial-gradient(ellipse at 100% 0%, rgba(56, 137, 129, .08), transparent 58%),
+    linear-gradient(145deg, rgba(17, 29, 43, .95), rgba(10, 18, 29, .96));
+}
+.app-content .result-panel .probability-display {
+  margin-top: 4px;
+}
+@media (min-width: 901px) {
+  .app-content .prediction-layout .result-panel {
+    position: sticky;
+    top: 96px;
+  }
+}
+@media (max-width: 900px) {
+  .app-content .prediction-layout .result-panel {
+    position: static;
+  }
+}
