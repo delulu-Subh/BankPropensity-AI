@@ -999,9 +999,10 @@ def delete_dataset(dataset_id: str):
             (now_iso, org_id, dataset_id),
         )
         s.execute(
-            "UPDATE model_runs SET status = 'deleting', deleted_at = ? "
+            "UPDATE model_runs SET status = 'deleting', deleted_at = ?, "
+            "is_promoted = ?, promoted_at = NULL, promoted_by = NULL "
             "WHERE organization_id = ? AND dataset_id = ? AND deleted_at IS NULL",
-            (now_iso, org_id, dataset_id),
+            (now_iso, False if _db().backend == "postgres" else 0, org_id, dataset_id),
         )
         record_audit_event(
             s,
@@ -1353,7 +1354,8 @@ def list_models_page():
             or 0
         )
         rows = s.fetchall(
-            "SELECT id, champion_name, target_column, positive_label, metadata, created_at "
+            "SELECT id, champion_name, target_column, positive_label, metadata, created_at, "
+            "is_promoted, promoted_at "
             "FROM model_runs WHERE organization_id = ? AND deleted_at IS NULL "
             "ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
             (org_id, PAGE_SIZE, offset),
@@ -1372,11 +1374,82 @@ def list_models_page():
 @login_required
 @require_permission("read")
 def model_detail(run_id: str):
-    bundle, metadata, _row = _load_verified_bundle(run_id)
+    bundle, metadata, model_row = _load_verified_bundle(run_id)
     return render_template(
-        "model.html", run_id=run_id, bundle=bundle, metadata=metadata,
+        "model.html",
+        run_id=run_id,
+        bundle=bundle,
+        metadata=metadata,
+        model_row=model_row,
         report_idempotency_key=secrets.token_urlsafe(24),
     )
+
+
+@bp.post("/models/<run_id>/promotion")
+@login_required
+@require_permission("promote_model")
+def set_model_promotion(run_id: str):
+    """Promote or withdraw one successful model as the organization's champion."""
+    org_id = g.user["organization_id"]
+    actor_id = g.user["user_id"]
+    action = request.form.get("action", "").strip().lower()
+    if action not in {"promote", "withdraw"}:
+        abort(400, description="Choose promote or withdraw.")
+
+    with _db().transaction(org_id=org_id, user_id=actor_id, immediate=True) as session:
+        model = session.fetchone(
+            "SELECT id, status, deleted_at FROM model_runs "
+            "WHERE organization_id = ? AND id = ?",
+            (org_id, run_id),
+        )
+        if not model or model.get("deleted_at"):
+            abort(404)
+        if model["status"] != "succeeded":
+            abort(409, description="Only successfully trained models can be promoted.")
+
+        false_value = False if _db().backend == "postgres" else 0
+        true_value = True if _db().backend == "postgres" else 1
+        if action == "promote":
+            session.execute(
+                "UPDATE model_runs SET is_promoted = ?, promoted_at = NULL, promoted_by = NULL "
+                "WHERE organization_id = ? AND is_promoted = ?",
+                (false_value, org_id, true_value),
+            )
+            session.execute(
+                "UPDATE model_runs SET is_promoted = ?, promoted_at = ?, promoted_by = ? "
+                "WHERE organization_id = ? AND id = ? AND status = 'succeeded' "
+                "AND deleted_at IS NULL",
+                (true_value, utcnow_iso(), actor_id, org_id, run_id),
+            )
+            audit_action = "model.promoted"
+        else:
+            session.execute(
+                "UPDATE model_runs SET is_promoted = ?, promoted_at = NULL, promoted_by = NULL "
+                "WHERE organization_id = ? AND id = ? AND is_promoted = ?",
+                (false_value, org_id, run_id, true_value),
+            )
+            audit_action = "model.promotion_withdrawn"
+
+        record_audit_event(
+            session,
+            organization_id=org_id,
+            actor_user_id=actor_id,
+            action=audit_action,
+            resource_type="model_run",
+            resource_id=run_id,
+            outcome="success",
+            request_id=g.request_id,
+            source_ip=request.remote_addr,
+            details={"action": action},
+        )
+
+    flash(
+        "Model promoted as the workspace champion."
+        if action == "promote"
+        else "Model promotion withdrawn.",
+        "success",
+    )
+    return redirect(url_for("main.model_detail", run_id=run_id))
 
 
 @bp.post("/models/<run_id>/delete")
@@ -1402,9 +1475,10 @@ def delete_model(run_id: str):
         )
         export_refs = _export_refs_from_jobs(job_rows)
         s.execute(
-            "UPDATE model_runs SET status = 'deleting', deleted_at = ? "
+            "UPDATE model_runs SET status = 'deleting', deleted_at = ?, "
+            "is_promoted = ?, promoted_at = NULL, promoted_by = NULL "
             "WHERE organization_id = ? AND id = ?",
-            (utcnow_iso(), org_id, run_id),
+            (utcnow_iso(), False if _db().backend == "postgres" else 0, org_id, run_id),
         )
         record_audit_event(
             s,
