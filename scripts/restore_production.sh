@@ -68,7 +68,12 @@ target_prefix="${target_prefix%/}"
 
 target_uri="s3://$target_bucket"
 [[ -z "$target_prefix" ]] || target_uri="$target_uri/$target_prefix"
-if aws s3 ls "$target_uri/" | grep -q .; then
+restore_aws_args=()
+if [[ -n "${BANKPROPENSITY_RESTORE_OBJECT_STORAGE_ENDPOINT_URL:-}" ]]; then
+  restore_aws_args+=(--endpoint-url "$BANKPROPENSITY_RESTORE_OBJECT_STORAGE_ENDPOINT_URL")
+fi
+export AWS_DEFAULT_REGION="${BANKPROPENSITY_RESTORE_OBJECT_STORAGE_REGION:-${AWS_REGION:-ap-southeast-1}}"
+if aws s3 ls "${restore_aws_args[@]}" "$target_uri/" | grep -q .; then
   echo "Restore object-storage destination is not empty; refusing to overwrite it." >&2
   exit 1
 fi
@@ -84,7 +89,7 @@ tar --extract --file="$work/storage-cache.tar" --directory="$restore_root" \
 mkdir -m 0700 "$work/restore-object-storage"
 tar --extract --file="$work/object-storage.tar" \
   --directory="$work/restore-object-storage" --no-same-owner --no-same-permissions
-aws s3 sync "$work/restore-object-storage/" "$target_uri/" --only-show-errors
+aws s3 sync "${restore_aws_args[@]}" --only-show-errors "$work/restore-object-storage/" "$target_uri/"
 
 pg_restore --exit-on-error --no-owner --no-acl \
   --dbname="$BANKPROPENSITY_RESTORE_DATABASE_URL" "$work/database.dump"
