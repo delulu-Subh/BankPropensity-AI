@@ -476,7 +476,7 @@ def validate_postgres_runtime_role(db: Database, *, worker: bool) -> None:
         process = "worker" if worker else "web"
         raise RuntimeError(
             f"Could not validate the production PostgreSQL {process} role. "
-            "Apply migrations 0001-0009 and configure the dedicated restricted login."
+            "Apply migrations 0001-0011 and configure the dedicated restricted login."
         ) from exc
 
     process = "worker" if worker else "web"
