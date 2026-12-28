@@ -80,11 +80,11 @@ if [[ -n "$target_prefix" ]]; then
 fi
 if ! target_versions="$(aws "${restore_aws_args[@]}" s3api list-object-versions \
   --bucket "$target_bucket" "${prefix_args[@]}" --max-items 1 \
-  --query 'length(Versions || `[]`) + length(DeleteMarkers || `[]`)' --output text)"; then
+  --query 'Versions[0].Key || DeleteMarkers[0].Key' --output text)"; then
   echo "Could not verify all object versions in the restore destination; refusing to continue." >&2
   exit 1
 fi
-if [[ "$target_versions" != "0" ]]; then
+if [[ -n "$target_versions" && "$target_versions" != "None" ]]; then
   echo "Restore object-storage destination contains objects, versions, or delete markers; refusing to overwrite it." >&2
   exit 1
 fi
