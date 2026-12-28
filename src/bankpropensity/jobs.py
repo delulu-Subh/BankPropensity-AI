@@ -417,7 +417,30 @@ def _execute_job_inner(
 
     try:
         result: dict[str, Any] = {}
-        if kind == "train":
+        if kind == "train" and job.get("model_run_id"):
+            # A transient error may occur after the model-run transaction commits but
+            # before the job is marked succeeded. Reuse that committed model on retry.
+            run_id = str(job["model_run_id"])
+            with db.transaction(org_id=org_id) as session:
+                existing_model = session.fetchone(
+                    "SELECT id, champion_name, status, deleted_at FROM model_runs "
+                    "WHERE organization_id = ? AND id = ?",
+                    (org_id, run_id),
+                )
+            if (
+                not existing_model
+                or existing_model["status"] != "succeeded"
+                or existing_model.get("deleted_at")
+            ):
+                raise FileNotFoundError(
+                    "The previously committed model run is no longer available."
+                )
+            result = {
+                "model_run_id": run_id,
+                "champion_name": str(existing_model["champion_name"]),
+            }
+            metrics.inc("bankpropensity_training_commit_reused_total")
+        elif kind == "train":
             dataset_id = str(job["dataset_id"])
             with db.transaction(org_id=org_id) as s:
                 ds = s.fetchone(
@@ -541,6 +564,14 @@ def _execute_job_inner(
                             utcnow_iso(),
                         ),
                     )
+                    # Persist the model/job relationship in the same transaction as
+                    # the model row so recovery cannot train a duplicate after a
+                    # successful model commit.
+                    s.execute(
+                        "UPDATE jobs SET model_run_id = ? "
+                        "WHERE organization_id = ? AND id = ?",
+                        (run_id, org_id, job_id),
+                    )
                     record_audit_event(
                         s,
                         organization_id=org_id,
@@ -573,11 +604,6 @@ def _execute_job_inner(
                     )
                 raise
             result = {"model_run_id": run_id, "champion_name": bundle["champion_name"]}
-            with db.transaction(org_id=org_id, immediate=True) as s:
-                s.execute(
-                    "UPDATE jobs SET model_run_id = ? WHERE organization_id = ? AND id = ?",
-                    (run_id, org_id, job_id),
-                )
             metrics.observe(
                 "bankpropensity_training_duration_seconds", time.perf_counter() - started
             )
