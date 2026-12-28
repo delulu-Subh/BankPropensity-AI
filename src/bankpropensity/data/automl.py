@@ -189,6 +189,81 @@ def _leakage_suspects(frame: pd.DataFrame, target_column: str) -> list[dict[str,
     return suspects[:12]
 
 
+MAX_BINARY_TARGET_COPY_COMPARISONS = 64
+
+
+def _binary_target_copy_relationships(
+    frame: pd.DataFrame,
+    candidates: list[dict[str, Any]],
+) -> set[tuple[str, str]]:
+    """Find copied binary target candidates with a bounded, pre-normalized scan.
+
+    Every candidate remains eligible for ambiguity reporting. Once the comparison
+    budget is exhausted, unexamined pairs are conservatively left distinct rather
+    than silently discarding a possible business target.
+    """
+    names = sorted(
+        {
+            str(item.get("name"))
+            for item in candidates
+            if str(item.get("name", "")) in frame.columns
+        },
+        key=lambda name: (
+            -max(
+                int(item.get("score", 0))
+                for item in candidates
+                if str(item.get("name")) == name
+            ),
+            name,
+        ),
+    )
+    if len(names) < 2:
+        return set()
+
+    normalized = {
+        name: frame[name].astype("string").str.strip()
+        for name in names
+    }
+    minimum_pairs = max(20, int(np.ceil(len(frame) * 0.5)))
+    copied_pairs: set[tuple[str, str]] = set()
+    comparisons = 0
+
+    for left_index, left_name in enumerate(names[:-1]):
+        left = normalized[left_name]
+        for right_name in names[left_index + 1:]:
+            if comparisons >= MAX_BINARY_TARGET_COPY_COMPARISONS:
+                return copied_pairs
+            comparisons += 1
+
+            right = normalized[right_name]
+            mask = left.notna() & right.notna()
+            if int(mask.sum()) < minimum_pairs:
+                continue
+
+            comparable_left = left[mask]
+            comparable_right = right[mask]
+            agreement = float(comparable_left.eq(comparable_right).mean())
+            if agreement < 0.995:
+                numeric_left = pd.to_numeric(comparable_left, errors="coerce")
+                numeric_right = pd.to_numeric(comparable_right, errors="coerce")
+                numeric_mask = numeric_left.notna() & numeric_right.notna()
+                if int(numeric_mask.sum()) >= minimum_pairs:
+                    numeric_agreement = float(
+                        np.isclose(
+                            numeric_left[numeric_mask].to_numpy(dtype=float),
+                            numeric_right[numeric_mask].to_numpy(dtype=float),
+                            rtol=0,
+                            atol=1e-12,
+                        ).mean()
+                    )
+                    agreement = max(agreement, numeric_agreement)
+
+            if agreement >= 0.995:
+                copied_pairs.add((left_name, right_name))
+
+    return copied_pairs
+
+
 def build_automl_assessment(
     frame: pd.DataFrame,
     binary_targets: list[dict[str, Any]],
@@ -323,32 +398,22 @@ def build_automl_assessment(
     named_regression = [
         item for item in regression_candidates if int(item["score"]) >= 57
     ]
-    for candidate in binary_candidates:
-        candidate_suspects = _leakage_suspects(frame, str(candidate["name"]))
-        candidate["leakage_suspects"] = candidate_suspects
-        candidate["auto_excluded_columns"] = [
-            item["column"]
-            for item in candidate_suspects
-            if item.get("auto_exclude")
-        ]
-
-    # Collapse exact/near-exact copies of another binary target candidate by
-    # retaining the semantically stronger field. If scores tie, keep both so
-    # the user must resolve the ambiguity rather than relying on column order.
+    # Collapse exact/near-exact copies among binary target candidates with one
+    # bounded pairwise pass. Do not run a full rows-by-columns leakage scan for
+    # every possible target; that work is deferred until one target is selected.
     binary_by_name = {str(item["name"]): item for item in binary_candidates}
     target_proxy_names: set[str] = set()
-    for candidate in binary_candidates:
-        for suspect in candidate.get("leakage_suspects", []):
-            other_name = str(suspect.get("column", ""))
-            other = binary_by_name.get(other_name)
-            if other is None or suspect.get("severity") != "critical":
-                continue
-            candidate_score = int(candidate["score"])
-            other_score = int(other["score"])
-            if candidate_score > other_score:
-                target_proxy_names.add(other_name)
-            elif other_score > candidate_score:
-                target_proxy_names.add(str(candidate["name"]))
+    for left_name, right_name in _binary_target_copy_relationships(
+        frame, binary_candidates
+    ):
+        left_candidate = binary_by_name[left_name]
+        right_candidate = binary_by_name[right_name]
+        left_score = int(left_candidate["score"])
+        right_score = int(right_candidate["score"])
+        if left_score > right_score:
+            target_proxy_names.add(right_name)
+        elif right_score > left_score:
+            target_proxy_names.add(left_name)
 
     credible_binary_candidates = [
         item for item in binary_candidates
