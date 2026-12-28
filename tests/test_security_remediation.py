@@ -69,7 +69,8 @@ def _login_as(client, email: str, password: str) -> None:
 def test_anonymous_requests_blocked_on_all_protected_routes(tmp_path):
     app = _make_app(tmp_path)
     client = app.test_client()
-    for path in ("/", "/datasets", "/datasets/upload", "/models", "/jobs", "/audit"):
+    assert client.get("/").status_code == 200
+    for path in ("/workspace", "/datasets", "/datasets/upload", "/models", "/jobs", "/audit"):
         res = client.get(path)
         assert res.status_code == 302 and "/login" in res.headers["Location"]
     assert client.get("/api/v1/datasets").status_code == 401
