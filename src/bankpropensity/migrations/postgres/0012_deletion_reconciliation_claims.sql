@@ -21,7 +21,9 @@ CREATE INDEX model_runs_deleting_cleanup_idx
 
 GRANT SELECT ON datasets, model_runs, jobs TO bankpropensity_definer;
 GRANT UPDATE (cleanup_claimed_at, cleanup_claimed_by)
-    ON datasets, model_runs TO bankpropensity_definer;
+    ON datasets TO bankpropensity_definer;
+GRANT UPDATE (cleanup_claimed_at, cleanup_claimed_by)
+    ON model_runs TO bankpropensity_definer;
 
 CREATE OR REPLACE FUNCTION claim_deleting_datasets(
     p_worker_id text,
@@ -66,8 +68,8 @@ BEGIN
                 )
           )
         ORDER BY d.created_at, d.id
-        FOR UPDATE OF d SKIP LOCKED
         LIMIT p_limit
+        FOR UPDATE OF d SKIP LOCKED
     ),
     claimed AS (
         UPDATE public.datasets AS d
@@ -120,8 +122,8 @@ BEGIN
                 AND j.status IN ('queued', 'running')
           )
         ORDER BY m.created_at, m.id
-        FOR UPDATE OF m SKIP LOCKED
         LIMIT p_limit
+        FOR UPDATE OF m SKIP LOCKED
     ),
     claimed AS (
         UPDATE public.model_runs AS m
