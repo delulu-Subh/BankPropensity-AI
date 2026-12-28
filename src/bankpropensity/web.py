@@ -33,6 +33,7 @@ from flask import (
 )
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
+import pandas as pd
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 from bankpropensity.artifacts import (
@@ -80,6 +81,7 @@ from bankpropensity.logging_utils import configure_logging
 from bankpropensity.metrics_obs import metrics
 from bankpropensity.modeling.explain import explain_record
 from bankpropensity.modeling.exports import metrics_xlsx_bytes
+from bankpropensity.modeling.trainer import score_frame
 from bankpropensity.reporting import build_decision_report
 from bankpropensity.storage import Storage, new_id, validate_id
 
@@ -893,7 +895,6 @@ def _render_dataset_detail(
         recommended_target = (
             automl_assessment.get("recommended_target")
             if automl_assessment.get("training_supported")
-            and automl_assessment.get("problem_type") == "binary_classification"
             else None
         )
     else:
@@ -1348,7 +1349,31 @@ def predict_customer(run_id: str):
                     form_record[column] = raw_val
                     if raw_val != "":
                         record[column] = raw_val
-            result = explain_record(bundle, record)
+            if bundle.get("task_type", "binary_classification") == "binary_classification":
+                result = explain_record(bundle, record)
+            else:
+                scored = score_frame(bundle, pd.DataFrame([record]))
+                if bundle["task_type"] == "multiclass_classification":
+                    class_probabilities = {
+                        str(column).removeprefix("class_probability__"): float(scored.iloc[0][column])
+                        for column in scored.columns
+                        if str(column).startswith("class_probability__")
+                    }
+                    result = {
+                        "task_type": "multiclass_classification",
+                        "model": bundle["champion_name"],
+                        "predicted_class": str(scored.iloc[0]["predicted_class"]),
+                        "prediction_confidence": float(
+                            scored.iloc[0]["prediction_confidence"]
+                        ),
+                        "class_probabilities": class_probabilities,
+                    }
+                else:
+                    result = {
+                        "task_type": "regression",
+                        "model": bundle["champion_name"],
+                        "predicted_value": float(scored.iloc[0]["predicted_value"]),
+                    }
             record_json = json.dumps(record, indent=2, default=str)
             with _db().transaction(
                 org_id=g.user["organization_id"], user_id=g.user["user_id"]
