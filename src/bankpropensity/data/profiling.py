@@ -121,9 +121,10 @@ def _build_observations(
     high_cardinality = [
         str(item["name"])
         for item in columns
-        if item["dtype"] == "object"
+        if item.get("top_values") is not None
         and not item["identifier_like"]
         and not item["sensitive"]
+        and not item["date_like"]
         and item["unique"] >= 25
         and item["unique_pct"] >= 20
     ]
