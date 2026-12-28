@@ -862,3 +862,78 @@ def test_model_detail_page_survives_missing_champion_feature_importance(tmp_path
     assert response.status_code == 200
     assert b"Global feature importance is unavailable" in response.data
     assert bundle["champion_name"].encode() in response.data
+
+
+def test_workspace_model_promotion_is_exclusive_audited_and_withdrawable(tmp_path):
+    app, org, user = _make_app_and_user(tmp_path, csrf_enabled=False, role="owner")
+    client = _login(app.test_client())
+    store = Storage(tmp_path, signing_key=app.config["ARTIFACT_SIGNING_KEY"])
+
+    _dataset_a, model_a = _upload_and_train_for_deletion(
+        app, client, store, "promotion-a.csv"
+    )
+    promoted_a = client.post(
+        f"/models/{model_a}/promotion", data={"action": "promote"}
+    )
+    assert promoted_a.status_code == 302
+    with app.extensions["db"].transaction() as session:
+        first = session.fetchone(
+            "SELECT is_promoted, promoted_by, promoted_at FROM model_runs "
+            "WHERE organization_id = ? AND id = ?",
+            (org["id"], model_a),
+        )
+    assert bool(first["is_promoted"])
+    assert first["promoted_by"] == user["id"]
+    assert first["promoted_at"] is not None
+    assert "WORKSPACE CHAMPION" in client.get("/models").get_data(as_text=True)
+
+    _dataset_b, model_b = _upload_and_train_for_deletion(
+        app, client, store, "promotion-b.csv"
+    )
+    promoted_b = client.post(
+        f"/models/{model_b}/promotion", data={"action": "promote"}
+    )
+    assert promoted_b.status_code == 302
+    with app.extensions["db"].transaction() as session:
+        promoted = session.fetchall(
+            "SELECT id FROM model_runs WHERE organization_id = ? AND is_promoted = 1",
+            (org["id"],),
+        )
+    assert promoted == [{"id": model_b}]
+
+    withdrawn = client.post(
+        f"/models/{model_b}/promotion", data={"action": "withdraw"}
+    )
+    assert withdrawn.status_code == 302
+    with app.extensions["db"].transaction() as session:
+        active = session.scalar(
+            "SELECT COUNT(*) FROM model_runs WHERE organization_id = ? AND is_promoted = 1",
+            (org["id"],),
+        )
+        events = session.fetchall(
+            "SELECT action FROM audit_events WHERE organization_id = ? "
+            "AND action IN ('model.promoted', 'model.promotion_withdrawn') "
+            "ORDER BY id",
+            (org["id"],),
+        )
+    assert active == 0
+    assert [row["action"] for row in events] == [
+        "model.promoted",
+        "model.promoted",
+        "model.promotion_withdrawn",
+    ]
+
+
+def test_only_admin_or_owner_can_promote_a_model(tmp_path):
+    app, _org, _user = _make_app_and_user(tmp_path, csrf_enabled=False, role="analyst")
+    client = _login(app.test_client())
+    store = Storage(tmp_path, signing_key=app.config["ARTIFACT_SIGNING_KEY"])
+    _dataset_id, model_id = _upload_and_train_for_deletion(
+        app, client, store, "promotion-permission.csv"
+    )
+
+    response = client.post(
+        f"/models/{model_id}/promotion", data={"action": "promote"}
+    )
+
+    assert response.status_code == 403
