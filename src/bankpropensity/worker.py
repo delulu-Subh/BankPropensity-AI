@@ -16,8 +16,8 @@ from bankpropensity.jobs import (
     claim_next_job,
     cleanup_expired_guest_workspaces,
     execute_job,
-    reconcile_deleting_resources,
     reclaim_stale_jobs,
+    reconcile_deleting_resources,
 )
 from bankpropensity.logging_utils import configure_logging
 from bankpropensity.storage import Storage
