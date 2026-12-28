@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
-# Create a timestamped PostgreSQL + local-storage backup bundle.
+# Encrypted PostgreSQL + S3 object-store backup bundle.
 set -Eeuo pipefail
+umask 077
 
 : "${BANKPROPENSITY_DATABASE_URL:?Set BANKPROPENSITY_DATABASE_URL to the backup PostgreSQL DSN}"
-: "${BANKPROPENSITY_INSTANCE:?Set BANKPROPENSITY_INSTANCE to the application storage directory}"
-: "${BANKPROPENSITY_BACKUP_DIR:?Set BANKPROPENSITY_BACKUP_DIR to the backup parent directory}"
+: "${BANKPROPENSITY_INSTANCE:?Set BANKPROPENSITY_INSTANCE to the application cache directory}"
+: "${BANKPROPENSITY_OBJECT_STORAGE_BUCKET:?Set BANKPROPENSITY_OBJECT_STORAGE_BUCKET}"
+: "${BANKPROPENSITY_BACKUP_DIR:?Set BANKPROPENSITY_BACKUP_DIR}"
+: "${BANKPROPENSITY_BACKUP_AGE_RECIPIENT:?Set an age recipient for encrypting backup artifacts}"
 
-for command in pg_dump tar sha256sum realpath date; do
+for command in pg_dump tar sha256sum realpath date age aws mktemp; do
   command -v "$command" >/dev/null 2>&1 || {
     echo "Required command not found: $command" >&2
     exit 127
@@ -23,25 +26,40 @@ backup_root="$(realpath "$BANKPROPENSITY_BACKUP_DIR")"
 backup_id="$(date -u +%Y%m%dT%H%M%SZ)"
 destination="$backup_root/$backup_id"
 mkdir -m 0700 "$destination"
+work="$(mktemp -d "$destination/.work.XXXXXX")"
+chmod 0700 "$work"
 
 cleanup() {
-  if [[ -n "${tmp_db:-}" && -f "$tmp_db" ]]; then rm -f "$tmp_db"; fi
-  if [[ -n "${tmp_storage:-}" && -f "$tmp_storage" ]]; then rm -f "$tmp_storage"; fi
+  rm -rf "$work"
 }
 trap cleanup EXIT
 
-tmp_db="$destination/database.dump.partial"
-tmp_storage="$destination/storage.tar.partial"
+object_prefix="${BANKPROPENSITY_OBJECT_STORAGE_PREFIX:-bankpropensity}"
+object_prefix="${object_prefix#/}"
+object_prefix="${object_prefix%/}"
+source="s3://${BANKPROPENSITY_OBJECT_STORAGE_BUCKET}/${object_prefix}"
+mkdir -m 0700 "$work/object-storage"
+aws s3 sync "$source/" "$work/object-storage/" --only-show-errors
 
 pg_dump --format=custom --no-owner --no-acl \
-  --file="$tmp_db" "$BANKPROPENSITY_DATABASE_URL"
-tar --create --file="$tmp_storage" --directory="$storage_root" .
+  --file="$work/database.dump" "$BANKPROPENSITY_DATABASE_URL"
+tar --create --file="$work/storage-cache.tar" --directory="$storage_root" .
+tar --create --file="$work/object-storage.tar" --directory="$work/object-storage" .
+printf 'bucket=%s\nprefix=%s\nregion=%s\n' \
+  "$BANKPROPENSITY_OBJECT_STORAGE_BUCKET" \
+  "$object_prefix" \
+  "${BANKPROPENSITY_OBJECT_STORAGE_REGION:-${AWS_REGION:-}}" \
+  > "$work/object-storage-source.txt"
 
-mv "$tmp_db" "$destination/database.dump"
-mv "$tmp_storage" "$destination/storage.tar"
+for artifact in database.dump storage-cache.tar object-storage.tar object-storage-source.txt; do
+  age --encrypt --recipient "$BANKPROPENSITY_BACKUP_AGE_RECIPIENT" \
+    --output "$destination/$artifact.age" "$work/$artifact"
+done
+
 (
   cd "$destination"
-  sha256sum database.dump storage.tar > SHA256SUMS
+  sha256sum database.dump.age storage-cache.tar.age object-storage.tar.age \
+    object-storage-source.txt.age > SHA256SUMS
 )
-chmod 0600 "$destination/database.dump" "$destination/storage.tar" "$destination/SHA256SUMS"
-printf 'Backup created: %s\n' "$destination"
+chmod 0600 "$destination"/*.age "$destination/SHA256SUMS"
+printf 'Encrypted backup created: %s\n' "$destination"
