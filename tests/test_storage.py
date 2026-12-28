@@ -316,10 +316,13 @@ def test_s3_object_storage_encrypts_and_rehydrates_complete_resources(
     export_bytes = f"customer_note\\n{private_marker}\\n".encode()
     store.save_export(export_id, ".csv", export_bytes)
 
-    encrypted_objects = list(objects.values())
+    encrypted_objects = {
+        key: value for key, value in objects.items() if not key.endswith("/manifest.json")
+    }
     assert encrypted_objects
-    assert all(value.startswith(b"BPSTOR1:") for value in encrypted_objects)
-    assert all(private_marker.encode() not in value for value in encrypted_objects)
+    assert all(value.startswith(b"BPSTOR1:") for value in encrypted_objects.values())
+    assert all(private_marker.encode() not in value for value in encrypted_objects.values())
+    assert any(key.endswith("/manifest.json") for key in objects)
     assert client.last_put["ServerSideEncryption"] == "AES256"
 
     # Simulate another container: no local cache, but the same configured bucket/prefix.
