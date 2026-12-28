@@ -202,39 +202,39 @@ def _binary_target_copy_relationships(
     budget is exhausted, unexamined pairs are conservatively left distinct rather
     than silently discarding a possible business target.
     """
-    names = sorted(
-        {
-            str(item.get("name"))
-            for item in candidates
-            if str(item.get("name", "")) in frame.columns
-        },
-        key=lambda name: (
-            -max(
-                int(item.get("score", 0))
-                for item in candidates
-                if str(item.get("name")) == name
-            ),
-            name,
-        ),
-    )
+    score_by_name = {
+        str(item.get("name")): int(item.get("score", 0))
+        for item in candidates
+        if str(item.get("name", "")) in frame.columns
+    }
+    names = sorted(score_by_name, key=lambda name: (-score_by_name[name], name))
     if len(names) < 2:
         return set()
 
+    comparison_pairs: list[tuple[str, str]] = []
+    for left_index, left_name in enumerate(names[:-1]):
+        for right_name in names[left_index + 1:]:
+            comparison_pairs.append((left_name, right_name))
+            if len(comparison_pairs) >= MAX_BINARY_TARGET_COPY_COMPARISONS:
+                break
+        if len(comparison_pairs) >= MAX_BINARY_TARGET_COPY_COMPARISONS:
+            break
+
+    # Convert only columns participating in the bounded comparison set. Wide
+    # datasets may contain thousands of binary predictors, so do not duplicate
+    # every candidate column in memory just to compare the first bounded pairs.
+    compared_names = {
+        name for pair in comparison_pairs for name in pair
+    }
     normalized = {
         name: frame[name].astype("string").str.strip()
-        for name in names
+        for name in compared_names
     }
     minimum_pairs = max(20, int(np.ceil(len(frame) * 0.5)))
     copied_pairs: set[tuple[str, str]] = set()
-    comparisons = 0
 
-    for left_index, left_name in enumerate(names[:-1]):
-        left = normalized[left_name]
-        for right_name in names[left_index + 1:]:
-            if comparisons >= MAX_BINARY_TARGET_COPY_COMPARISONS:
-                return copied_pairs
-            comparisons += 1
-
+    for left_name, right_name in comparison_pairs:
+            left = normalized[left_name]
             right = normalized[right_name]
             mask = left.notna() & right.notna()
             if int(mask.sum()) < minimum_pairs:
