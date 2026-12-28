@@ -1,88 +1,120 @@
 {% extends 'base.html' %}
-{% block title %}Free Customer Analytics Tools · BankPropensity AI{% endblock %}
+{% block title %}Workspace overview · BankPropensity AI{% endblock %}
 {% block content %}
-<section class="utility-hero">
-  <div class="utility-hero-copy">
-    <p class="eyebrow">FREE ONLINE CUSTOMER ANALYTICS</p>
-    <h1>Work with customer data.<br><em>Get answers, not busywork.</em></h1>
-    <p>Profile datasets, build propensity models, score customers and export clear reports — directly in your browser, without creating an account.</p>
-    <a class="button primary" href="{{ url_for('main.upload_dataset') }}">Choose a CSV or Excel file <span aria-hidden="true">→</span></a>
-    <p class="utility-note">CSV and XLSX · No sign-up · Private browser workspace</p>
+<div class="page-heading dashboard-heading">
+  <p class="eyebrow">BANKING INTELLIGENCE / WORKSPACE</p>
+  <h1>Workspace overview</h1>
+  <p>A live view of datasets, trained models and background activity in <strong>{{ current_user.organization_name }}</strong>. All records shown here are scoped to this workspace.</p>
+  <div class="button-row dashboard-actions">
+    {% if can('upload') %}<a class="button primary" href="{{ url_for('main.upload_dataset') }}">Upload dataset <span aria-hidden="true">→</span></a>{% endif %}
+    {% if can('read') %}<a class="button secondary" href="{{ url_for('main.list_datasets_page') }}">Explore datasets</a>{% endif %}
   </div>
-  <div class="utility-hero-panel" aria-label="Analytics workflow">
-    <div class="workflow-step"><span>01</span><div><b>Upload</b><small>Bring a CSV or Excel file</small></div></div>
-    <div class="workflow-line"></div>
-    <div class="workflow-step"><span>02</span><div><b>Understand</b><small>Profile quality and target columns</small></div></div>
-    <div class="workflow-line"></div>
-    <div class="workflow-step"><span>03</span><div><b>Model</b><small>Compare predictive approaches</small></div></div>
-    <div class="workflow-line"></div>
-    <div class="workflow-step"><span>04</span><div><b>Use results</b><small>Score and export your work</small></div></div>
-  </div>
-</section>
-
-<section class="tools-section" id="tools">
-  <div class="tools-heading">
-    <div><p class="eyebrow">PICK A TOOL</p><h2>What would you like to do?</h2></div>
-    <span class="tool-count">5 tools · Free to use</span>
-  </div>
-  <div class="tool-grid">
-    <a class="tool-card tool-card-featured" href="{{ url_for('main.upload_dataset') }}">
-      <span class="tool-number">01</span>
-      <span class="tool-card-icon" aria-hidden="true">↑</span>
-      <h3>Profile a dataset</h3>
-      <p>Inspect columns, data types, missing values, duplicates, distributions and data-quality warnings.</p>
-      <span class="tool-action">Upload and analyze <b aria-hidden="true">→</b></span>
-    </a>
-    <a class="tool-card" href="{{ url_for('main.list_datasets_page') }}">
-      <span class="tool-number">02</span>
-      <span class="tool-card-icon" aria-hidden="true">⌘</span>
-      <h3>Train and compare models</h3>
-      <p>Select a prediction target, train candidate models and compare their validation metrics.</p>
-      <span class="tool-action">Open datasets <b aria-hidden="true">→</b></span>
-    </a>
-    <a class="tool-card" href="{{ url_for('main.list_models_page') }}">
-      <span class="tool-number">03</span>
-      <span class="tool-card-icon" aria-hidden="true">↗</span>
-      <h3>Score customers</h3>
-      <p>Estimate propensity for an individual record or score a batch of customers from a file.</p>
-      <span class="tool-action">Open models <b aria-hidden="true">→</b></span>
-    </a>
-    <a class="tool-card" href="{{ url_for('main.list_models_page') }}">
-      <span class="tool-number">04</span>
-      <span class="tool-card-icon" aria-hidden="true">◎</span>
-      <h3>Explain predictions</h3>
-      <p>Inspect the strongest factors contributing to a model's customer-level estimate.</p>
-      <span class="tool-action">Explore model results <b aria-hidden="true">→</b></span>
-    </a>
-    <a class="tool-card" href="{{ url_for('main.list_models_page') }}">
-      <span class="tool-number">05</span>
-      <span class="tool-card-icon" aria-hidden="true">↓</span>
-      <h3>Export reports</h3>
-      <p>Download scored CSV files, model metrics in Excel and decision-support PDF reports.</p>
-      <span class="tool-action">View trained models <b aria-hidden="true">→</b></span>
-    </a>
-  </div>
-</section>
-
-<section class="utility-privacy">
-  <div><b>No account required</b><span>Open the website and use the tools immediately.</span></div>
-  <div><b>Separate browser workspaces</b><span>Your datasets and models are scoped to your own guest session.</span></div>
-  <div><b>Built for analysis</b><span>Predictions are estimates from historical data, not causal uplift or autonomous decisions.</span></div>
-</section>
-
-{% if datasets %}
-<section class="section-heading">
-  <div><p class="eyebrow">THIS BROWSER SESSION</p><h2>Your recent datasets</h2></div>
-  <a class="text-link" href="{{ url_for('main.list_datasets_page') }}">View all ({{ dataset_count }}) →</a>
-</section>
-<div class="list-panel">
-  {% for dataset in datasets %}
-    <a class="list-row" href="{{ url_for('main.dataset_detail', dataset_id=dataset.id) }}">
-      <span class="file-icon {{ 'xlsx' if dataset.extension == '.xlsx' else 'csv' }}">{{ (dataset.extension or '.csv').lstrip('.')|upper }}</span>
-      <span class="list-main"><b>{{ dataset.filename }}</b><small>{{ dataset.rows }} rows · {{ dataset.columns_count }} columns</small></span>
-      <span class="arrow" aria-hidden="true">→</span>
-    </a>
-  {% endfor %}
 </div>
-{% endif %}
+
+<section class="stat-grid three" aria-label="Workspace summary">
+  <article class="stat-card">
+    <span>DATASETS</span>
+    <strong>{{ dataset_count }}</strong>
+    <small>Active datasets in this workspace</small>
+  </article>
+  <article class="stat-card">
+    <span>TRAINED MODELS</span>
+    <strong>{{ model_count }}</strong>
+    <small>Available model runs</small>
+  </article>
+  <article class="stat-card">
+    <span>BACKGROUND JOBS</span>
+    <strong>{{ job_count }}</strong>
+    <small>Recorded workspace jobs</small>
+  </article>
+</section>
+
+<section class="dashboard-grid" aria-label="Recent workspace records">
+  <article class="panel dashboard-panel">
+    <div class="panel-heading">
+      <div><p class="eyebrow">DATA MANAGEMENT</p><h2>Recent datasets</h2></div>
+      {% if can('read') %}<a class="text-link" href="{{ url_for('main.list_datasets_page') }}">View all →</a>{% endif %}
+    </div>
+    {% if datasets %}
+      <div class="list-panel dashboard-list">
+        {% for dataset in datasets %}
+          <a class="list-row" href="{{ url_for('main.dataset_detail', dataset_id=dataset.id) }}">
+            <span class="file-icon {{ 'xlsx' if dataset.extension == '.xlsx' else 'csv' }}">{{ (dataset.extension or '.csv').lstrip('.')|upper }}</span>
+            <span class="list-main">
+              <b>{{ dataset.filename }}</b>
+              <small>{{ '{:,}'.format(dataset.rows) }} rows · {{ dataset.columns_count }} columns</small>
+            </span>
+            <span class="arrow" aria-hidden="true">→</span>
+          </a>
+        {% endfor %}
+      </div>
+    {% else %}
+      <div class="empty-inline dashboard-empty">
+        <b>No datasets in this workspace yet.</b>
+        <p>Upload a CSV or Excel file to inspect its structure, data quality and training readiness.</p>
+        {% if can('upload') %}<a class="text-link" href="{{ url_for('main.upload_dataset') }}">Upload the first dataset →</a>{% endif %}
+      </div>
+    {% endif %}
+  </article>
+
+  <article class="panel dashboard-panel">
+    <div class="panel-heading">
+      <div><p class="eyebrow">MODEL LABORATORY</p><h2>Recent model runs</h2></div>
+      {% if can('read') %}<a class="text-link" href="{{ url_for('main.list_models_page') }}">View all →</a>{% endif %}
+    </div>
+    {% if models %}
+      <div class="list-panel dashboard-list">
+        {% for model in models %}
+          <a class="list-row" href="{{ url_for('main.model_detail', run_id=model.id) }}">
+            <span class="model-icon">ML</span>
+            <span class="list-main">
+              <b>{{ model.champion_name }}</b>
+              <small>{{ model.filename }} · target: {{ model.target_column }}</small>
+            </span>
+            <span class="arrow" aria-hidden="true">→</span>
+          </a>
+        {% endfor %}
+      </div>
+    {% else %}
+      <div class="empty-inline dashboard-empty">
+        <b>No trained models yet.</b>
+        <p>Open a profiled dataset and configure a target to queue a training experiment.</p>
+        {% if can('read') %}<a class="text-link" href="{{ url_for('main.list_datasets_page') }}">Open datasets →</a>{% endif %}
+      </div>
+    {% endif %}
+  </article>
+</section>
+
+<section class="panel dashboard-activity">
+  <div class="panel-heading">
+    <div><p class="eyebrow">EXECUTION MONITOR</p><h2>Recent background activity</h2><p class="panel-subtitle">Training, batch scoring and report-generation jobs recorded for this workspace.</p></div>
+    {% if can('read') %}<a class="text-link" href="{{ url_for('main.jobs_page') }}">Open activity →</a>{% endif %}
+  </div>
+  {% if jobs %}
+    <div class="table-wrap">
+      <table>
+        <caption>Most recent workspace jobs</caption>
+        <thead><tr><th scope="col">Job</th><th scope="col">Progress</th><th scope="col">Status</th><th scope="col">Created (UTC)</th><th scope="col"></th></tr></thead>
+        <tbody>
+          {% for job in jobs %}
+            <tr>
+              <td><b>{{ job.kind.replace('_', ' ')|title }}</b><br><small>{{ job.id[:10] }}</small></td>
+              <td><div class="dashboard-progress"><progress max="100" value="{{ job.progress }}" aria-label="Job progress">{{ job.progress }}%</progress><small>{{ job.progress }}%</small></div></td>
+              <td><span class="pill status-{{ job.status }}">{{ job.status }}</span></td>
+              <td>{{ job.created_at[:19].replace('T', ' ') if job.created_at else '—' }}</td>
+              <td><a class="text-link" href="{{ url_for('main.job_detail', job_id=job.id) }}">Details →</a></td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <div class="empty-inline">
+      <b>No background activity recorded.</b>
+      <p>Queued training, scoring and report jobs will appear here with their current status.</p>
+    </div>
+  {% endif %}
+</section>
+
+<p class="dashboard-footnote">Model metrics and customer propensity scores are estimates derived from historical data. They are not causal uplift estimates or autonomous decision recommendations.</p>
 {% endblock %}

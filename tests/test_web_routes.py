@@ -307,7 +307,11 @@ def test_public_landing_is_separate_from_authenticated_workspace(tmp_path):
     _login(client)
     workspace = client.get("/workspace")
     assert workspace.status_code == 200
-    assert b"FREE ONLINE CUSTOMER ANALYTICS" in workspace.data
+    assert b"Workspace overview" in workspace.data
+    assert b"DATASETS" in workspace.data
+    assert b"TRAINED MODELS" in workspace.data
+    assert b"Recent datasets" in workspace.data
+    assert b"Recent model runs" in workspace.data
 
 
 def test_public_guest_mode_has_no_login_gate_and_isolates_browser_workspaces(tmp_path):

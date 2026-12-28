@@ -328,4 +328,49 @@
       }, { once: true });
     }
   }
+
+  // Responsive workspace navigation: no backend state or new route is required.
+  const sidebarToggle = document.querySelector("[data-sidebar-toggle]");
+  const sidebarClose = document.querySelector("[data-sidebar-close]");
+  const appLayout = document.querySelector(".app-layout");
+
+  function closeWorkspaceSidebar() {
+    document.body.classList.remove("sidebar-open");
+    if (sidebarToggle) {
+      sidebarToggle.setAttribute("aria-expanded", "false");
+      sidebarToggle.setAttribute("aria-label", "Open workspace navigation");
+    }
+  }
+
+  if (sidebarToggle && appLayout) {
+    const initiallyMobile = window.matchMedia("(max-width: 900px)").matches;
+    sidebarToggle.setAttribute("aria-expanded", initiallyMobile ? "false" : "true");
+    sidebarToggle.setAttribute("aria-label", initiallyMobile ? "Open workspace navigation" : "Collapse workspace navigation");
+    sidebarToggle.addEventListener("click", function () {
+      const isMobile = window.matchMedia("(max-width: 900px)").matches;
+      if (isMobile) {
+        const isOpen = document.body.classList.toggle("sidebar-open");
+        sidebarToggle.setAttribute("aria-expanded", isOpen ? "true" : "false");
+        sidebarToggle.setAttribute("aria-label", isOpen ? "Close workspace navigation" : "Open workspace navigation");
+      } else {
+        const isCollapsed = appLayout.classList.toggle("sidebar-collapsed");
+        sidebarToggle.setAttribute("aria-expanded", isCollapsed ? "false" : "true");
+        sidebarToggle.setAttribute("aria-label", isCollapsed ? "Expand workspace navigation" : "Collapse workspace navigation");
+      }
+    });
+  }
+
+  if (sidebarClose) {
+    sidebarClose.addEventListener("click", closeWorkspaceSidebar);
+  }
+
+  document.addEventListener("keydown", function (event) {
+    if (event.key === "Escape") closeWorkspaceSidebar();
+  });
+
+  window.addEventListener("resize", function () {
+    const isMobile = window.matchMedia("(max-width: 900px)").matches;
+    if (isMobile && appLayout) appLayout.classList.remove("sidebar-collapsed");
+    else closeWorkspaceSidebar();
+  });
 }());
