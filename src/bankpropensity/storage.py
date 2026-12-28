@@ -112,6 +112,90 @@ class Storage:
             ).digest()
         else:
             self.encryption_key = None
+
+        self.object_bucket = os.environ.get("BANKPROPENSITY_OBJECT_STORAGE_BUCKET", "").strip()
+        raw_prefix = os.environ.get(
+            "BANKPROPENSITY_OBJECT_STORAGE_PREFIX", "bankpropensity"
+        ).strip().strip("/")
+        if any(part in {"", ".", ".."} for part in raw_prefix.split("/")):
+            raise ArtifactIntegrityError("Object-storage prefix contains an unsafe path component.")
+        self.object_prefix = raw_prefix
+        environment = os.environ.get("BANKPROPENSITY_ENV", "development").strip().lower()
+        self.object_storage_required = (
+            environment == "production"
+            or os.environ.get("BANKPROPENSITY_REQUIRE_OBJECT_STORAGE", "0") == "1"
+        )
+        self.object_client: Any | None = None
+        if self.object_storage_required and not self.object_bucket:
+            raise ArtifactIntegrityError(
+                "Production requires BANKPROPENSITY_OBJECT_STORAGE_BUCKET; "
+                "local container filesystems are not durable production storage."
+            )
+        if self.object_bucket:
+            endpoint_url = os.environ.get("BANKPROPENSITY_OBJECT_STORAGE_ENDPOINT_URL") or None
+            if (
+                environment == "production"
+                and endpoint_url
+                and endpoint_url.lower().startswith("http://")
+                and not any(host in endpoint_url.lower() for host in ("localhost", "127.0.0.1"))
+            ):
+                raise ArtifactIntegrityError(
+                    "Production object-storage endpoints must use HTTPS."
+                )
+            try:
+                import boto3
+                from botocore.config import Config
+            except ImportError as exc:
+                raise ArtifactIntegrityError(
+                    "Object storage is configured but boto3 is unavailable. "
+                    "Install the production extra."
+                ) from exc
+            client_args: dict[str, Any] = {
+                "service_name": "s3",
+                "region_name": os.environ.get(
+                    "BANKPROPENSITY_OBJECT_STORAGE_REGION",
+                    os.environ.get("AWS_REGION", "ap-southeast-1"),
+                ),
+                "endpoint_url": endpoint_url,
+                "config": Config(
+                    connect_timeout=5,
+                    read_timeout=30,
+                    retries={"max_attempts": 4, "mode": "standard"},
+                    signature_version="s3v4",
+                ),
+            }
+            access_key = os.environ.get("BANKPROPENSITY_OBJECT_STORAGE_ACCESS_KEY_ID")
+            secret_key = os.environ.get("BANKPROPENSITY_OBJECT_STORAGE_SECRET_ACCESS_KEY")
+            session_token = os.environ.get("BANKPROPENSITY_OBJECT_STORAGE_SESSION_TOKEN")
+            if bool(access_key) != bool(secret_key):
+                raise ArtifactIntegrityError(
+                    "Object-storage access key ID and secret must be configured together."
+                )
+            if access_key:
+                client_args["aws_access_key_id"] = access_key
+                client_args["aws_secret_access_key"] = secret_key
+            if session_token:
+                client_args["aws_session_token"] = session_token
+            self.object_client = boto3.client(**client_args)
+            self.object_sse = os.environ.get(
+                "BANKPROPENSITY_OBJECT_STORAGE_SSE", "AES256"
+            ).strip()
+            if self.object_sse.lower() not in {"", "none", "off"} and self.object_sse not in {
+                "AES256",
+                "aws:kms",
+            }:
+                raise ArtifactIntegrityError(
+                    "Object-storage SSE must be AES256, aws:kms, or none."
+                )
+            if self.object_sse == "aws:kms" and not os.environ.get(
+                "BANKPROPENSITY_OBJECT_STORAGE_KMS_KEY_ID"
+            ):
+                raise ArtifactIntegrityError(
+                    "BANKPROPENSITY_OBJECT_STORAGE_KMS_KEY_ID is required for aws:kms SSE."
+                )
+        else:
+            self.object_sse = ""
+
         for path in (self.root, self.datasets, self.models, self.exports):
             _assert_not_symlink(path)
             path.mkdir(mode=0o700, parents=True, exist_ok=True)
