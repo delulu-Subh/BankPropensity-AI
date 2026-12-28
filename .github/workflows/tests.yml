@@ -25,6 +25,8 @@ jobs:
         run: python -m ruff check src tests scripts
       - name: Compile Python sources
         run: python -m compileall -q src tests scripts migrations run.py wsgi.py
+      - name: Validate shell deployment and operations scripts
+        run: bash -n deploy/*.sh scripts/*.sh
       - name: Verify SQL migrations parse/apply on SQLite
         run: python -m bankpropensity.cli migrate --dry-run
       - name: Verify wheel includes SQL migrations
