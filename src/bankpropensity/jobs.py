@@ -1220,7 +1220,11 @@ def _reconcile_postgres_deleting_resources(
                     run_id,
                 )
     if reconciled:
-        metrics.inc("bankpropensity_resources_reconciled_total", reconciled, labels={"backend":"postgres"})
+        metrics.inc(
+            "bankpropensity_resources_reconciled_total",
+            reconciled,
+            labels={"backend": "postgres"},
+        )
     return reconciled
 
 
@@ -1230,11 +1234,11 @@ def reconcile_deleting_resources(
     *,
     limit: int = 50,
 ) -> int:
-    """Retry filesystem cleanup for tenant resources left in the deleting state.
+    """Retry cleanup for resources left in deleting state on SQLite or PostgreSQL.
 
-    This cross-tenant sweep is restricted to the single-node SQLite demo/local
-    backend. PostgreSQL deployments require an explicitly privileged maintenance
-    process rather than weakening runtime RLS roles.
+    SQLite uses a single-node bounded scan. PostgreSQL uses narrowly granted
+    SECURITY DEFINER claim functions and tenant-scoped cleanup transactions.
+    The web and worker login roles never receive BYPASSRLS.
     """
     if db.backend == "postgres":
         return _reconcile_postgres_deleting_resources(db, store, limit=limit)
