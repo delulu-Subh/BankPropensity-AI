@@ -25,6 +25,7 @@ prod = [
   "gunicorn>=25.1.0,<28",
   "psycopg[binary]>=3.2,<4",
   "psycopg-pool>=3.2,<4",
+  "boto3>=1.35,<2",
 ]
 dev = [
   "pytest>=8.0,<10",
