@@ -132,6 +132,25 @@
     <div class="metric-pair"><span>Expected calibration error</span><b>{% if bundle.champion_test_metrics.get('expected_calibration_error') is not none %}{{ '%.4f'|format(bundle.champion_test_metrics.get('expected_calibration_error')) }}{% else %}N/A{% endif %}</b></div>
     <div class="metric-pair"><span>Balanced accuracy</span><b>{{ '%.3f'|format(bundle.champion_test_metrics.balanced_accuracy) }}</b></div>
     <div class="metric-pair"><span>Decision threshold</span><b>{{ '%.3f'|format(bundle.champion_test_metrics.threshold) }}</b></div>
+    {% if bundle.champion_test_metrics.get('calibration_bins') %}
+      <div class="table-wrap">
+        <table class="metrics-table">
+          <caption>Reliability by held-out probability band</caption>
+          <thead><tr><th>Predicted probability</th><th>Rows</th><th>Mean prediction</th><th>Observed rate</th><th>Absolute gap</th></tr></thead>
+          <tbody>
+            {% for item in bundle.champion_test_metrics.get('calibration_bins', []) %}
+              <tr>
+                <td>{{ '%.0f'|format(item.lower * 100) }}–{{ '%.0f'|format(item.upper * 100) }}%</td>
+                <td>{{ item.count }}</td>
+                <td>{{ '%.3f'|format(item.mean_probability) }}</td>
+                <td>{{ '%.3f'|format(item.observed_rate) }}</td>
+                <td>{{ '%.3f'|format(item.absolute_error) }}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    {% endif %}
     <p class="footnote">Calibration error summarizes the gap between average predicted probability and observed event rate across equal-width test-set bins. It is descriptive and does not recalibrate model probabilities.</p>
   </article>
 </section>
