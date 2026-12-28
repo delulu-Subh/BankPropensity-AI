@@ -16,6 +16,18 @@
   <div class="champion-score"><small>TEST ROC-AUC</small><strong>{{ '%.3f'|format(bundle.champion_test_metrics.roc_auc) if bundle.champion_test_metrics.roc_auc is not none else 'N/A' }}</strong></div>
 </section>
 
+{% set fit_info = bundle.get('training_sample', {}) %}
+<section class="notice" aria-label="Training resource summary">
+  {% if fit_info.get('sampled') %}
+    <b>Adaptive training sample used</b>
+    <p>To keep training responsive, each model was fitted on a stratified sample of {{ fit_info.fit_rows|int }} from {{ fit_info.available_train_rows|int }} available training rows ({{ '%.1f'|format(fit_info.fit_fraction * 100) }}%). The complete validation and held-out test partitions were retained for evaluation.</p>
+  {% else %}
+    <b>Full training partition used</b>
+    <p>All {{ fit_info.get('fit_rows', bundle.split.train_rows)|int }} training rows were used to fit the models. Validation and test partitions remained separate.</p>
+  {% endif %}
+  <p class="footnote">Effective settings: {{ fit_info.get('scratch_epochs_used', 'legacy') }} scratch epochs · {{ fit_info.get('rf_estimators_used', 'legacy') }} random-forest trees.</p>
+</section>
+
 <section class="panel">
   <div class="panel-heading"><div><p class="eyebrow">HELD-OUT TEST SET</p><h2>Compare model performance</h2></div><span class="pill">{{ bundle.split.test_rows }} test rows · {{ (bundle.split.test_positive_rate * bundle.split.test_rows)|round|int }} positive cases</span></div>
   <div class="table-wrap">
