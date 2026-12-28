@@ -23,7 +23,16 @@ _IDENTIFIER_NAME_PATTERN = re.compile(
 
 def is_sensitive_like(column_name: str) -> bool:
     """Identify explicitly named sensitive/protected attributes for governance defaults."""
-    return bool(_SENSITIVE_NAME_PATTERN.search(str(column_name)))
+    tokens = {
+        token.lower()
+        for token in re.split(r"[_\\W]+", str(column_name))
+        if token
+    }
+    sensitive_tokens = {
+        "age", "gender", "sex", "race", "ethnicity", "religion", "caste",
+        "disability", "nationality", "marital", "pregnancy", "health",
+    }
+    return bool(tokens.intersection(sensitive_tokens))
 
 
 def is_date_like(series: pd.Series, column_name: str) -> bool:
