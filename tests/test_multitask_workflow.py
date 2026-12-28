@@ -258,8 +258,9 @@ def test_multitask_training_applies_sensitive_feature_governance():
         rf_estimators=25,
     )
     assert "age" not in excluded["input_columns"]
-    assert "account_age" not in excluded["input_columns"]
-    assert excluded["excluded_sensitive_columns"] == ["account_age", "age"]
+    # "account_age" is account tenure, not the customer's age.
+    assert "account_age" in excluded["input_columns"]
+    assert excluded["excluded_sensitive_columns"] == ["age"]
 
     approved = train_models(
         frame,
