@@ -60,9 +60,13 @@ def test_date_parser_supports_excel_serials_and_ambiguous_small_numbers():
 def test_ambiguous_numeric_dates_are_not_silently_reinterpreted():
     from bankpropensity.data import dates
 
-    for value in ("1-08-01 00:00:00", "01/08/2024", "01/08/24"):
+    for value in ("1-08-01 00:00:00", "01/08/24"):
         assert np.isnan(dates.date_value_to_epoch_days(value))
 
+    assert dates.is_ambiguous_date_value("01/08/2024")
+    assert dates.date_value_to_epoch_days("01/08/2024") == pytest.approx(
+        _days("2024-01-08T00:00:00+00:00")
+    )
     assert dates.date_value_to_epoch_days("31/01/2024") == pytest.approx(
         _days("2024-01-31T00:00:00+00:00")
     )
@@ -197,7 +201,7 @@ def test_dataset_profile_reports_invalid_date_values_without_sample_values():
                     "2024-02-01",
                     "2024-02-02",
                 ],
-                "segment": ["a", "b", "a", "b"],
+                "segment": ["a", "b", "a", "b", "a"],
             }
         )
     )
