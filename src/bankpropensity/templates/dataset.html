@@ -18,6 +18,17 @@
   <article class="stat-card"><span>DUPLICATE ROWS</span><strong>{{ metadata.profile.duplicate_rows }}</strong><small>Exact duplicates</small></article>
 </section>
 
+{% if metadata.profile.get('observations') %}
+<section class="panel">
+  <div class="panel-heading"><div><p class="eyebrow">AUTOMATED DATA INTELLIGENCE</p><h2>Quick dataset observations</h2><p class="panel-subtitle">Rule-based statistical checks generated during upload; they describe structure, not causal effects or guaranteed predictive signal.</p></div><span class="pill">{{ metadata.profile.observations|length }} observations</span></div>
+  <ul class="warning-list">
+    {% for observation in metadata.profile.observations %}
+      <li><b>{{ observation.title }}</b> <span class="pill">{{ observation.severity|title }}</span><p>{{ observation.detail }}</p></li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+
 <section class="panel">
   <div class="panel-heading"><div><p class="eyebrow">DATA QUALITY</p><h2>Review flags</h2></div><span class="pill">{{ metadata.profile.warnings|length }} notes</span></div>
   <ul class="warning-list">{% for warning in metadata.profile.warnings %}<li>{{ warning }}</li>{% endfor %}</ul>
@@ -171,11 +182,12 @@
         <small id="test-hint">Validation data is split separately for threshold and champion selection.</small>
       </label>
       <label for="scratch-epochs">Scratch model epochs (200–10,000)
-        <input id="scratch-epochs" type="number" name="scratch_epochs" min="200" max="10000" step="100" value="{{ form_values.get('scratch_epochs', '1600') }}" required>
+        <input id="scratch-epochs" type="number" name="scratch_epochs" min="200" max="10000" step="100" value="{{ form_values.get('scratch_epochs', '300') }}" required>
       </label>
       <label for="rf-estimators">Random forest trees (25–500)
-        <input id="rf-estimators" type="number" name="rf_estimators" min="25" max="500" step="25" value="{{ form_values.get('rf_estimators', '120') }}" required>
+        <input id="rf-estimators" type="number" name="rf_estimators" min="25" max="500" step="25" value="{{ form_values.get('rf_estimators', '50') }}" required>
       </label>
+      <div class="form-note"><b>Adaptive performance settings</b><span>Large datasets use a stratified fit sample (up to 15,000 training rows), while validation and test partitions remain complete. Large-data runs cap the scratch model at 300 epochs and the forest at 50 trees; the actual fit size and settings are shown in the evaluation report.</span></div>
       <div class="form-note"><b>Models included</b><span>NumPy logistic regression · scikit-learn logistic regression · random forest.</span></div>
       <div class="form-actions full"><button class="button primary" type="submit">Queue training job →</button></div>
     </form>
