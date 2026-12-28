@@ -223,9 +223,7 @@ def _binary_target_copy_relationships(
     # Convert only columns participating in the bounded comparison set. Wide
     # datasets may contain thousands of binary predictors, so do not duplicate
     # every candidate column in memory just to compare the first bounded pairs.
-    compared_names = {
-        name for pair in comparison_pairs for name in pair
-    }
+    compared_names = {name for pair in comparison_pairs for name in pair}
     normalized = {
         name: frame[name].astype("string").str.strip()
         for name in compared_names
@@ -234,35 +232,34 @@ def _binary_target_copy_relationships(
     copied_pairs: set[tuple[str, str]] = set()
 
     for left_name, right_name in comparison_pairs:
-            left = normalized[left_name]
-            right = normalized[right_name]
-            mask = left.notna() & right.notna()
-            if int(mask.sum()) < minimum_pairs:
-                continue
+        left = normalized[left_name]
+        right = normalized[right_name]
+        mask = left.notna() & right.notna()
+        if int(mask.sum()) < minimum_pairs:
+            continue
 
-            comparable_left = left[mask]
-            comparable_right = right[mask]
-            agreement = float(comparable_left.eq(comparable_right).mean())
-            if agreement < 0.995:
-                numeric_left = pd.to_numeric(comparable_left, errors="coerce")
-                numeric_right = pd.to_numeric(comparable_right, errors="coerce")
-                numeric_mask = numeric_left.notna() & numeric_right.notna()
-                if int(numeric_mask.sum()) >= minimum_pairs:
-                    numeric_agreement = float(
-                        np.isclose(
-                            numeric_left[numeric_mask].to_numpy(dtype=float),
-                            numeric_right[numeric_mask].to_numpy(dtype=float),
-                            rtol=0,
-                            atol=1e-12,
-                        ).mean()
-                    )
-                    agreement = max(agreement, numeric_agreement)
+        comparable_left = left[mask]
+        comparable_right = right[mask]
+        agreement = float(comparable_left.eq(comparable_right).mean())
+        if agreement < 0.995:
+            numeric_left = pd.to_numeric(comparable_left, errors="coerce")
+            numeric_right = pd.to_numeric(comparable_right, errors="coerce")
+            numeric_mask = numeric_left.notna() & numeric_right.notna()
+            if int(numeric_mask.sum()) >= minimum_pairs:
+                numeric_agreement = float(
+                    np.isclose(
+                        numeric_left[numeric_mask].to_numpy(dtype=float),
+                        numeric_right[numeric_mask].to_numpy(dtype=float),
+                        rtol=0,
+                        atol=1e-12,
+                    ).mean()
+                )
+                agreement = max(agreement, numeric_agreement)
 
-            if agreement >= 0.995:
-                copied_pairs.add((left_name, right_name))
+        if agreement >= 0.995:
+            copied_pairs.add((left_name, right_name))
 
     return copied_pairs
-
 
 def build_automl_assessment(
     frame: pd.DataFrame,
