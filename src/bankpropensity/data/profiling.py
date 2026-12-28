@@ -383,7 +383,7 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
         )
 
     return {
-        "schema_version": 4,
+        "schema_version": 5,
         "rows": int(row_count),
         "columns_count": int(column_count),
         "memory_mb": round(float(frame.memory_usage(index=True, deep=True).sum()) / (1024**2), 3),
