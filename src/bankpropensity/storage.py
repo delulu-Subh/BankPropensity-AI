@@ -213,6 +213,154 @@ class Storage:
             raise ValueError("Unsupported export extension.")
         return self.exports / f"{validate_id(export_id)}{safe_ext}"
 
+    def _object_key(self, path: str | Path) -> str:
+        """Map a trusted local cache path to an opaque key below the configured prefix."""
+        if not self.object_bucket:
+            raise RuntimeError("Object storage is not configured.")
+        target = Path(path)
+        absolute = Path(os.path.abspath(target))
+        try:
+            relative = absolute.relative_to(self.root)
+        except ValueError as exc:
+            raise ArtifactIntegrityError(
+                "Refusing to map a path outside the configured storage root."
+            ) from exc
+        if ".." in relative.parts:
+            raise ArtifactIntegrityError("Refusing an object-storage path traversal.")
+        _assert_not_symlink(absolute)
+        key_path = relative.as_posix().lstrip("/")
+        return f"{self.object_prefix}/{key_path}" if self.object_prefix else key_path
+
+    def _s3_put(self, key: str, payload: bytes) -> None:
+        if self.object_client is None:
+            return
+        args: dict[str, Any] = {
+            "Bucket": self.object_bucket,
+            "Key": key,
+            "Body": payload,
+            "ContentType": "application/octet-stream",
+        }
+        if self.object_sse == "AES256":
+            args["ServerSideEncryption"] = "AES256"
+        elif self.object_sse == "aws:kms":
+            args["ServerSideEncryption"] = "aws:kms"
+            args["SSEKMSKeyId"] = os.environ["BANKPROPENSITY_OBJECT_STORAGE_KMS_KEY_ID"]
+        self.object_client.put_object(**args)
+
+    def _upload_existing_file(self, path: str | Path) -> None:
+        if self.object_client is None:
+            return
+        target = _assert_no_symlink_ancestors(Path(path))
+        _assert_not_symlink(target)
+        if not target.is_file():
+            raise FileNotFoundError("Cannot upload a missing object-storage cache file.")
+        self._s3_put(self._object_key(target), target.read_bytes())
+
+    def _write_cache_bytes(self, path: Path, payload: bytes) -> None:
+        """Atomically write a downloaded encrypted object into the local working cache."""
+        _assert_not_symlink(path)
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        temporary: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                dir=path.parent, prefix=".object-", suffix=".tmp", delete=False
+            ) as handle:
+                temporary = Path(handle.name)
+                handle.write(payload)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary, path)
+            temporary = None
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+
+    def _download_object_to_path(self, key: str, path: Path) -> None:
+        if self.object_client is None:
+            return
+        _assert_not_symlink(path)
+        try:
+            response = self.object_client.get_object(Bucket=self.object_bucket, Key=key)
+            payload = response["Body"].read()
+        except Exception as exc:
+            response_data = getattr(exc, "response", {}) or {}
+            error = response_data.get("Error", {}) if isinstance(response_data, dict) else {}
+            metadata = response_data.get("ResponseMetadata", {}) if isinstance(response_data, dict) else {}
+            code = str(error.get("Code", ""))
+            status = metadata.get("HTTPStatusCode")
+            if code in {"NoSuchKey", "NotFound", "404"} or status == 404:
+                raise FileNotFoundError("Stored file was not found.") from exc
+            raise
+        if not isinstance(payload, bytes):
+            raise ArtifactIntegrityError("Object storage returned an invalid response body.")
+        self._write_cache_bytes(path, payload)
+
+    def _hydrate_directory(self, directory: str | Path) -> None:
+        """Download a resource's encrypted objects into a disposable local working cache."""
+        if self.object_client is None:
+            return
+        target = _assert_no_symlink_ancestors(Path(directory))
+        key_prefix = self._object_key(target).rstrip("/") + "/"
+        paginator = self.object_client.get_paginator("list_objects_v2")
+        for page in paginator.paginate(Bucket=self.object_bucket, Prefix=key_prefix):
+            for item in page.get("Contents", []):
+                key = str(item.get("Key", ""))
+                if not key.startswith(key_prefix):
+                    continue
+                relative = key[len(key_prefix):]
+                if not relative or any(part in {"", ".", ".."} for part in Path(relative).parts):
+                    raise ArtifactIntegrityError(
+                        "Object storage returned a key outside the expected resource path."
+                    )
+                local_path = target / Path(relative)
+                try:
+                    local_path.resolve().relative_to(target.resolve())
+                except ValueError as exc:
+                    raise ArtifactIntegrityError(
+                        "Object-storage key resolves outside the resource cache."
+                    ) from exc
+                self._download_object_to_path(key, local_path)
+
+    def _delete_remote_key(self, key: str) -> None:
+        if self.object_client is not None:
+            self.object_client.delete_object(Bucket=self.object_bucket, Key=key)
+
+    def _delete_remote_prefix(self, directory: str | Path) -> None:
+        if self.object_client is None:
+            return
+        prefix = self._object_key(directory).rstrip("/") + "/"
+        paginator = self.object_client.get_paginator("list_objects_v2")
+        keys: list[dict[str, str]] = []
+        for page in paginator.paginate(Bucket=self.object_bucket, Prefix=prefix):
+            for item in page.get("Contents", []):
+                key = str(item.get("Key", ""))
+                if key.startswith(prefix):
+                    keys.append({"Key": key})
+                    if len(keys) == 1000:
+                        self.object_client.delete_objects(
+                            Bucket=self.object_bucket, Delete={"Objects": keys, "Quiet": True}
+                        )
+                        keys = []
+        if keys:
+            self.object_client.delete_objects(
+                Bucket=self.object_bucket, Delete={"Objects": keys, "Quiet": True}
+            )
+
+    def delete_secure_file(self, path: str | Path) -> None:
+        """Delete one staged secure file from remote storage and the local working cache."""
+        target = Path(path)
+        _assert_not_symlink(target)
+        if self.object_client is not None:
+            self._delete_remote_key(self._object_key(target))
+        target.unlink(missing_ok=True)
+
+    def check_object_storage(self) -> bool:
+        """Probe the configured object bucket for readiness monitoring."""
+        if self.object_client is None:
+            return not self.object_storage_required
+        self.object_client.head_bucket(Bucket=self.object_bucket)
+        return True
+
     def write_secure_file(self, path: str | Path, plaintext: bytes) -> Path:
         """Atomically persist bytes using AES-256-GCM when a key is configured."""
         target = Path(path)
