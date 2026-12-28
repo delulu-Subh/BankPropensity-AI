@@ -984,6 +984,142 @@ def execute_job(db: Database, store: Storage, job: dict[str, Any]) -> dict[str, 
         heartbeat.join(timeout=2.0)
 
 
+def reconcile_deleting_resources(
+    db: Database,
+    store: Storage,
+    *,
+    limit: int = 50,
+) -> int:
+    """Retry filesystem cleanup for tenant resources left in the deleting state.
+
+    This cross-tenant sweep is restricted to the single-node SQLite demo/local
+    backend. PostgreSQL deployments require an explicitly privileged maintenance
+    process rather than weakening runtime RLS roles.
+    """
+    if db.backend != "sqlite":
+        return 0
+    safe_limit = max(1, min(int(limit), 500))
+    with db.transaction() as session:
+        deleting_datasets = session.fetchall(
+            "SELECT id, organization_id FROM datasets WHERE status = 'deleting' "
+            "ORDER BY created_at LIMIT ?",
+            (safe_limit,),
+        )
+        deleting_models = session.fetchall(
+            "SELECT id, organization_id FROM model_runs WHERE status = 'deleting' "
+            "AND dataset_id NOT IN (SELECT id FROM datasets WHERE status = 'deleting') "
+            "ORDER BY created_at LIMIT ?",
+            (safe_limit,),
+        )
+
+    reconciled = 0
+    for dataset in deleting_datasets:
+        dataset_id = str(dataset["id"])
+        org_id = str(dataset["organization_id"])
+        with db.transaction(org_id=org_id, immediate=True) as session:
+            active = int(
+                session.scalar(
+                    "SELECT COUNT(*) FROM jobs WHERE organization_id = ? "
+                    "AND status IN ('queued', 'running') AND (dataset_id = ? OR model_run_id IN "
+                    "(SELECT id FROM model_runs WHERE organization_id = ? AND dataset_id = ?))",
+                    (org_id, dataset_id, org_id, dataset_id),
+                ) or 0
+            )
+            if active:
+                continue
+            models = session.fetchall(
+                "SELECT id FROM model_runs WHERE organization_id = ? AND dataset_id = ?",
+                (org_id, dataset_id),
+            )
+            job_rows = session.fetchall(
+                "SELECT result FROM jobs WHERE organization_id = ? AND status = 'succeeded' "
+                "AND (dataset_id = ? OR model_run_id IN "
+                "(SELECT id FROM model_runs WHERE organization_id = ? AND dataset_id = ?))",
+                (org_id, dataset_id, org_id, dataset_id),
+            )
+        exports: set[tuple[str, str]] = set()
+        for row in job_rows:
+            result = json_loads(row.get("result"), {})
+            if isinstance(result, dict):
+                export_id, extension = result.get("export_id"), result.get("extension")
+                if isinstance(export_id, str) and isinstance(extension, str):
+                    try:
+                        exports.add((validate_id(export_id), extension))
+                    except ValueError:
+                        logger.warning("Ignoring invalid export reference during deletion reconciliation.")
+        try:
+            store.delete_dataset_files(dataset_id)
+            for model in models:
+                store.delete_model_files(str(model["id"]))
+            for export_id, extension in exports:
+                store.delete_export_file(export_id, extension)
+        except Exception:
+            logger.exception(
+                "Deletion reconciliation failed for dataset_id=%s org_id=%s",
+                dataset_id, org_id,
+            )
+            continue
+        with db.transaction(org_id=org_id, immediate=True) as session:
+            session.execute(
+                "UPDATE model_runs SET status = 'deleted' WHERE organization_id = ? "
+                "AND dataset_id = ? AND status = 'deleting'",
+                (org_id, dataset_id),
+            )
+            session.execute(
+                "UPDATE datasets SET status = 'deleted' WHERE organization_id = ? "
+                "AND id = ? AND status = 'deleting'",
+                (org_id, dataset_id),
+            )
+        reconciled += 1
+
+    for model in deleting_models:
+        run_id = str(model["id"])
+        org_id = str(model["organization_id"])
+        with db.transaction(org_id=org_id) as session:
+            active = int(
+                session.scalar(
+                    "SELECT COUNT(*) FROM jobs WHERE organization_id = ? "
+                    "AND model_run_id = ? AND status IN ('queued', 'running')",
+                    (org_id, run_id),
+                ) or 0
+            )
+            if active:
+                continue
+            job_rows = session.fetchall(
+                "SELECT result FROM jobs WHERE organization_id = ? AND model_run_id = ? "
+                "AND status = 'succeeded'",
+                (org_id, run_id),
+            )
+        exports: set[tuple[str, str]] = set()
+        for row in job_rows:
+            result = json_loads(row.get("result"), {})
+            if isinstance(result, dict):
+                export_id, extension = result.get("export_id"), result.get("extension")
+                if isinstance(export_id, str) and isinstance(extension, str):
+                    try:
+                        exports.add((validate_id(export_id), extension))
+                    except ValueError:
+                        logger.warning("Ignoring invalid export reference during model reconciliation.")
+        try:
+            store.delete_model_files(run_id)
+            for export_id, extension in exports:
+                store.delete_export_file(export_id, extension)
+        except Exception:
+            logger.exception(
+                "Deletion reconciliation failed for model_run_id=%s org_id=%s",
+                run_id, org_id,
+            )
+            continue
+        with db.transaction(org_id=org_id, immediate=True) as session:
+            session.execute(
+                "UPDATE model_runs SET status = 'deleted' WHERE organization_id = ? "
+                "AND id = ? AND status = 'deleting'",
+                (org_id, run_id),
+            )
+        reconciled += 1
+    return reconciled
+
+
 def purge_expired_idempotency_keys(db: Database) -> int:
     now_iso = utcnow_iso()
     with db.transaction(immediate=True) as s:
