@@ -11,6 +11,27 @@
   <h1>Model evaluation</h1>
   <p>{{ metadata.filename }} · {{ bundle.get('task_type', 'binary_classification')|replace('_', ' ')|title }} · target <b>{{ metadata.target_column }}</b>{% if bundle.get('task_type', 'binary_classification') == 'binary_classification' %} · positive class <b>{{ metadata.positive_label }}</b>{% endif %}</p>
 </div>
+{% if metadata.get('feature_governance') %}
+<section class="notice" aria-label="Feature governance record">
+  <b>Feature governance record</b>
+  {% set governance = metadata.get('feature_governance', {}) %}
+  <p>Sensitive features excluded: {{ governance.get('excluded_sensitive_columns', [])|join(', ') or 'None detected' }}.</p>
+  {% if governance.get('included_sensitive_columns') %}
+    <p class="notice warn-notice">Sensitive features included: {{ governance.get('included_sensitive_columns')|join(', ') }}. Justification: {{ governance.get('sensitive_feature_justification') or 'Not recorded' }}</p>
+  {% endif %}
+  <p>Prediction-time feature availability attested: {{ 'Yes' if governance.get('feature_availability_confirmed') else 'No' }}.</p>
+</section>
+{% endif %}
+{% if metadata.get('reproducibility') or metadata.get('data_lineage') %}
+<section class="notice" aria-label="Model reproducibility record">
+  <b>Model version and reproducibility</b>
+  <p>Immutable model run: {{ metadata.get('model_version', run_id) }}.</p>
+  {% set reproducibility = metadata.get('reproducibility', {}) %}
+  <p>Random seed: {{ reproducibility.get('random_state', 'Not recorded') }} · Python {{ reproducibility.get('python_version', 'Unknown') }} · scikit-learn {{ reproducibility.get('scikit_learn_version', 'Unknown') }} · NumPy {{ reproducibility.get('numpy_version', 'Unknown') }}.</p>
+  {% set lineage = metadata.get('data_lineage', {}) %}
+  {% if lineage.get('dataset_sha256') %}<p>Training dataset SHA-256: <code>{{ lineage.dataset_sha256 }}</code></p>{% endif %}
+</section>
+{% endif %}
 {% set model_task = bundle.get('task_type', 'binary_classification') %}
 {% if model_task == 'binary_classification' %}
 <section class="champion-card">
