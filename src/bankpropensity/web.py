@@ -1083,7 +1083,11 @@ def train_dataset(dataset_id: str):
     if feature_selection_enabled:
         unknown_features = sorted(set(include_columns) - profile_names)
         if unknown_features:
-            flash("The feature selection contains unknown dataset columns. Reload the dataset profile.", "error")
+            flash(
+                "The feature selection contains unknown dataset columns. "
+                "Reload the dataset profile.",
+                "error",
+            )
             return _render_dataset_detail(dataset_row, status_code=400)
         selected_features = set(include_columns) - {target_column}
         exclude_columns.extend(sorted((profile_names - {target_column}) - selected_features))
@@ -1188,9 +1192,14 @@ def train_dataset(dataset_id: str):
             "error",
         )
         return _render_dataset_detail(dataset_row, form_values=form_values, status_code=400)
-    if allow_sensitive_features and selected_sensitive_columns and len(sensitive_feature_justification) < 30:
+    if (
+        allow_sensitive_features
+        and selected_sensitive_columns
+        and len(sensitive_feature_justification) < 30
+    ):
         flash(
-            "Including sensitive attributes requires a documented justification of at least 30 characters.",
+            "Including sensitive attributes requires a documented justification "
+            "of at least 30 characters.",
             "error",
         )
         return _render_dataset_detail(dataset_row, form_values=form_values, status_code=400)
@@ -1199,7 +1208,8 @@ def train_dataset(dataset_id: str):
         and not feature_availability_confirmed
     ):
         flash(
-            "Confirm that every selected predictor is available at the intended prediction time before training.",
+            "Confirm that every selected predictor is available at the intended "
+            "prediction time before training.",
             "error",
         )
         return _render_dataset_detail(dataset_row, form_values=form_values, status_code=400)
@@ -1969,7 +1979,9 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         LOCAL_AUTO_AUTH=environment == "development",
         GUEST_ACCESS_ENABLED=os.environ.get("BANKPROPENSITY_GUEST_ACCESS", "0") == "1",
         GUEST_ACTIVITY_TOUCH_INTERVAL_SECONDS=300,
-        REQUIRE_WORKER_HEARTBEAT=os.environ.get("BANKPROPENSITY_REQUIRE_WORKER_HEARTBEAT", "0") == "1",
+        REQUIRE_WORKER_HEARTBEAT=(
+            os.environ.get("BANKPROPENSITY_REQUIRE_WORKER_HEARTBEAT", "0") == "1"
+        ),
         REQUIRE_FEATURE_AVAILABILITY_ATTESTATION=environment in {"production", "demo"},
         DATABASE_POOL_REQUIRED=environment == "production",
     )
