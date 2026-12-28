@@ -16,6 +16,49 @@ EXCEL_EPOCH = datetime(1899, 12, 30, tzinfo=UTC)
 
 _YYYYMMDD = re.compile(r"^\d{8}$")
 _NUMERIC_TEXT = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$")
+_NUMERIC_DATE_PARTS = re.compile(
+    r"^(\d{1,4})([-/.])(\d{1,2})\\2(\d{1,4})(?:[ T](.*))?$"
+)
+
+
+def _parse_unambiguous_numeric_date(text: str) -> datetime | None:
+    """Parse separated numeric dates only when their year/order is unambiguous."""
+    match = _NUMERIC_DATE_PARTS.fullmatch(text)
+    if not match:
+        return None
+
+    first, separator, second, third, time_text = match.groups()
+    if len(first) == 4:
+        date_format = f"%Y{separator}%m{separator}%d"
+    elif len(third) == 4:
+        first_value = int(first)
+        second_value = int(second)
+        if first_value > 12 and second_value <= 12:
+            date_format = f"%d{separator}%m{separator}%Y"
+        elif second_value > 12 and first_value <= 12:
+            date_format = f"%m{separator}%d{separator}%Y"
+        else:
+            # A short year or month/day pair that could be read in either order
+            # must be normalized by the uploader, not guessed by the parser.
+            return None
+    else:
+        return None
+
+    date_text = separator.join((first, second, third))
+    try:
+        parsed = datetime.strptime(date_text, date_format)
+    except ValueError:
+        return None
+
+    if time_text is None:
+        return parsed
+    iso_text = (
+        f"{parsed.year:04d}-{parsed.month:02d}-{parsed.day:02d}T{time_text}"
+    )
+    try:
+        return datetime.fromisoformat(iso_text)
+    except ValueError:
+        return None
 
 
 def parse_datetime_value(value: Any) -> datetime | None:
@@ -35,11 +78,23 @@ def parse_datetime_value(value: Any) -> datetime | None:
         except ValueError:
             return None
 
+    if _NUMERIC_TEXT.fullmatch(text):
+        # Short numeric strings are ambiguous identifiers, labels, or measures.
+        return None
+
     iso_text = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
     try:
         return datetime.fromisoformat(iso_text)
     except ValueError:
         pass
+
+    numeric_date = _parse_unambiguous_numeric_date(text)
+    if numeric_date is not None:
+        return numeric_date
+    if _NUMERIC_DATE_PARTS.fullmatch(text):
+        # Do not let dateutil reinterpret ambiguous values such as 1-08-01
+        # as a different century/order.
+        return None
 
     try:
         return parse_datetime(
