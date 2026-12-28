@@ -164,7 +164,7 @@ def test_upload_train_predict_batch_and_exports(tmp_path):
         f"/models/{run_id}/predict",
         data={"input_mode": "json", "record_json": '{"balance": 1200, "job": "admin"}'},
     )
-    assert score.status_code == 200
+    assert score.status_code == 200, score.get_data(as_text=True)
     assert b"Largest score influences" in score.data
     assert b"Predicted" in score.data
 
