@@ -12,7 +12,15 @@ import threading
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
-from errno import ECONNABORTED, ECONNREFUSED, ECONNRESET, EHOSTUNREACH, ENETUNREACH, ETIMEDOUT, EPIPE
+from errno import (
+    ECONNABORTED,
+    ECONNREFUSED,
+    ECONNRESET,
+    EHOSTUNREACH,
+    ENETUNREACH,
+    ETIMEDOUT,
+    EPIPE,
+)
 from pathlib import Path
 from typing import Any
 
@@ -357,21 +365,33 @@ def _update_job_progress(db: Database, *, organization_id: str, job_id: str, pro
 
 
 def _is_retryable_job_exception(exc: Exception) -> bool:
-    """Classify only transient infrastructure failures; validation and data errors stay terminal."""
+    """Classify transient infrastructure failures; validation/data errors remain terminal."""
     if isinstance(exc, (TimeoutError, ConnectionError)):
         return True
     if isinstance(exc, OSError) and getattr(exc, "errno", None) in {
-        ECONNABORTED, ECONNREFUSED, ECONNRESET, EHOSTUNREACH, ENETUNREACH, ETIMEDOUT, EPIPE
+        ECONNABORTED,
+        ECONNREFUSED,
+        ECONNRESET,
+        EHOSTUNREACH,
+        ENETUNREACH,
+        ETIMEDOUT,
+        EPIPE,
     }:
         return True
     if isinstance(exc, sqlite3.OperationalError):
         message = str(exc).lower()
-        return any(token in message for token in ("database is locked", "database is busy", "disk i/o error"))
+        return any(
+            token in message
+            for token in ("database is locked", "database is busy", "disk i/o error")
+        )
     module = type(exc).__module__.lower()
     name = type(exc).__name__.lower()
     if module.startswith("psycopg") and name in {
-        "operationalerror", "interfaceerror", "serializationfailure",
-        "deadlockdetected", "connectiontimeout",
+        "operationalerror",
+        "interfaceerror",
+        "serializationfailure",
+        "deadlockdetected",
+        "connectiontimeout",
     }:
         return True
     if module.startswith("redis") and name in {
