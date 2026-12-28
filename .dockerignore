@@ -9,6 +9,7 @@ instance/
 .env
 tests/
 docs/
-scripts/
+scripts/*
+!scripts/safe_extract_tar.py
 dist/
 build/
