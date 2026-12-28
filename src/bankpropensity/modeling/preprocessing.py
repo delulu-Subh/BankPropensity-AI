@@ -55,24 +55,39 @@ def build_preprocessor(frame: pd.DataFrame) -> tuple[ColumnTransformer, list[str
 
 
 
-def align_scoring_features(
+def scoring_missing_columns(
     frame: pd.DataFrame,
     input_columns: list[str],
-) -> tuple[pd.DataFrame, list[str]]:
-    """Align scoring data to the training schema and disclose absent predictor columns."""
+) -> list[str]:
+    """Validate a scoring schema and return trained predictor columns absent from the file."""
     if len(frame) == 0:
         raise ValueError("The scoring dataset contains no records.")
     if frame.columns.duplicated().any():
         raise ValueError("Scoring data must have unique column names.")
     required = [str(column) for column in input_columns]
-    available = [column for column in required if column in frame.columns]
-    if not available:
+    if not any(column in frame.columns for column in required):
         raise ValueError(
             "Scoring data does not contain any of the trained predictor columns. "
             "Upload records with at least one field used by this model."
         )
-    missing = [column for column in required if column not in frame.columns]
-    return frame.reindex(columns=required), missing
+    return [column for column in required if column not in frame.columns]
+
+
+def align_scoring_features(
+    frame: pd.DataFrame,
+    input_columns: list[str],
+) -> tuple[pd.DataFrame, list[str]]:
+    """Align scoring data to the training schema and disclose absent predictor columns."""
+    missing = scoring_missing_columns(frame, input_columns)
+    return frame.reindex(columns=[str(column) for column in input_columns]), missing
+
+
+def resolve_scoring_chunk_rows(chunk_rows: int | None = None) -> int:
+    """Return a bounded scoring chunk size to avoid allocating a full dense batch matrix."""
+    rows = 5_000 if chunk_rows is None else int(chunk_rows)
+    if not 1 <= rows <= 20_000:
+        raise ValueError("Scoring chunk size must be between 1 and 20,000 rows.")
+    return rows
 
 def _coerce_bool_to_float(value: Any) -> float:
     if pd.isna(value):
