@@ -15,6 +15,33 @@ _IDENTIFIER_NAME_PATTERN = re.compile(
 )
 
 
+_MONTH_NAME_LABELS = {
+    "jan", "january", "feb", "february", "mar", "march",
+    "apr", "april", "may", "jun", "june", "jul", "july",
+    "aug", "august", "sep", "sept", "september", "oct",
+    "october", "nov", "november", "dec", "december",
+}
+
+
+def _is_month_label_column(values: pd.Series, column_name: str) -> bool:
+    """Keep month names and month numbers categorical instead of parsing them as dates."""
+    if pd.api.types.is_numeric_dtype(values.dtype):
+        return False
+
+    labels = values.astype("string").str.strip().str.casefold().str.rstrip(".")
+    labels = labels.dropna()
+    if labels.empty or labels.nunique() > 12:
+        return False
+
+    if set(labels.unique()).issubset(_MONTH_NAME_LABELS):
+        return True
+
+    name_is_month = bool(
+        re.search(r"(?:^|[_\W])month(?:$|[_\W])", str(column_name), re.IGNORECASE)
+    )
+    return name_is_month and bool(labels.str.fullmatch(r"(?:0?[1-9]|1[0-2])").all())
+
+
 def is_date_like(series: pd.Series, column_name: str) -> bool:
     """Identify date columns without treating arbitrary numeric measures as dates."""
     if pd.api.types.is_datetime64_any_dtype(series.dtype):
@@ -34,6 +61,8 @@ def is_date_like(series: pd.Series, column_name: str) -> bool:
     values = series.dropna()
     if values.empty or values.nunique(dropna=True) < 3:
         return name_suggests_date
+    if _is_month_label_column(values, column_name):
+        return False
 
     sample = values.astype(str).str.strip().head(256)
     parsed = pd.to_datetime(sample, format="mixed", errors="coerce", utc=True)
