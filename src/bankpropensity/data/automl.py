@@ -320,7 +320,7 @@ def build_automl_assessment(
     named_regression = [
         item for item in regression_candidates if int(item["score"]) >= 57
     ]
-    for candidate in binary_candidates[:5]:
+    for candidate in binary_candidates:
         candidate_suspects = _leakage_suspects(frame, str(candidate["name"]))
         candidate["leakage_suspects"] = candidate_suspects
         candidate["auto_excluded_columns"] = [
@@ -329,12 +329,33 @@ def build_automl_assessment(
             if item.get("auto_exclude")
         ]
 
+    # Collapse exact/near-exact copies of another binary target candidate by
+    # retaining the semantically stronger field. If scores tie, keep both so
+    # the user must resolve the ambiguity rather than relying on column order.
+    binary_by_name = {str(item["name"]): item for item in binary_candidates}
+    target_proxy_names: set[str] = set()
+    for candidate in binary_candidates:
+        for suspect in candidate.get("leakage_suspects", []):
+            other_name = str(suspect.get("column", ""))
+            other = binary_by_name.get(other_name)
+            if other is None or suspect.get("severity") != "critical":
+                continue
+            candidate_score = int(candidate["score"])
+            other_score = int(other["score"])
+            if candidate_score > other_score:
+                target_proxy_names.add(other_name)
+            elif other_score > candidate_score:
+                target_proxy_names.add(str(candidate["name"]))
+
+    credible_binary_candidates = [
+        item for item in binary_candidates
+        if str(item["name"]) not in target_proxy_names
+    ]
     plausible_targets: list[dict[str, Any]] = []
-    # Do not silently choose the first binary column when multiple fields have
-    # equally strong target evidence. Business meaning cannot be inferred from
-    # column order; competing candidates must be surfaced for human selection.
+    # Multiple plausible binary labels, such as default and y, must remain
+    # unresolved until the user confirms the business objective.
     plausible_targets.extend(
-        item for item in binary_candidates if int(item["score"]) >= 80
+        item for item in credible_binary_candidates if int(item["score"]) >= 80
     )
     if named_multiclass:
         plausible_targets.append(named_multiclass[0])
