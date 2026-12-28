@@ -383,11 +383,15 @@ def train_models(
     explicit_excluded = {col.strip() for col in (exclude_columns or []) if col.strip()}
     sensitive_columns = [str(column) for column in X.columns if is_sensitive_like(str(column))]
     included_sensitive_columns = (
-        list(sensitive_columns) if allow_sensitive_features else []
+        [
+            column for column in sensitive_columns
+            if allow_sensitive_features and column not in explicit_excluded
+        ]
     )
-    excluded_sensitive_columns = (
-        [] if allow_sensitive_features else list(sensitive_columns)
-    )
+    excluded_sensitive_columns = [
+        column for column in sensitive_columns
+        if column not in included_sensitive_columns
+    ]
     if included_sensitive_columns and len((sensitive_feature_justification or "").strip()) < 30:
         raise ValueError(
             "Including sensitive features requires a documented justification of at least 30 characters."
