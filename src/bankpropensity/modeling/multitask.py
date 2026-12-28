@@ -34,7 +34,11 @@ from sklearn.metrics import (
 )
 from sklearn.model_selection import GroupShuffleSplit, train_test_split
 
-from bankpropensity.data.column_detection import infer_date_columns, infer_identifier_columns
+from bankpropensity.data.column_detection import (
+    infer_date_columns,
+    infer_identifier_columns,
+    is_sensitive_like,
+)
 from bankpropensity.modeling.preprocessing import (
     build_preprocessor,
     normalize_input_features,
@@ -505,6 +509,8 @@ def train_multitask_models(
     split_strategy: str = "random",
     time_column: str | None = None,
     group_column: str | None = None,
+    allow_sensitive_features: bool = False,
+    sensitive_feature_justification: str | None = None,
 ) -> dict[str, Any]:
     """Train and compare supported multiclass or regression model families.
 
@@ -564,6 +570,17 @@ def train_multitask_models(
         for column in (exclude_columns or [])
         if str(column).strip()
     }
+    sensitive_columns = [str(column) for column in X.columns if is_sensitive_like(str(column))]
+    included_sensitive_columns = (
+        list(sensitive_columns) if allow_sensitive_features else []
+    )
+    excluded_sensitive_columns = (
+        [] if allow_sensitive_features else list(sensitive_columns)
+    )
+    if included_sensitive_columns and len((sensitive_feature_justification or "").strip()) < 30:
+        raise ValueError(
+            "Including sensitive features requires a documented justification of at least 30 characters."
+        )
     excluded_outcome_columns = [
         str(column)
         for column in X.columns
@@ -590,6 +607,7 @@ def train_multitask_models(
             + excluded_identifier_columns
             + excluded_group_columns
             + excluded_post_outcome_columns
+            + excluded_sensitive_columns
         )
     )
     X = X.drop(columns=[column for column in columns_to_drop if column in X.columns])
@@ -835,6 +853,8 @@ def train_multitask_models(
         "excluded_target_proxy_columns": excluded_target_proxy_columns,
         "excluded_identifier_columns": excluded_identifier_columns,
         "excluded_post_outcome_columns": excluded_post_outcome_columns,
+        "excluded_sensitive_columns": excluded_sensitive_columns,
+        "included_sensitive_columns": included_sensitive_columns,
         "leakage_warning_columns": [],
         "numeric_columns": fitted_numeric,
         "categorical_columns": fitted_categorical,
