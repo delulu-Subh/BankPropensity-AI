@@ -102,7 +102,7 @@ def test_regression_batch_scoring_imputes_absent_trained_feature():
 def test_scoring_rejects_files_with_no_trained_predictor_columns():
     from bankpropensity.modeling.trainer import score_frame
 
-    with pytest.raises(ValueError, match="at least one of the trained predictor columns"):
+    with pytest.raises(ValueError, match="does not contain any of the trained predictor columns"):
         score_frame(_binary_bundle(), pd.DataFrame({"other_field": [1, 2, 3]}))
 
 
