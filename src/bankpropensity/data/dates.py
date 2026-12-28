@@ -57,8 +57,15 @@ def datetime_to_epoch_days(value: datetime | None) -> float:
     """Convert a Python datetime to fractional UTC days since 1970-01-01."""
     if value is None:
         return math.nan
-    normalized = value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
-    delta = normalized - UNIX_EPOCH
+    try:
+        normalized = (
+            value.replace(tzinfo=UTC)
+            if value.tzinfo is None
+            else value.astimezone(UTC)
+        )
+        delta = normalized - UNIX_EPOCH
+    except (OverflowError, ValueError):
+        return math.nan
     return (
         float(delta.days)
         + float(delta.seconds) / 86_400.0
@@ -75,7 +82,7 @@ def epoch_days_to_iso(value: float) -> str | None:
         parsed = UNIX_EPOCH + timedelta(days=numeric)
     except (OverflowError, TypeError, ValueError):
         return None
-    return parsed.strftime("%Y-%m-%d")
+    return f"{parsed.year:04d}-{parsed.month:02d}-{parsed.day:02d}"
 
 
 def _numeric_date_to_datetime(value: float) -> datetime | None:
