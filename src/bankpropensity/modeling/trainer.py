@@ -84,6 +84,25 @@ def _make_feature_map(
     return mapping
 
 
+def _wilson_interval(successes: int, total: int) -> list[float] | None:
+    """Approximate a binomial proportion's 95% Wilson confidence interval."""
+    if total <= 0:
+        return None
+    z = 1.96
+    proportion = max(0.0, min(1.0, float(successes) / float(total)))
+    denominator = 1.0 + (z * z / total)
+    center = (proportion + (z * z / (2.0 * total))) / denominator
+    margin = (
+        z
+        * np.sqrt(
+            (proportion * (1.0 - proportion) / total)
+            + (z * z / (4.0 * total * total))
+        )
+        / denominator
+    )
+    return [max(0.0, center - margin), min(1.0, center + margin)]
+
+
 def _has_both_classes(y: pd.Series, indices: np.ndarray) -> bool:
     counts = y.iloc[indices].value_counts()
     return len(counts) == 2 and int(counts.min()) >= 2
@@ -696,19 +715,29 @@ def train_models(
             matrix = local_metrics["confusion_matrix"]
             positive_total = matrix["tp"] + matrix["fn"]
             negative_total = matrix["tn"] + matrix["fp"]
+            predicted_positive = int(
+                np.sum(local_probabilities >= thresholds[champion_name])
+            )
             subgroup_metrics.append(
                 {
                     "group": str(group_name)[:80],
                     "rows": len(local_positions),
                     "positive_rate": float(np.mean(local_y)),
-                    "selection_rate": float(np.mean(
-                        local_probabilities >= thresholds[champion_name]
-                    )),
+                    "selection_rate": float(predicted_positive / len(local_positions)),
+                    "selection_rate_ci95": _wilson_interval(
+                        predicted_positive, len(local_positions)
+                    ),
                     "true_positive_rate": (
                         matrix["tp"] / positive_total if positive_total else None
                     ),
+                    "true_positive_rate_ci95": _wilson_interval(
+                        matrix["tp"], positive_total
+                    ),
                     "false_positive_rate": (
                         matrix["fp"] / negative_total if negative_total else None
+                    ),
+                    "false_positive_rate_ci95": _wilson_interval(
+                        matrix["fp"], negative_total
                     ),
                     "precision": local_metrics["precision"],
                 }
