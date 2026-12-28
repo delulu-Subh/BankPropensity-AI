@@ -304,6 +304,8 @@ def test_worker_heartbeat_freshness_and_readiness_gate(tmp_path: Path, monkeypat
     os.utime(heartbeat, (old, old))
     assert not worker_heartbeat_is_fresh(max_age_seconds=90)
 
+    readiness_root = tmp_path / "readiness"
+    readiness_root.mkdir()
     app = create_app(
         {
             "TESTING": True,
@@ -311,7 +313,7 @@ def test_worker_heartbeat_freshness_and_readiness_gate(tmp_path: Path, monkeypat
             "REQUIRE_WORKER_HEARTBEAT": True,
             "SECRET_KEY": "readiness-test-secret-key-with-at-least-32-bytes",
             "ARTIFACT_SIGNING_KEY": "readiness-test-signing-key-with-at-least-32-bytes",
-            "DATA_ROOT": tmp_path / "readiness",
+            "DATA_ROOT": readiness_root,
             "DATABASE_URL": f"sqlite:///{(tmp_path / 'readiness.db').as_posix()}",
             "AUTO_MIGRATE": True,
         }
