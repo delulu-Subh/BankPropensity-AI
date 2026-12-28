@@ -52,6 +52,17 @@ def is_date_like(series: pd.Series, column_name: str) -> bool:
         return name_suggests_date
 
     sample = values.astype(str).str.strip().head(256)
+    if str(column_name).strip().lower() in {"month", "month_name"}:
+        month_labels = {
+            "jan", "january", "feb", "february", "mar", "march", "apr",
+            "april", "may", "jun", "june", "jul", "july", "aug", "august",
+            "sep", "sept", "september", "oct", "october", "nov", "november",
+            "dec", "december",
+        }
+        normalized_months = sample.str.lower().str.rstrip(".")
+        if bool(normalized_months.isin(month_labels).all()):
+            return False
+
     parsed = pd.to_datetime(sample, format="mixed", errors="coerce", utc=True)
     parse_ratio = float(parsed.notna().mean()) if len(parsed) else 0.0
     return name_suggests_date or parse_ratio >= 0.90
