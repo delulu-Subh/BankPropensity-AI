@@ -161,6 +161,7 @@ jobs:
           PY
       - name: Verify TLS, RLS isolation, and worker-only queue privileges
         env:
+          BANKPROPENSITY_POSTGRES_CA_FILE: ${{ runner.temp }}/bankpropensity-postgres-tls/ca.crt
           BANKPROPENSITY_TEST_ADMIN_DSN: postgresql://postgres:postgres@localhost:5432/bankpropensity?sslmode=verify-full&sslrootcert=${{ runner.temp }}/bankpropensity-postgres-tls/ca.crt
           BANKPROPENSITY_TEST_WEB_DSN: postgresql://bp_web:bp-web-ci-pass@localhost:5432/bankpropensity?sslmode=verify-full&sslrootcert=${{ runner.temp }}/bankpropensity-postgres-tls/ca.crt
           BANKPROPENSITY_TEST_WORKER_DSN: postgresql://bp_worker:bp-worker-ci-pass@localhost:5432/bankpropensity?sslmode=verify-full&sslrootcert=${{ runner.temp }}/bankpropensity-postgres-tls/ca.crt
