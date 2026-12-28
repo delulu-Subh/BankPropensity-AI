@@ -177,6 +177,7 @@ def test_normalization_exposes_invalid_date_counts_without_exposing_values():
             "non_missing_values": 3,
             "parsed_values": 2,
             "invalid_values": 1,
+            "ambiguous_values": 0,
             "invalid_pct": 33.33,
         }
     ]
@@ -192,6 +193,7 @@ def test_dataset_profile_reports_invalid_date_values_without_sample_values():
                 "event_date": [
                     "2024-01-31",
                     "not a date",
+                    "01/02/2024",
                     "2024-02-01",
                     "2024-02-02",
                 ],
@@ -201,10 +203,11 @@ def test_dataset_profile_reports_invalid_date_values_without_sample_values():
     )
 
     item = next(column for column in profile["columns"] if column["name"] == "event_date")
-    assert item["date_parse"] == {"valid": 3, "invalid": 1}
+    assert item["date_parse"] == {"valid": 4, "invalid": 1, "ambiguous": 1}
     assert any("could not be parsed as dates" in warning for warning in profile["warnings"])
+    assert any("ambiguous numeric dates" in warning for warning in profile["warnings"])
     assert any(
-        observation["title"] == "Some date values could not be interpreted"
+        observation["title"] == "Date parsing needs review"
         for observation in profile["observations"]
     )
 
@@ -218,3 +221,20 @@ def test_datetime_parser_rejects_timezone_conversion_overflow():
     value = dt.datetime(1, 1, 1, tzinfo=extreme_offset)
 
     assert np.isnan(dates.datetime_to_epoch_days(value))
+
+
+
+def test_numeric_date_ambiguity_is_visible_in_model_preprocessing_diagnostics():
+    from bankpropensity.modeling import preprocessing
+
+    frame = pd.DataFrame({"event_date": ["01/02/2024", "2024-01-03"]})
+    normalized = preprocessing.normalize_input_features(
+        frame,
+        numeric=["event_date"],
+        categorical=[],
+        date_columns=["event_date"],
+    )
+    diagnostics = normalized.attrs["date_parse_diagnostics"][0]
+    assert diagnostics["parsed_values"] == 2
+    assert diagnostics["ambiguous_values"] == 1
+    assert diagnostics["invalid_values"] == 0
