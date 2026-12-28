@@ -9,7 +9,7 @@ umask 077
 : "${BANKPROPENSITY_RESTORE_OBJECT_STORAGE_BUCKET:?Set a separate restore bucket}"
 : "${AGE_IDENTITY_FILE:?Set the protected age identity file for decryption}"
 
-for command in pg_restore pg_dump tar sha256sum realpath psql age aws mktemp; do
+for command in pg_restore pg_dump tar sha256sum realpath psql age aws mktemp python3; do
   command -v "$command" >/dev/null 2>&1 || {
     echo "Required command not found: $command" >&2
     exit 127
@@ -88,11 +88,10 @@ restore_root="$BANKPROPENSITY_RESTORE_INSTANCE"
   exit 1
 }
 mkdir -m 0700 -p "$restore_root"
-tar --extract --file="$work/storage-cache.tar" --directory="$restore_root" \
-  --no-same-owner --no-same-permissions
+python3 /app/scripts/safe_extract_tar.py "$work/storage-cache.tar" "$restore_root"
 mkdir -m 0700 "$work/restore-object-storage"
-tar --extract --file="$work/object-storage.tar" \
-  --directory="$work/restore-object-storage" --no-same-owner --no-same-permissions
+python3 /app/scripts/safe_extract_tar.py \
+  "$work/object-storage.tar" "$work/restore-object-storage"
 aws "${restore_aws_args[@]}" s3 sync --only-show-errors "$work/restore-object-storage/" "$target_uri/"
 
 pg_restore --exit-on-error --no-owner --no-acl \
