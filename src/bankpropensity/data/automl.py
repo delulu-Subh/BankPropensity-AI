@@ -98,6 +98,9 @@ def _normalise_name(value: str) -> str:
 def _target_name_score(name: str, task_type: str) -> int:
     """Return a conservative semantic score; column names are only weak evidence."""
     normalized = _normalise_name(name)
+    if task_type == "binary_classification" and normalized == "y":
+        # Generic one-character target labels are common but weak evidence of intent.
+        return 22
     if task_type == "binary_classification" and normalized in _CLASSIFICATION_TARGET_NAMES:
         return 40
     if task_type == "regression" and normalized in _REGRESSION_TARGET_NAMES:
