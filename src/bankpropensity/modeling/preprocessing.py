@@ -54,6 +54,26 @@ def build_preprocessor(frame: pd.DataFrame) -> tuple[ColumnTransformer, list[str
     return preprocessor, numeric, categorical
 
 
+
+def align_scoring_features(
+    frame: pd.DataFrame,
+    input_columns: list[str],
+) -> tuple[pd.DataFrame, list[str]]:
+    """Align scoring data to the training schema and disclose absent predictor columns."""
+    if len(frame) == 0:
+        raise ValueError("The scoring dataset contains no records.")
+    if frame.columns.duplicated().any():
+        raise ValueError("Scoring data must have unique column names.")
+    required = [str(column) for column in input_columns]
+    available = [column for column in required if column in frame.columns]
+    if not available:
+        raise ValueError(
+            "Scoring data does not contain any of the trained predictor columns. "
+            "Upload records with at least one field used by this model."
+        )
+    missing = [column for column in required if column not in frame.columns]
+    return frame.reindex(columns=required), missing
+
 def _coerce_bool_to_float(value: Any) -> float:
     if pd.isna(value):
         return np.nan
