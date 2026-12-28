@@ -29,6 +29,7 @@ def make_multiclass_frame(rows_per_class: int = 140, seed: int = 17) -> pd.DataF
                 0.99,
             ),
             "risk_grade": labels,
+            "risk_grade_copy": labels,
         }
     )
     return frame.sample(frac=1.0, random_state=seed).reset_index(drop=True)
@@ -57,6 +58,7 @@ def make_regression_frame(rows: int = 420, seed: int = 23) -> pd.DataFrame:
             "relationship_years": tenure,
             "segment": segment,
             "revenue": revenue.round(2),
+            "revenue_copy": revenue.round(2),
         }
     )
 
@@ -92,6 +94,7 @@ def test_multiclass_training_metrics_scoring_and_artifact_roundtrip(tmp_path):
     assert len(bundle["champion_test_metrics"]["per_class"]) == 3
     assert len(bundle["champion_test_metrics"]["confusion_matrix"]) == 3
     assert "thresholds" in bundle and bundle["thresholds"] == {}
+    assert "risk_grade_copy" in bundle["excluded_target_proxy_columns"]
 
     signing_key = "test-artifact-signing-key-with-at-least-32-chars"
     store = Storage(tmp_path, signing_key=signing_key)
@@ -152,6 +155,7 @@ def test_regression_training_metrics_and_numeric_scoring(tmp_path):
     assert bundle["champion_test_metrics"]["rmse"] >= 0
     assert bundle["champion_test_metrics"]["r2"] is not None
     assert bundle["thresholds"] == {}
+    assert "revenue_copy" in bundle["excluded_target_proxy_columns"]
 
     scored = score_frame(bundle, frame.drop(columns=["revenue"]).head(10))
     assert np.isfinite(scored["predicted_value"]).all()
