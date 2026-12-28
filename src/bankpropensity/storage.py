@@ -346,14 +346,26 @@ class Storage:
                 if key.startswith(prefix):
                     keys.append({"Key": key})
                     if len(keys) == 1000:
-                        self.object_client.delete_objects(
+                        response = self.object_client.delete_objects(
                             Bucket=self.object_bucket, Delete={"Objects": keys, "Quiet": True}
                         )
+                        errors = response.get("Errors", [])
+                        if errors:
+                            raise ArtifactIntegrityError(
+                                "Object storage reported one or more failed deletions; "
+                                "resource cleanup must be retried."
+                            )
                         keys = []
         if keys:
-            self.object_client.delete_objects(
+            response = self.object_client.delete_objects(
                 Bucket=self.object_bucket, Delete={"Objects": keys, "Quiet": True}
             )
+            errors = response.get("Errors", [])
+            if errors:
+                raise ArtifactIntegrityError(
+                    "Object storage reported one or more failed deletions; "
+                    "resource cleanup must be retried."
+                )
 
     def delete_secure_file(self, path: str | Path) -> None:
         """Delete one staged secure file from remote storage and the local working cache."""
