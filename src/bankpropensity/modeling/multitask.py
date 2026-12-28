@@ -281,7 +281,9 @@ def _split_indices(
     validation = np.asarray(validation, dtype=int)
     test = np.asarray(test, dtype=int)
     if min(len(train), len(validation), len(test)) < 2:
-        raise ValueError("Each train, validation, and test partition must contain at least two rows.")
+        raise ValueError(
+            "Each train, validation, and test partition must contain at least two rows."
+        )
     if task_type == "multiclass_classification":
         expected_classes = int(y.nunique())
         for name, part in (("training", train), ("validation", validation), ("test", test)):
@@ -458,7 +460,11 @@ def _importance(
             raw = np.asarray(estimator.feature_importances_, dtype=float).reshape(-1)
         elif hasattr(estimator, "coef_"):
             coefficients = np.asarray(estimator.coef_, dtype=float)
-            raw = np.mean(np.abs(coefficients), axis=0) if coefficients.ndim > 1 else np.abs(coefficients)
+            raw = (
+                np.mean(np.abs(coefficients), axis=0)
+                if coefficients.ndim > 1
+                else np.abs(coefficients)
+            )
         else:
             continue
         grouped: dict[str, float] = {}
@@ -467,7 +473,11 @@ def _importance(
         total = float(sum(grouped.values())) or 1.0
         result[name] = []
         for feature, value in sorted(grouped.items(), key=lambda item: item[1], reverse=True)[:25]:
-            kind = "numeric" if feature in numeric else "categorical" if feature in categorical else "unknown"
+            kind = (
+                "numeric"
+                if feature in numeric
+                else "categorical" if feature in categorical else "unknown"
+            )
             result[name].append(
                 {
                     "feature": feature,
@@ -513,7 +523,9 @@ def train_multitask_models(
         raise ValueError("Dataset column names must be unique.")
     target = frame[target_column]
     if target.isna().any():
-        raise ValueError("The selected target contains missing values. Resolve them before training.")
+        raise ValueError(
+            "The selected target contains missing values. Resolve them before training."
+        )
 
     if task_type == "multiclass_classification":
         y = target.astype(str).str.strip()
@@ -536,7 +548,9 @@ def train_multitask_models(
 
     X = frame.drop(columns=[target_column]).copy()
     if X.shape[1] == 0:
-        raise ValueError("At least one predictor column is required in addition to the target.")
+        raise ValueError(
+            "At least one predictor column is required in addition to the target."
+        )
     if split_strategy not in {"random", "time", "group"}:
         raise ValueError("Choose random, chronological, or customer-group validation.")
     if split_strategy == "time" and (not time_column or time_column not in X.columns):
@@ -558,7 +572,11 @@ def train_multitask_models(
     ]
     excluded_target_proxy_columns = _target_copy_columns(frame, target_column)
     excluded_identifier_columns = infer_identifier_columns(X)
-    excluded_group_columns = [str(group_column)] if split_strategy == "group" and group_column else []
+    excluded_group_columns = (
+        [str(group_column)]
+        if split_strategy == "group" and group_column
+        else []
+    )
     excluded_post_outcome_columns = [
         str(column)
         for column in X.columns
@@ -771,7 +789,8 @@ def train_multitask_models(
     if split_strategy == "time":
         assumptions = (
             f"Chronological split by '{time_column}': older rows train, middle rows validate, "
-            "latest rows test. This reduces future-to-past leakage but does not replace drift monitoring."
+            "latest rows test. This reduces future-to-past leakage but does not "
+            "replace drift monitoring."
         )
     elif split_strategy == "group":
         assumptions = (
