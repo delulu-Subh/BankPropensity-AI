@@ -7,7 +7,10 @@ def test_native_boolean_columns_have_a_distinct_profile_schema():
     profile = profile_dataset(
         pd.DataFrame(
             {
-                "customer_active": [True, False, True, None, False],
+                "customer_active": pd.Series(
+                [True, False, True, None, False],
+                dtype="boolean",
+            ),
                 "balance": [100, 200, 300, 400, 500],
                 "segment": ["A", "B", "A", "B", "A"],
             }
