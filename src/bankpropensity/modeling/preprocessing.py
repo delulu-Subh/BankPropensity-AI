@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import numpy as np
@@ -81,13 +82,13 @@ def _date_to_days(series: pd.Series) -> pd.Series:
     numbers outside the Excel serial range are treated as missing.
     """
     values = series.copy()
-    parsed = pd.Series(pd.NaT, index=series.index, dtype="datetime64[ns, UTC]")
+    parsed = pd.Series(pd.NaT, index=series.index, dtype="datetime64[us, UTC]")
 
     def _from_epoch(raw: pd.Series) -> pd.Series | None:
         numeric = pd.to_numeric(raw, errors="coerce")
         magnitude = numeric.abs()
         parsed_numeric = pd.Series(
-            pd.NaT, index=raw.index, dtype="datetime64[ns, UTC]"
+            pd.NaT, index=raw.index, dtype="datetime64[us, UTC]"
         )
         masks = [
             (magnitude >= 1e17, "ns"),
@@ -164,11 +165,11 @@ def _date_to_days(series: pd.Series) -> pd.Series:
                     remaining_values, format="mixed", errors="coerce", utc=True
                 )
 
-    nanoseconds = parsed.astype("int64").to_numpy(dtype=np.float64)
+    microseconds = parsed.astype("int64").to_numpy(dtype=np.float64)
     missing = parsed.isna().to_numpy()
-    nanoseconds[missing] = np.nan
+    microseconds[missing] = np.nan
     return pd.Series(
-        nanoseconds / 86_400_000_000_000.0, index=series.index, dtype=float
+        microseconds / 86_400_000_000.0, index=series.index, dtype=float
     )
 
 
@@ -223,9 +224,11 @@ def reference_values(
         if pd.api.types.is_numeric_dtype(series):
             value = series.median()
             if str(column) in date_set and pd.notna(value):
-                value = pd.to_datetime(float(value), unit="D", origin="unix", utc=True).strftime(
-                    "%Y-%m-%d"
-                )
+                try:
+                    epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
+                    value = (epoch + timedelta(days=float(value))).strftime("%Y-%m-%d")
+                except (OverflowError, ValueError):
+                    value = None
         else:
             modes = series.mode(dropna=True)
             value = modes.iloc[0] if not modes.empty else None
