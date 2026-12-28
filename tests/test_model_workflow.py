@@ -540,5 +540,8 @@ def test_large_training_uses_stratified_fit_sample_and_keeps_holdouts_complete()
     assert sample["fit_rows"] == 200
     assert sample["available_train_rows"] == bundle["split"]["train_rows"]
     assert sample["fit_fraction"] < 1.0
-    assert bundle["split"]["train_rows"] + bundle["split"]["validation_rows"] + bundle["split"]["test_rows"] == len(frame)
+    total_partition_rows = sum(
+        bundle["split"][key] for key in ("train_rows", "validation_rows", "test_rows")
+    )
+    assert total_partition_rows == len(frame)
     assert bundle["champion_test_metrics"]["roc_auc"] is not None
