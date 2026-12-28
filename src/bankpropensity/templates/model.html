@@ -223,7 +223,7 @@
 <section class="panel">
   <div class="panel-heading"><div><p class="eyebrow">SCORING / 05</p><h2>Use the trained model</h2></div></div>
   <div class="action-grid">
-    <a class="action-card" href="{{ url_for('main.predict_customer', run_id=run_id) }}"><span>01</span><b>Score one customer</b><small>Guided form or JSON + local explanation</small><strong aria-hidden="true">→</strong></a>
+    <a class="action-card" href="{{ url_for('main.predict_customer', run_id=run_id) }}"><span>01</span><b>Score one customer</b><small>{% if bundle.get('task_type', 'binary_classification') == 'binary_classification' %}Guided form or JSON + local explanation{% elif bundle.get('task_type') == 'multiclass_classification' %}Predicted class, confidence, and per-class probabilities{% else %}Predicted numeric outcome value{% endif %}</small><strong aria-hidden="true">→</strong></a>
     <a class="action-card" href="{{ url_for('main.batch_score', run_id=run_id) }}"><span>02</span><b>Batch score customers</b><small>Async background job &amp; CSV download</small><strong aria-hidden="true">→</strong></a>
   </div>
 </section>
