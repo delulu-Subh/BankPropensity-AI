@@ -226,7 +226,8 @@ def reference_values(
             if str(column) in date_set and pd.notna(value):
                 try:
                     epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
-                    value = (epoch + timedelta(days=float(value))).strftime("%Y-%m-%d")
+                    converted = epoch + timedelta(days=float(value))
+                    value = f"{converted.year:04d}-{converted.month:02d}-{converted.day:02d}"
                 except (OverflowError, ValueError):
                     value = None
         else:
