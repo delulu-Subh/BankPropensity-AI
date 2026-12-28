@@ -148,7 +148,6 @@ def calculate_feature_drift(
         elif kind == "categorical":
             values = series.astype("string")
             categories = [str(value) for value in baseline.get("categories", [])]
-            known = set(categories)
             actual_counts = [
                 int((values == category).sum()) for category in categories
             ]
