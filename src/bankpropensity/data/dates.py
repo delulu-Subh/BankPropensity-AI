@@ -65,7 +65,6 @@ def datetime_to_epoch_days(value: datetime | None) -> float:
     )
 
 
-
 def epoch_days_to_iso(value: float) -> str | None:
     """Format epoch days as an ISO date without pandas timestamp bounds."""
     try:
@@ -76,6 +75,7 @@ def epoch_days_to_iso(value: float) -> str | None:
     except (OverflowError, TypeError, ValueError):
         return None
     return parsed.strftime("%Y-%m-%d")
+
 
 def _numeric_date_to_datetime(value: float) -> datetime | None:
     """Interpret common Excel and Unix timestamp representations."""
