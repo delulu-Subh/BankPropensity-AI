@@ -286,6 +286,14 @@ def build_automl_assessment(
     )
 
     binary_candidates.sort(key=lambda item: int(item["score"]), reverse=True)
+    for candidate in binary_candidates[:5]:
+        candidate_suspects = _leakage_suspects(frame, str(candidate["name"]))
+        candidate["leakage_suspects"] = candidate_suspects
+        candidate["auto_excluded_columns"] = [
+            item["column"]
+            for item in candidate_suspects
+            if item.get("auto_exclude")
+        ]
     if binary_candidates and (
         int(binary_candidates[0]["score"]) >= 60 or len(binary_candidates) == 1
     ):
@@ -337,13 +345,15 @@ def build_automl_assessment(
             )
 
     leakage_suspects = (
-        _leakage_suspects(frame, str(recommended["name"]))
+        recommended.get("leakage_suspects", [])
         if recommended and recommended["task_type"] == "binary_classification"
         else []
     )
-    auto_excluded = [
-        item["column"] for item in leakage_suspects if item.get("auto_exclude")
-    ]
+    auto_excluded = (
+        recommended.get("auto_excluded_columns", [])
+        if recommended and recommended["task_type"] == "binary_classification"
+        else []
+    )
 
     model_recommendations = []
     if supported:
