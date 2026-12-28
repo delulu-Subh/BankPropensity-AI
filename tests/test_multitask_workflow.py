@@ -275,5 +275,5 @@ def test_multitask_training_applies_sensitive_feature_governance():
     )
     assert "age" in approved["input_columns"]
     assert "account_age" in approved["input_columns"]
-    assert approved["included_sensitive_columns"] == ["account_age", "age"]
+    assert approved["included_sensitive_columns"] == ["age"]
     assert approved["excluded_sensitive_columns"] == []
