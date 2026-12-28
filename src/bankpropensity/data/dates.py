@@ -21,6 +21,13 @@ _NUMERIC_DATE_PARTS = re.compile(
     r"(?P<second>\d{1,2})(?P=separator)(?P<third>\d{1,4})"
     r"(?:[ T](?P<time>.*))?$"
 )
+_FOUR_DIGIT_YEAR = re.compile(r"\b\d{4}\b")
+_MONTH_NAME = re.compile(
+    r"\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|"
+    r"jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|"
+    r"nov(?:ember)?|dec(?:ember)?)\b",
+    re.IGNORECASE,
+)
 
 
 def _parse_unambiguous_numeric_date(text: str) -> datetime | None:
@@ -102,6 +109,9 @@ def parse_datetime_value(value: Any) -> datetime | None:
     if _NUMERIC_DATE_PARTS.fullmatch(text):
         # Do not let dateutil reinterpret ambiguous values such as 1-08-01
         # as a different century/order.
+        return None
+    if not (_FOUR_DIGIT_YEAR.search(text) and _MONTH_NAME.search(text)):
+        # A bare month label (Jan/Feb/Mar) is a categorical value, not a date.
         return None
 
     try:
