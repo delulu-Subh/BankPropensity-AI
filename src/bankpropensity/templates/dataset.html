@@ -187,7 +187,7 @@
       <label for="rf-estimators">Random forest trees (25–500)
         <input id="rf-estimators" type="number" name="rf_estimators" min="25" max="500" step="25" value="{{ form_values.get('rf_estimators', '50') }}" required>
       </label>
-      <div class="form-note"><b>Adaptive performance settings</b><span>Large datasets use a stratified fit sample (up to 15,000 training rows), while validation and test partitions remain complete. Large-data runs cap the scratch model at 300 epochs and the forest at 50 trees; the actual fit size and settings are shown in the evaluation report.</span></div>
+      <div class="form-note"><b>Adaptive performance settings</b><span>Large datasets use a stratified fit sample (up to 15,000 training rows), while validation and test partitions remain complete. Smaller datasets cap the scratch model at 800 epochs and the forest at 100 trees; large-data runs cap them at 300 epochs and 50 trees; the actual fit size and settings are shown in the evaluation report.</span></div>
       <div class="form-note"><b>Models included</b><span>NumPy logistic regression · scikit-learn logistic regression · random forest.</span></div>
       <div class="form-actions full"><button class="button primary" type="submit">Queue training job →</button></div>
     </form>
