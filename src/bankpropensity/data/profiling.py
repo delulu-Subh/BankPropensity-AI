@@ -38,8 +38,16 @@ def _json_value(value: Any) -> Any:
     return str(value) if not isinstance(value, (str, int, float, bool)) else value
 
 
-def _binary_target_candidates(frame: pd.DataFrame) -> list[dict[str, Any]]:
-    """Precompute valid binary target candidates so dataset GETs never reload the CSV."""
+def _binary_target_candidates(
+    frame: pd.DataFrame,
+    column_profiles: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """Precompute valid binary targets and flag fields unsuitable for auto-selection."""
+    profile_by_name = {
+        str(item.get("name")): item
+        for item in (column_profiles or [])
+        if isinstance(item, dict)
+    }
     candidates: list[dict[str, Any]] = []
     for column in frame.columns:
         series = frame[column]
@@ -47,11 +55,21 @@ def _binary_target_candidates(frame: pd.DataFrame) -> list[dict[str, Any]]:
             continue
         counts = series.astype(str).value_counts()
         if len(counts) == 2 and int(counts.min()) >= 10:
+            profile = profile_by_name.get(str(column), {})
+            manual_only_reasons = []
+            if profile.get("sensitive"):
+                manual_only_reasons.append("sensitive or protected attribute")
+            if profile.get("identifier_like"):
+                manual_only_reasons.append("identifier-like field")
+            if profile.get("date_like"):
+                manual_only_reasons.append("date field")
             candidates.append(
                 {
                     "name": str(column),
                     "classes": sorted(counts.index.tolist()),
                     "minority_pct": round(100.0 * float(counts.min()) / float(counts.sum()), 2),
+                    "manual_only": bool(manual_only_reasons),
+                    "manual_only_reasons": manual_only_reasons,
                 }
             )
     return candidates
@@ -313,7 +331,7 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
             "they will be treated as missing during modelling."
         )
     duplicates = int(frame.duplicated().sum())
-    binary_targets = _binary_target_candidates(frame)
+    binary_targets = _binary_target_candidates(frame, columns)
     automl = build_automl_assessment(frame, binary_targets, columns)
     observations = _build_observations(
         columns, binary_targets, missing_total, duplicates, row_count
