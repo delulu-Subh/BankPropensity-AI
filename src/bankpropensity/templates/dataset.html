@@ -235,7 +235,7 @@
       </label>
       <div class="form-note full">
         <b>Predictor selection</b>
-        <span>Choose the fields that will be available when the prediction is made. Sensitive attributes are excluded by default. Identifier and leakage exclusions still apply automatically.</span>
+        <span>Choose predictors and declare when each is available. Production/demo runs require every selected field to be available before prediction. Sensitive attributes are excluded by default.</span>
       </div>
       <input type="hidden" name="feature_selection_enabled" value="1">
       <div class="full form-grid" role="group" aria-label="Predictor fields">
@@ -243,6 +243,13 @@
           <label class="checkbox-line">
             <input type="checkbox" name="include_columns" value="{{ feature.name }}" {% if feature.name in selected_features %}checked{% endif %}>
             <span>{{ feature.name }}{% if feature.sensitive %} · sensitive attribute (excluded by default){% endif %}{% if feature.identifier_like %} · identifier (automatically excluded){% endif %}</span>
+          </label>
+          <label for="availability__{{ loop.index }}">Prediction-time availability
+            <select id="availability__{{ loop.index }}" name="feature_availability__{{ feature.name }}">
+              <option value="unknown" {% if form_values.get('feature_availability', {}).get(feature.name, 'unknown') == 'unknown' %}selected{% endif %}>Not reviewed</option>
+              <option value="available_before_prediction" {% if form_values.get('feature_availability', {}).get(feature.name) == 'available_before_prediction' %}selected{% endif %}>Available before prediction</option>
+              <option value="post_event" {% if form_values.get('feature_availability', {}).get(feature.name) == 'post_event' %}selected{% endif %}>Only available after event</option>
+            </select>
           </label>
         {% endfor %}
       </div>
