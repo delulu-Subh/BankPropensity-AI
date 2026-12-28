@@ -233,6 +233,30 @@
           {% endfor %}
         </select>
       </label>
+      <div class="form-note full">
+        <b>Predictor selection</b>
+        <span>Choose the fields that will be available when the prediction is made. Sensitive attributes are excluded by default. Identifier and leakage exclusions still apply automatically.</span>
+      </div>
+      <input type="hidden" name="feature_selection_enabled" value="1">
+      <div class="full form-grid" role="group" aria-label="Predictor fields">
+        {% for feature in feature_options %}
+          <label class="checkbox-line">
+            <input type="checkbox" name="include_columns" value="{{ feature.name }}" {% if feature.name in selected_features %}checked{% endif %}>
+            <span>{{ feature.name }}{% if feature.sensitive %} · sensitive attribute (excluded by default){% endif %}{% if feature.identifier_like %} · identifier (automatically excluded){% endif %}</span>
+          </label>
+        {% endfor %}
+      </div>
+      <label class="full checkbox-line">
+        <input type="checkbox" name="allow_sensitive_features" value="yes" {% if form_values.get('allow_sensitive_features') %}checked{% endif %}>
+        <span>Allow explicitly selected sensitive attributes in model predictors (requires a justification).</span>
+      </label>
+      <label class="full" for="sensitive-feature-justification">Justification for including sensitive attributes
+        <textarea id="sensitive-feature-justification" name="sensitive_feature_justification" rows="2" maxlength="1000" placeholder="Explain the lawful purpose, necessity and safeguards (minimum 30 characters).">{{ form_values.get('sensitive_feature_justification', '') }}</textarea>
+      </label>
+      <label class="full checkbox-line">
+        <input type="checkbox" name="confirm_feature_availability" value="yes" {% if form_values.get('confirm_feature_availability') %}checked{% endif %}>
+        <span>I confirm the selected predictors are available at the intended prediction time and do not contain post-outcome information.</span>
+      </label>
       <label for="subgroup-column" id="subgroup-column-field">Optional subgroup diagnostics
         <select name="subgroup_column" id="subgroup-column">
           <option value="">Do not calculate subgroup metrics</option>
