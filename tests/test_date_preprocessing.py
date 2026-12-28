@@ -54,3 +54,12 @@ def test_reference_values_formats_normal_dates_after_epoch_day_conversion():
         date_columns=["opened_at"],
     )
     assert references["opened_at"] == "2024-08-01"
+
+def test_date_to_days_preserves_epoch_and_excel_serial_units():
+    epoch_days = _date_to_days(
+        pd.Series([1_700_000_000, 1_700_000_000_000, 1_700_000_000_000_000])
+    )
+    assert np.allclose(epoch_days.to_numpy(), np.repeat(epoch_days.iloc[0], 3))
+
+    excel_days = _date_to_days(pd.Series([45_292]))
+    assert excel_days.iloc[0] == 19_723.0
