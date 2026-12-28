@@ -246,7 +246,7 @@ def build_automl_assessment(
                 "name": name,
                 "task_type": "multiclass_classification",
                 "task_label": "Multiclass classification",
-                "supported": False,
+                "supported": True,
                 "score": min(99, score),
                 "confidence": (
                     "high" if name_score >= 22 else "medium" if unique_count <= 5 else "low"
@@ -344,6 +344,7 @@ def build_automl_assessment(
         problem_type = "multiclass_classification"
         problem_label = "Multiclass classification"
         confidence = str(recommended["confidence"])
+        supported = True
         rationale = (
             f"'{recommended['name']}' looks like a multi-class outcome. "
             "The multiclass training workflow supports this task."
@@ -353,9 +354,10 @@ def build_automl_assessment(
         problem_type = "regression"
         problem_label = "Regression"
         confidence = str(recommended["confidence"])
+        supported = True
         rationale = (
             f"'{recommended['name']}' looks like a continuous outcome. "
-            "This task is detected, but regression training is not enabled yet."
+            "The regression training workflow supports this task."
         )
     elif len(binary_candidates) == 1:
         recommended = binary_candidates[0]
