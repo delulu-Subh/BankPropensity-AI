@@ -135,7 +135,10 @@
               <td>{{ column.missing }} <small>({{ column.missing_pct }}%)</small></td>
               <td>{{ column.unique }}</td>
               <td class="examples">
-                {% if column.summary %}
+                {% if column.dtype == 'boolean' and column.summary %}
+                  <span>True {{ column.summary.true_count }}</span>
+                  <span>False {{ column.summary.false_count }}</span>
+                {% elif column.summary %}
                   <span>Mean {{ '%.2f'|format(column.summary.mean) if column.summary.mean is not none else '—' }}</span>
                   <span>Median {{ '%.2f'|format(column.summary.median) if column.summary.median is not none else '—' }}</span>
                   <span>Min {{ column.summary.min if column.summary.min is not none else '—' }}</span>
