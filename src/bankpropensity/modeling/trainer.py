@@ -18,6 +18,7 @@ from bankpropensity.data.column_detection import (
     is_sensitive_like,
 )
 from bankpropensity.data.validation import validate_binary_target
+from bankpropensity.modeling.monitoring import build_feature_reference
 from bankpropensity.modeling.metrics import (
     classification_metrics,
     select_cost_threshold,
@@ -470,6 +471,9 @@ def train_models(
     )
     X_train, X_val, X_test = X.iloc[train_idx], X.iloc[validation_idx], X.iloc[test_idx]
     y_train, y_val, y_test = y.iloc[train_idx], y.iloc[validation_idx], y.iloc[test_idx]
+    feature_reference = build_feature_reference(
+        X_train, numeric_columns, categorical_columns
+    )
     _report(15)
 
     configured_fit_rows = (
@@ -787,6 +791,7 @@ def train_models(
         "positive_label": str(positive_label),
         "negative_label": str(negative_label),
         "reference_values": reference_values(X_train, date_columns=date_columns),
+        "feature_reference": feature_reference,
         "training_sample": {
             "sampled": sampled_training,
             "fit_rows": int(len(X_fit)),
