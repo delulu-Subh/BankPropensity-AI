@@ -79,7 +79,7 @@ projects:
             runtime: docker
             plan: 0.5c-512mb
             region: singapore
-            branch: fix/full-audit-remediation
+            branch: main
             dockerfilePath: ./Dockerfile
             dockerContext: .
             dockerCommand: bash /app/deploy/start_production_web.sh
@@ -96,7 +96,7 @@ projects:
             runtime: docker
             plan: 1c-2g
             region: singapore
-            branch: fix/full-audit-remediation
+            branch: main
             dockerfilePath: ./Dockerfile
             dockerContext: .
             dockerCommand: bash /app/deploy/start_production_worker.sh
