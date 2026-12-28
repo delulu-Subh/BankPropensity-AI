@@ -73,12 +73,18 @@ if [[ -n "${BANKPROPENSITY_RESTORE_OBJECT_STORAGE_ENDPOINT_URL:-}" ]]; then
   restore_aws_args+=(--endpoint-url "$BANKPROPENSITY_RESTORE_OBJECT_STORAGE_ENDPOINT_URL")
 fi
 export AWS_DEFAULT_REGION="${BANKPROPENSITY_RESTORE_OBJECT_STORAGE_REGION:-${AWS_REGION:-ap-southeast-1}}"
-if ! target_listing="$(aws "${restore_aws_args[@]}" s3 ls "$target_uri/")"; then
-  echo "Could not verify the restore object-storage destination; refusing to continue." >&2
+prefix_args=()
+if [[ -n "$target_prefix" ]]; then
+  prefix_args+=(--prefix "$target_prefix/")
+fi
+if ! target_versions="$(aws "${restore_aws_args[@]}" s3api list-object-versions \
+  --bucket "$target_bucket" "${prefix_args[@]}" --max-items 1 \
+  --query 'length(Versions || `[]`) + length(DeleteMarkers || `[]`)' --output text)"; then
+  echo "Could not verify all object versions in the restore destination; refusing to continue." >&2
   exit 1
 fi
-if [[ -n "$target_listing" ]]; then
-  echo "Restore object-storage destination is not empty; refusing to overwrite it." >&2
+if [[ "$target_versions" != "0" ]]; then
+  echo "Restore object-storage destination contains objects, versions, or delete markers; refusing to overwrite it." >&2
   exit 1
 fi
 
