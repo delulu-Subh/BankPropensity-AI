@@ -28,6 +28,12 @@
       <a href="#capabilities">Capabilities</a>
       <a href="#methodology">Methodology</a>
       <a href="https://github.com/delulu-Subh/BankPropensity-AI/blob/main/docs/USER_GUIDE.md" target="_blank" rel="noopener noreferrer">Documentation <span aria-hidden="true">↗</span></a>
+      {% if current_user %}
+        <a class="landing-nav-mobile-auth" href="{{ url_for('main.index') }}">Open workspace</a>
+      {% else %}
+        <a class="landing-nav-mobile-auth" href="{{ url_for('main.login') }}">Sign in</a>
+      {% endif %}
+      <a class="landing-nav-mobile-auth" href="{{ url_for('main.upload_dataset') }}">Get started →</a>
     </nav>
 
     <div class="landing-header-actions">
@@ -57,7 +63,11 @@
         <span class="note-check" aria-hidden="true">✓</span>
         <span>CSV and XLSX workflows</span>
         <span class="note-separator" aria-hidden="true"></span>
-        <span>Private, isolated workspaces</span>
+        {% if current_user and current_user.guest %}
+          <span>No sign-up · Private guest session</span>
+        {% else %}
+          <span>Private, isolated workspaces</span>
+        {% endif %}
       </div>
     </div>
 
