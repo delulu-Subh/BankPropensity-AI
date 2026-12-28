@@ -128,6 +128,8 @@ def test_upload_train_predict_batch_and_exports(tmp_path):
     assert run_worker_loop(app.extensions["db"], store, once=True) == 1
     job_json = client.get(f"/api/v1/jobs/{job_id}").get_json()
     assert job_json["status"] == "succeeded"
+    assert job_json["attempt_count"] == 1
+    assert job_json["max_attempts"] == 3
     run_id = job_json["result"]["model_run_id"]
 
     model_page = client.get(f"/models/{run_id}")
