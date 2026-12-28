@@ -42,6 +42,14 @@ HEARTBEAT_INTERVAL_SECONDS = 30
 IDEMPOTENCY_TTL_HOURS = 24
 
 
+def _job_export_id(job_id: str) -> str:
+    """Derive one stable export identifier per job so retries are idempotent."""
+    try:
+        return uuid.UUID(str(job_id)).hex
+    except (ValueError, AttributeError, TypeError) as exc:
+        raise ValueError("Job identifier is invalid; cannot allocate an export key.") from exc
+
+
 class IdempotencyConflictError(ValueError):
     """Raised when an Idempotency-Key is reused with a different request payload."""
 
@@ -621,7 +629,7 @@ def _execute_job_inner(
             drift_report = feature_drift_report(bundle, frame)
             _update_job_progress(db, organization_id=org_id, job_id=job_id, progress=55)
             scored = score_frame(bundle, frame)
-            export_id = new_id()
+            export_id = _job_export_id(job_id)
             store.save_export(export_id, ".csv", csv_bytes(scored))
             # Keep the staged input until the job's terminal state is committed.
             # A worker crash before commit must be retryable from the same input.
