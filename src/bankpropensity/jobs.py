@@ -487,7 +487,9 @@ def _execute_job_inner(
                     "rf_estimators_requested": payload.get("rf_estimators", 25),
                     "scratch_epochs_requested": payload.get("scratch_epochs", 200),
                     "exclude_columns": list(payload.get("exclude_columns") or []),
-                    "selected_features": list(payload.get("selected_features") or []),
+                    "selected_features": list(
+                        payload.get("selected_features") or bundle.get("input_columns") or []
+                    ),
                 },
                 "feature_governance": {
                     "excluded_sensitive_columns": list(
@@ -504,9 +506,12 @@ def _execute_job_inner(
                     "feature_availability_confirmed": bool(
                         payload.get("confirm_feature_availability", False)
                     ),
-                    "feature_availability_by_column": dict(
-                        payload.get("feature_availability") or {}
-                    ),
+                    "feature_availability_by_column": {
+                        column: (payload.get("feature_availability") or {}).get(
+                            column, "not_declared"
+                        )
+                        for column in bundle.get("input_columns", [])
+                    },
                 },
             }
             manifest = store.save_model(run_id, bundle, metadata, organization_id=org_id)
