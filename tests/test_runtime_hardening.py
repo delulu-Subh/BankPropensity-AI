@@ -14,6 +14,7 @@ from bankpropensity.artifacts import (
 from bankpropensity.db import Database, DbSession, MigrationError, default_migrations_root
 from bankpropensity.web import create_app
 from bankpropensity.worker import build_worker_dependencies
+from bankpropensity.worker_health import worker_heartbeat_is_fresh, write_worker_heartbeat
 
 
 def test_development_signing_key_is_stable_across_process_initialization(tmp_path: Path) -> None:
@@ -286,3 +287,39 @@ def test_public_demo_worker_refuses_missing_or_placeholder_storage_key(
 
     with pytest.raises(RuntimeError, match="BANKPROPENSITY_STORAGE_ENCRYPTION_KEY"):
         build_worker_dependencies()
+
+
+def test_worker_heartbeat_freshness_and_readiness_gate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    import os
+    import time
+
+    heartbeat = tmp_path / "worker-heartbeat"
+    monkeypatch.setenv("BANKPROPENSITY_WORKER_HEARTBEAT_FILE", str(heartbeat))
+    assert not worker_heartbeat_is_fresh(max_age_seconds=90)
+
+    write_worker_heartbeat()
+    assert worker_heartbeat_is_fresh(max_age_seconds=90)
+
+    old = time.time() - 120
+    os.utime(heartbeat, (old, old))
+    assert not worker_heartbeat_is_fresh(max_age_seconds=90)
+
+    app = create_app(
+        {
+            "TESTING": True,
+            "ENVIRONMENT": "development",
+            "REQUIRE_WORKER_HEARTBEAT": True,
+            "SECRET_KEY": "readiness-test-secret-key-with-at-least-32-bytes",
+            "ARTIFACT_SIGNING_KEY": "readiness-test-signing-key-with-at-least-32-bytes",
+            "DATA_ROOT": tmp_path / "readiness",
+            "DATABASE_URL": f"sqlite:///{(tmp_path / 'readiness.db').as_posix()}",
+            "AUTO_MIGRATE": True,
+        }
+    )
+    client = app.test_client()
+    response = client.get("/health/ready")
+    assert response.status_code == 503
+
+    write_worker_heartbeat()
+    ready = client.get("/health/ready")
+    assert ready.status_code == 200
