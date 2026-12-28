@@ -117,7 +117,6 @@ def _login(client, email: str, password: str):
 
 def test_postgres_50k_bank_marketing_training_prediction_and_batch_scoring(tmp_path: Path):
     admin_db = Database(ADMIN_DSN)
-    web_db = Database(WEB_DSN)
     worker_db = Database(
         WORKER_DSN,
         require_tls=True,
@@ -335,6 +334,8 @@ def test_postgres_50k_bank_marketing_training_prediction_and_batch_scoring(tmp_p
             for item in store.list_models():
                 if item.get("id"):
                     store.delete_model_files(item["id"])
-        for db in (web_db, worker_db, admin_db):
+        if app is not None:
+            app.extensions["db"].close()
+        for db in (worker_db, admin_db):
             db.close()
         shutil.rmtree(data_root, ignore_errors=True)
