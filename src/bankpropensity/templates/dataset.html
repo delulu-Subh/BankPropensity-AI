@@ -44,7 +44,7 @@
     <article class="stat-card">
       <span>DETECTED TASK</span>
       <strong>{{ automl.get('problem_label', 'Undetermined') }}</strong>
-      <small>{% if automl.get('training_supported') %}Supported by the current trainer{% else %}Detection only; training not enabled{% endif %}</small>
+      <small>{% if automl.get('training_supported') %}Detected task can be trained{% elif automl.get('target_candidates') %}Choose a candidate manually; no target was auto-selected{% else %}No supported target was detected{% endif %}</small>
     </article>
     <article class="stat-card">
       <span>RECOMMENDED TARGET</span>
@@ -70,7 +70,7 @@
               <td><b>{{ candidate.name }}</b><small>{{ candidate.reason }}</small></td>
               <td>{{ candidate.task_label }}</td>
               <td>{{ candidate.confidence|title }}</td>
-              <td>{% if candidate.supported %}<span class="pill status-succeeded">Ready</span>{% else %}<span class="pill">Detected only</span>{% endif %}</td>
+              <td>{% if candidate.manual_only %}<span class="pill">Manual selection</span>{% elif candidate.supported %}<span class="pill status-succeeded">Ready</span>{% else %}<span class="pill">Detected only</span>{% endif %}</td>
             </tr>
           {% endfor %}
         </tbody>
@@ -98,9 +98,9 @@
       </ul>
     </div>
   {% elif automl.get('problem_type') in ['regression', 'multiclass_classification'] %}
-    <div class="notice warn-notice">
-      <b>Task detected, but not yet trainable here</b>
-      <p>This release can analyse and identify the task type, but its training engine currently supports binary classification only. It will not silently treat a regression or multiclass target as a binary outcome.</p>
+    <div class="notice compact-notice">
+      <b>Task-specific training is available</b>
+      <p>The trainer uses metrics and model families suited to this task. Review the target and prediction-time feature availability before queueing the run.</p>
     </div>
   {% endif %}
   <p class="footnote">Automated detection uses column names and aggregate distributions. It is an assistant for review, not a guarantee that the selected target is correct or that leakage has been fully eliminated.</p>
@@ -172,14 +172,14 @@
     <div>
       <p class="eyebrow">MODEL LABORATORY / 03</p>
       <h2>Train and compare models (async job)</h2>
-      <p class="panel-subtitle">The strongest supported binary target is preselected when one can be inferred. Confirm the outcome and positive class; training runs in the background worker.</p>
+      <p class="panel-subtitle">Select a binary outcome, a multi-class label, or a numeric value to predict. Training runs in a background worker and uses metrics specific to that task.</p>
     </div>
   </div>
-  {% if target_options %}
+  {% if training_options %}
     {% if recommended_target %}
       <div class="notice compact-notice"><b>Suggested prediction target: {{ recommended_target }}</b><p>This suggestion uses column naming and class distribution, not business context. Verify that it is the actual outcome you want to predict.</p></div>
     {% else %}
-      <div class="notice compact-notice warn-notice"><b>No recognised campaign outcome found.</b><p>Choose the binary column representing the actual outcome to predict.</p></div>
+      <div class="notice compact-notice warn-notice"><b>Select the prediction objective</b><p>Several targets may be suitable, or the outcome name is ambiguous. Choose the field that matches your business question; no target has been preselected.</p></div>
     {% endif %}
     {% set chosen_target = form_values.get('target_column') or recommended_target or '' %}
     <form method="post" action="{{ url_for('main.train_dataset', dataset_id=dataset_id) }}" class="form-grid" id="training-form">
@@ -188,17 +188,18 @@
       <label for="target-column">Target column
         <select name="target_column" id="target-column" data-recommended-target="{{ recommended_target or '' }}" aria-describedby="target-hint" required>
           <option value="">Select outcome field</option>
-          {% for option in target_options %}
-            <option value="{{ option.name }}" data-classes='{{ option.classes|tojson }}' {% if option.name == chosen_target %}selected{% endif %}>{{ option.name }} ({{ option.classes|join(' / ') }}){% if option.name == recommended_target %} · recommended{% endif %}</option>
+          {% for option in training_options %}
+            <option value="{{ option.name }}" data-task-type="{{ option.task_type }}" data-classes='{{ option.classes|tojson }}' {% if option.name == chosen_target %}selected{% endif %}>{{ option.name }} · {{ option.task_label }}{% if option.classes %} ({{ option.classes|join(' / ') }}){% endif %}{% if option.name == recommended_target %} · recommended{% endif %}</option>
           {% endfor %}
         </select>
         <small id="target-hint">A suggestion is preselected when the dataset contains a plausible supported outcome. Verify it before training.</small>
       </label>
-      <label for="positive-label">Positive class
-        <select name="positive_label" id="positive-label" data-initial-value="{{ form_values.get('positive_label', '') }}" aria-describedby="pos-hint" required>
+      {% set chosen_option = training_options|selectattr('name', 'equalto', chosen_target)|first %}
+      <label for="positive-label" id="positive-label-field" {% if chosen_option and chosen_option.task_type != 'binary_classification' %}hidden{% endif %}>Positive class
+        <select name="positive_label" id="positive-label" data-initial-value="{{ form_values.get('positive_label', '') }}" aria-describedby="pos-hint" {% if not chosen_option or chosen_option.task_type == 'binary_classification' %}required{% else %}disabled{% endif %}>
           <option value="">Select positive class</option>
         </select>
-        <small id="pos-hint">Label representing the target event (e.g., “yes”).</small>
+        <small id="pos-hint">Required only for binary classification. Multiclass and regression use all classes or numeric values.</small>
       </label>
       <label class="full" id="alternative-target-confirmation" hidden>
         <span class="checkbox-line">
@@ -232,7 +233,7 @@
           {% endfor %}
         </select>
       </label>
-      <label for="subgroup-column">Optional subgroup diagnostics
+      <label for="subgroup-column" id="subgroup-column-field">Optional subgroup diagnostics
         <select name="subgroup_column" id="subgroup-column">
           <option value="">Do not calculate subgroup metrics</option>
           {% for column in metadata.profile.columns %}
@@ -243,34 +244,34 @@
         </select>
         <small>Selected field is excluded from predictors. Groups with fewer than 20 test rows are suppressed.</small>
       </label>
-      <label for="threshold-objective">Decision threshold objective
+      <label for="threshold-objective" id="threshold-objective-field">Decision threshold objective
         <select name="threshold_objective" id="threshold-objective">
           <option value="f1" {% if form_values.get('threshold_objective', 'f1') == 'f1' %}selected{% endif %}>Maximise validation F1</option>
           <option value="expected_cost" {% if form_values.get('threshold_objective') == 'expected_cost' %}selected{% endif %}>Minimise weighted validation error cost</option>
         </select>
       </label>
-      <label for="false-positive-cost">False-positive cost (relative units)
+      <label for="false-positive-cost" id="false-positive-cost-field">False-positive cost (relative units)
         <input id="false-positive-cost" type="number" name="false_positive_cost" min="0" max="1000000" step="0.1" value="{{ form_values.get('false_positive_cost', '1') }}">
       </label>
-      <label for="false-negative-cost">False-negative cost (relative units)
+      <label for="false-negative-cost" id="false-negative-cost-field">False-negative cost (relative units)
         <input id="false-negative-cost" type="number" name="false_negative_cost" min="0" max="1000000" step="0.1" value="{{ form_values.get('false_negative_cost', '5') }}">
       </label>
       <label for="test-size">Test-set fraction (0.15–0.35)
         <input id="test-size" type="number" name="test_size" min="0.15" max="0.35" step="0.05" value="{{ form_values.get('test_size', '0.2') }}" aria-describedby="test-hint" required>
         <small id="test-hint">Validation data is split separately for threshold and champion selection.</small>
       </label>
-      <label for="scratch-epochs">Scratch model epochs (200–10,000)
+      <label for="scratch-epochs" id="scratch-epochs-field">Scratch model epochs (200–10,000)
         <input id="scratch-epochs" type="number" name="scratch_epochs" min="200" max="10000" step="100" value="{{ form_values.get('scratch_epochs', '200') }}" required>
       </label>
       <label for="rf-estimators">Random forest trees (25–500)
         <input id="rf-estimators" type="number" name="rf_estimators" min="25" max="500" step="25" value="{{ form_values.get('rf_estimators', '25') }}" required>
       </label>
-      <div class="form-note"><b>Adaptive performance settings</b><span>Large datasets use a stratified fit sample (up to 8,000 training rows), while validation and test partitions remain complete. Smaller datasets cap the scratch model at 500 epochs and the forest at 50 trees; large-data runs cap them at 200 epochs and 25 trees; the actual fit size and settings are shown in the evaluation report.</span></div>
-      <div class="form-note"><b>Models included</b><span>NumPy logistic regression · scikit-learn logistic regression · random forest.</span></div>
+      <div class="form-note"><b>Adaptive performance settings</b><span>Large datasets use a bounded training sample (up to 8,000 training rows), while validation and test partitions remain complete. Model-specific tree and boosting limits are applied to keep background jobs responsive; the actual fit size and settings are shown in the evaluation report.</span></div>
+      <div class="form-note"><b>Models included</b><span>Binary: scratch/reference logistic regression and Random Forest. Multiclass: multinomial logistic regression, Random Forest, and histogram gradient boosting. Regression: Ridge, Random Forest, and histogram gradient boosting.</span></div>
       <div class="form-actions full"><button class="button primary" type="submit">Queue training job →</button></div>
     </form>
   {% else %}
-    <div class="empty-inline"><b>No binary target columns detected.</b><p>Training requires a target column with exactly two non-missing classes and at least ten rows per class.</p></div>
+    <div class="empty-inline"><b>No supported target candidates detected.</b><p>Training needs a valid binary or multiclass outcome, or a numeric regression target with sufficient complete observations. Review the dataset quality notes above.</p></div>
   {% endif %}
 </section>
 {% endif %}

@@ -278,7 +278,7 @@ def _stratified_training_sample(
 def train_models(
     frame: pd.DataFrame,
     target_column: str,
-    positive_label: str,
+    positive_label: str | None,
     test_size: float = 0.2,
     random_state: int = 42,
     scratch_epochs: int = 200,
@@ -295,15 +295,33 @@ def train_models(
     false_positive_cost: float = 1.0,
     false_negative_cost: float = 5.0,
     subgroup_column: str | None = None,
+    task_type: str = "binary_classification",
 ) -> dict[str, Any]:
-    """Fit three classifiers without fitting preprocessing on held-out rows.
+    """Fit, compare, and package a task-appropriate tabular model family.
 
-    The model champion is selected using validation ROC-AUC (never test metrics).
-    Thresholds use validation F1 or explicitly supplied weighted error costs. The
-    untouched test set is used only for final reporting.
-
-    Scores estimate historical outcome propensity, NOT causal uplift.
+    Binary propensity keeps its established scratch/reference logistic and forest
+    workflow. Multiclass classification and regression use a separate task-aware
+    pipeline with metrics and scoring contracts appropriate to those targets.
     """
+    if task_type in {"multiclass_classification", "regression"}:
+        from bankpropensity.modeling.multitask import train_multitask_models
+
+        return train_multitask_models(
+            frame,
+            target_column,
+            task_type=task_type,
+            test_size=test_size,
+            random_state=random_state,
+            rf_estimators=rf_estimators,
+            max_fit_rows=max_fit_rows,
+            exclude_columns=exclude_columns,
+            progress_callback=progress_callback,
+            split_strategy=split_strategy,
+            time_column=time_column,
+            group_column=group_column,
+        )
+    if task_type != "binary_classification":
+        raise ValueError("Choose binary classification, multiclass classification, or regression.")
     if not 0.15 <= float(test_size) <= 0.35:
         raise ValueError("Test-set fraction must be between 0.15 and 0.35.")
     if not 200 <= int(scratch_epochs) <= 10_000:
@@ -316,6 +334,8 @@ def train_models(
             progress_callback(pct)
 
     _report(5)
+    if not positive_label:
+        raise ValueError("Select the positive class for binary classification.")
     X, y, negative_label = validate_binary_target(frame, target_column, str(positive_label))
 
     if split_strategy not in {"random", "time", "group"}:
@@ -751,7 +771,11 @@ def train_models(
 
 
 def score_frame(bundle: dict[str, Any], frame: pd.DataFrame) -> pd.DataFrame:
-    """Score rows using the fitted champion pipeline and return a copy with scores."""
+    """Score rows using the fitted champion pipeline and return a copy with task outputs."""
+    if bundle.get("task_type", "binary_classification") != "binary_classification":
+        from bankpropensity.modeling.multitask import score_multitask_frame
+
+        return score_multitask_frame(bundle, frame)
     missing = [column for column in bundle["input_columns"] if column not in frame.columns]
     if missing:
         raise ValueError("Scoring data is missing required feature columns: " + ", ".join(missing))

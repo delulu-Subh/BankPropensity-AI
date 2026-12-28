@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
 
+import pandas as pd
 from flask import (
     Blueprint,
     Flask,
@@ -80,6 +81,7 @@ from bankpropensity.logging_utils import configure_logging
 from bankpropensity.metrics_obs import metrics
 from bankpropensity.modeling.explain import explain_record
 from bankpropensity.modeling.exports import metrics_xlsx_bytes
+from bankpropensity.modeling.trainer import score_frame
 from bankpropensity.reporting import build_decision_report
 from bankpropensity.storage import Storage, new_id, validate_id
 
@@ -875,6 +877,21 @@ def _render_dataset_detail(
             target_options = []
     automl_assessment = profile.get("automl")
     if automl_assessment:
+        candidates = automl_assessment.get("target_candidates") or []
+        binary_classes = {
+            str(option["name"]): list(option.get("classes") or [])
+            for option in (target_options or [])
+        }
+        training_options = []
+        for candidate in candidates:
+            item = dict(candidate)
+            if item.get("task_type") == "binary_classification":
+                item["classes"] = item.get("classes") or binary_classes.get(
+                    str(item.get("name")), []
+                )
+            else:
+                item["classes"] = item.get("classes") or []
+            training_options.append(item)
         recommended_target = (
             automl_assessment.get("recommended_target")
             if automl_assessment.get("training_supported")
@@ -882,13 +899,15 @@ def _render_dataset_detail(
         )
     else:
         # Preserve the legacy heuristic for datasets profiled before AutoML metadata.
-        recommended_target = _recommended_target(target_options)
+        training_options = target_options or []
+        recommended_target = _recommended_target(target_options or [])
     return (
         render_template(
             "dataset.html",
             dataset_id=str(dataset_row["id"]),
             metadata=metadata,
-            target_options=target_options,
+            target_options=target_options or [],
+            training_options=training_options,
             recommended_target=recommended_target,
             form_values=form_values or {},
             idempotency_key=secrets.token_hex(16),
@@ -1034,9 +1053,18 @@ def train_dataset(dataset_id: str):
             item
             for item in automl_assessment.get("target_candidates", [])
             if item.get("name") == target_column
-            and item.get("task_type") == "binary_classification"
         ),
         None,
+    )
+    task_type = (
+        str(selected_target_assessment.get("task_type"))
+        if selected_target_assessment
+        else "binary_classification"
+    )
+    task_supported = (
+        bool(selected_target_assessment.get("supported"))
+        if selected_target_assessment
+        else any(str(item.get("name")) == target_column for item in target_options)
     )
     automatic_leakage_exclusions = (
         selected_target_assessment.get("auto_excluded_columns", [])
@@ -1049,6 +1077,7 @@ def train_dataset(dataset_id: str):
 
     form_values = {
         "target_column": target_column,
+        "task_type": task_type,
         "positive_label": positive_label,
         "test_size": test_size_raw,
         "scratch_epochs": epochs_raw,
@@ -1068,14 +1097,14 @@ def train_dataset(dataset_id: str):
         if not 0.15 <= test_size <= 0.35:
             raise ValueError("Test-set fraction must be between 0.15 and 0.35.")
         epochs = int(epochs_raw)
-        if not 200 <= epochs <= 10_000:
+        if task_type == "binary_classification" and not 200 <= epochs <= 10_000:
             raise ValueError("Scratch model epochs must be an integer between 200 and 10,000.")
         rf_estimators = int(rf_raw)
         if not 25 <= rf_estimators <= 500:
             raise ValueError("Random forest tree count must be an integer between 25 and 500.")
         false_positive_cost = float(false_positive_cost_raw)
         false_negative_cost = float(false_negative_cost_raw)
-        if (
+        if task_type == "binary_classification" and (
             not 0 <= false_positive_cost <= 1_000_000
             or not 0 <= false_negative_cost <= 1_000_000
             or false_positive_cost + false_negative_cost <= 0
@@ -1085,7 +1114,10 @@ def train_dataset(dataset_id: str):
             )
         if split_strategy not in {"random", "time", "group"}:
             raise ValueError("Choose random, chronological, or customer-group validation.")
-        if threshold_objective not in {"f1", "expected_cost"}:
+        if task_type == "binary_classification" and threshold_objective not in {
+            "f1",
+            "expected_cost",
+        }:
             raise ValueError("Choose F1 or expected-cost threshold selection.")
     except ValueError:
         flash(
@@ -1095,17 +1127,33 @@ def train_dataset(dataset_id: str):
         )
         return _render_dataset_detail(dataset_row, form_values=form_values, status_code=400)
 
-    recommended_target = _recommended_target(target_options)
-    if recommended_target and target_column != recommended_target and not confirm_alt:
+    if not target_column or not task_supported:
         flash(
-            f"This banking campaign dataset recommends '{recommended_target}' as the "
-            f"prediction target. Confirm explicitly to train '{target_column}' instead.",
+            "Select a supported binary, multiclass, or regression target candidate.",
             "error",
         )
         return _render_dataset_detail(dataset_row, form_values=form_values, status_code=400)
-
-    if not target_column or not positive_label:
-        flash("Select both a target column and its positive class.", "error")
+    if task_type == "binary_classification":
+        recommended_target = (
+            automl_assessment.get("recommended_target")
+            if automl_assessment.get("problem_type") == "binary_classification"
+            else _recommended_target(target_options)
+        )
+        if recommended_target and target_column != recommended_target and not confirm_alt:
+            flash(
+                f"This dataset recommends '{recommended_target}' as the binary prediction "
+                f"target. Confirm explicitly to train '{target_column}' instead.",
+                "error",
+            )
+            return _render_dataset_detail(dataset_row, form_values=form_values, status_code=400)
+        if not positive_label:
+            flash("Select the positive class for binary classification.", "error")
+            return _render_dataset_detail(dataset_row, form_values=form_values, status_code=400)
+    elif subgroup_column:
+        flash(
+            "Subgroup diagnostics are currently available for binary classification only.",
+            "error",
+        )
         return _render_dataset_detail(dataset_row, form_values=form_values, status_code=400)
 
     profile_columns = profile.get("columns") or []
@@ -1144,6 +1192,7 @@ def train_dataset(dataset_id: str):
             dataset_id=dataset_id,
             payload={
                 "target_column": target_column,
+                "task_type": task_type,
                 "positive_label": positive_label,
                 "test_size": test_size,
                 "scratch_epochs": epochs,
@@ -1197,6 +1246,7 @@ def list_models_page():
     for row in rows:
         meta = json_loads(row.get("metadata"), {})
         row["filename"] = meta.get("filename", "Dataset")
+        row["task_type"] = meta.get("task_type", "binary_classification")
     total_pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
     return render_template(
         "models.html", models=rows, page=page, total_pages=total_pages, total=total
@@ -1303,7 +1353,37 @@ def predict_customer(run_id: str):
                     form_record[column] = raw_val
                     if raw_val != "":
                         record[column] = raw_val
-            result = explain_record(bundle, record)
+            if bundle.get("task_type", "binary_classification") == "binary_classification":
+                result = explain_record(bundle, record)
+            else:
+                scoring_record = {
+                    column: record.get(column)
+                    for column in bundle["input_columns"]
+                }
+                scored = score_frame(bundle, pd.DataFrame([scoring_record]))
+                if bundle["task_type"] == "multiclass_classification":
+                    class_probabilities = {
+                        str(column).removeprefix("class_probability__"): float(
+                            scored.iloc[0][column]
+                        )
+                        for column in scored.columns
+                        if str(column).startswith("class_probability__")
+                    }
+                    result = {
+                        "task_type": "multiclass_classification",
+                        "model": bundle["champion_name"],
+                        "predicted_class": str(scored.iloc[0]["predicted_class"]),
+                        "prediction_confidence": float(
+                            scored.iloc[0]["prediction_confidence"]
+                        ),
+                        "class_probabilities": class_probabilities,
+                    }
+                else:
+                    result = {
+                        "task_type": "regression",
+                        "model": bundle["champion_name"],
+                        "predicted_value": float(scored.iloc[0]["predicted_value"]),
+                    }
             record_json = json.dumps(record, indent=2, default=str)
             with _db().transaction(
                 org_id=g.user["organization_id"], user_id=g.user["user_id"]

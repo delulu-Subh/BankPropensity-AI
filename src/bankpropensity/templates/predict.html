@@ -1,13 +1,13 @@
 {% extends 'base.html' %}
-{% block title %}Customer prediction · BankPropensity AI{% endblock %}
+{% block title %}Model prediction · BankPropensity AI{% endblock %}
 {% block content %}
 <div class="breadcrumb">
   <a href="{{ url_for('main.model_detail', run_id=run_id) }}">Model evaluation</a><span>/</span><span>Single customer prediction</span>
 </div>
 <div class="page-heading compact">
-  <p class="eyebrow">CUSTOMER-LEVEL SCORING / 05</p>
-  <h1>Score one customer</h1>
-  <p>Use the guided form fields below or switch to raw JSON for advanced usage. Blank fields use training-set imputation.</p>
+  <p class="eyebrow">MODEL SCORING / 05</p>
+  <h1>{% if bundle.get('task_type', 'binary_classification') == 'binary_classification' %}Score one customer{% else %}Generate one prediction{% endif %}</h1>
+  <p>Use the guided form fields or raw JSON. Blank fields use training-set imputation. Results and metrics are specific to the selected task.</p>
 </div>
 <div class="two-column prediction-layout">
   <section class="panel">
@@ -57,13 +57,37 @@
         <button type="button" id="reset-json-btn" class="button secondary">Reset to reference row</button>
       </div>
 
-      <button class="button primary full-button" type="submit">Calculate propensity →</button>
+      <button class="button primary full-button" type="submit">{% if bundle.get('task_type', 'binary_classification') == 'binary_classification' %}Calculate propensity{% else %}Generate prediction{% endif %} →</button>
     </form>
   </section>
 
   <section class="panel result-panel">
     <div class="panel-heading"><div><p class="eyebrow">MODEL OUTPUT</p><h2>Prediction and explanation</h2></div></div>
     {% if result %}
+      {% if result.task_type == 'multiclass_classification' %}
+        <div class="notice">
+          <b>Predicted class</b>
+          <h2>{{ result.predicted_class }}</h2>
+          <div class="metric-pair"><span>Prediction confidence</span><b>{{ '%.2f'|format(result.prediction_confidence * 100) }}%</b></div>
+          <span class="pill">{{ result.model }}</span>
+        </div>
+        <h3 class="subheading">Class probabilities</h3>
+        {% for label, probability in result.class_probabilities|dictsort %}
+          <div class="impact-row">
+            <span>{{ label }}</span>
+            <progress class="probability-progress" max="100" value="{{ probability * 100 }}" aria-label="{{ label }} probability">{{ '%.1f'|format(probability * 100) }}%</progress>
+            <b>{{ '%.2f'|format(probability * 100) }}%</b>
+          </div>
+        {% endfor %}
+        <p class="footnote">Confidence is the largest predicted class probability. It is not a guarantee that this class is correct.</p>
+      {% elif result.task_type == 'regression' %}
+        <div class="probability-display">
+          <small>PREDICTED NUMERIC VALUE</small>
+          <strong>{{ '%.4f'|format(result.predicted_value) }}</strong>
+          <div class="result-badges"><span class="pill">{{ result.model }}</span></div>
+        </div>
+        <p class="footnote">This is a model estimate of the selected continuous target. Prediction error depends on the target scale and the quality of the training data.</p>
+      {% else %}
       <div class="probability-display">
         <small>ESTIMATED POSITIVE-CLASS PROBABILITY</small>
         <strong>{{ '%.1f'|format(result.probability * 100) }}<i>%</i></strong>
@@ -85,8 +109,9 @@
         </div>
       {% endfor %}
       <p class="explain-caveat">{{ result.caveat }}</p>
+      {% endif %}
     {% else %}
-      <div class="empty-inline"><b>No customer scored yet.</b><p>Adjust the prefilled training-reference attributes and submit to inspect the prediction and explanation.</p></div>
+      <div class="empty-inline"><b>No prediction generated yet.</b><p>Adjust the prefilled training-reference attributes and submit to inspect the task-specific prediction.</p></div>
     {% endif %}
   </section>
 </div>

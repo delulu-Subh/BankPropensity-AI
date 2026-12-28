@@ -573,3 +573,60 @@ def test_expired_guest_workspace_removes_uploaded_dataset_and_artifacts(tmp_path
     assert dataset["status"] == "deleted"
     assert organization["disabled_at"] is not None
 
+def test_dataset_training_picker_supports_multiclass_and_regression_targets(tmp_path):
+    import pandas as pd
+
+    app, _org, _user = _make_app_and_user(tmp_path, csrf_enabled=False)
+    client = _login(app.test_client())
+
+    multiclass_frame = pd.DataFrame(
+        {
+            "customer_age": [22 + index % 45 for index in range(180)],
+            "account_balance": [float((index * 37) % 9000) for index in range(180)],
+            "risk_grade": ["low", "medium", "high"] * 60,
+        }
+    )
+    uploaded = client.post(
+        "/datasets/upload",
+        data={
+            "file": (
+                BytesIO(multiclass_frame.to_csv(index=False).encode()),
+                "risk-grades.csv",
+            )
+        },
+        content_type="multipart/form-data",
+    )
+    assert uploaded.status_code == 302
+    multi_page = client.get(uploaded.headers["Location"])
+    assert multi_page.status_code == 200
+    multi_html = multi_page.get_data(as_text=True)
+    assert 'value="risk_grade"' in multi_html
+    assert 'data-task-type="multiclass_classification"' in multi_html
+    assert 'data-recommended-target="risk_grade"' in multi_html
+    assert 'id="positive-label-field" hidden' in multi_html
+
+    regression_frame = pd.DataFrame(
+        {
+            "tenure_months": [index % 50 for index in range(240)],
+            "revenue": [float(120 + index * 4.25 + (index % 7) * 1.3) for index in range(240)],
+        }
+    )
+    uploaded_regression = client.post(
+        "/datasets/upload",
+        data={
+            "file": (
+                BytesIO(regression_frame.to_csv(index=False).encode()),
+                "revenue-target.csv",
+            )
+        },
+        content_type="multipart/form-data",
+    )
+    assert uploaded_regression.status_code == 302
+    regression_page = client.get(uploaded_regression.headers["Location"])
+    assert regression_page.status_code == 200
+    regression_html = regression_page.get_data(as_text=True)
+    assert 'value="revenue"' in regression_html
+    assert 'data-task-type="regression"' in regression_html
+    assert 'data-recommended-target="revenue"' in regression_html
+    assert 'id="positive-label-field" hidden' in regression_html
+

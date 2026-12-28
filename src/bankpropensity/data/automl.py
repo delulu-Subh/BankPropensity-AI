@@ -213,6 +213,7 @@ def build_automl_assessment(
                 "high" if name_score >= 22 else "medium" if len(binary_targets) == 1 else "low"
             ),
             "class_count": 2,
+            "classes": [str(label) for label in item.get("classes", [])],
             "minority_pct": minority_pct,
             "reason": (
                 f"Two complete classes detected; the smaller class represents "
@@ -245,12 +246,13 @@ def build_automl_assessment(
                 "name": name,
                 "task_type": "multiclass_classification",
                 "task_label": "Multiclass classification",
-                "supported": False,
+                "supported": True,
                 "score": min(99, score),
                 "confidence": (
                     "high" if name_score >= 22 else "medium" if unique_count <= 5 else "low"
                 ),
                 "class_count": unique_count,
+                "classes": sorted(str(label) for label in counts.index.tolist()),
                 "minority_pct": round(100.0 * int(counts.min()) / len(series), 2),
                 "reason": (
                     f"{unique_count} complete classes detected with at least "
@@ -260,28 +262,35 @@ def build_automl_assessment(
             candidates.append(candidate)
             multiclass_candidates.append(candidate)
 
-        if (
-            pd.api.types.is_numeric_dtype(series.dtype)
-            and unique_count >= 10
-        ):
+        if pd.api.types.is_numeric_dtype(series.dtype) and unique_count >= 10:
             name_score = _target_name_score(name, "regression")
-            if name_score:
-                candidate = {
-                    "name": name,
-                    "task_type": "regression",
-                    "task_label": "Regression",
-                    "supported": False,
-                    "score": min(99, 35 + name_score + (5 if len(frame) >= 500 else 0)),
-                    "confidence": "medium" if name_score >= 22 else "low",
-                    "class_count": None,
-                    "minority_pct": None,
-                    "reason": (
-                        f"Numeric field with {unique_count:,} distinct values; "
-                        "it may represent a continuous outcome."
-                    ),
-                }
-                candidates.append(candidate)
-                regression_candidates.append(candidate)
+            candidate = {
+                "name": name,
+                "task_type": "regression",
+                "task_label": "Regression",
+                "supported": True,
+                "score": (
+                    min(99, 35 + name_score + (5 if len(frame) >= 500 else 0))
+                    if name_score
+                    else 20
+                ),
+                "confidence": "medium" if name_score >= 22 else "low",
+                "manual_only": not bool(name_score),
+                "class_count": None,
+                "classes": [],
+                "minority_pct": None,
+                "reason": (
+                    f"Numeric field with {unique_count:,} distinct values; "
+                    + (
+                        "its name suggests a continuous outcome."
+                        if name_score
+                        else "it may be a continuous outcome, but its name is ambiguous. "
+                        "Select it only when it is the value you intend to predict."
+                    )
+                ),
+            }
+            candidates.append(candidate)
+            regression_candidates.append(candidate)
 
     candidates.sort(
         key=lambda item: (
@@ -320,33 +329,37 @@ def build_automl_assessment(
             if item.get("auto_exclude")
         ]
 
+    plausible_targets: list[dict[str, Any]] = []
     if binary_candidates and int(binary_candidates[0]["score"]) >= 80:
-        recommended = binary_candidates[0]
-        problem_type = "binary_classification"
-        problem_label = "Binary classification"
-        confidence = str(recommended["confidence"])
-        supported = True
-        rationale = (
-            f"'{recommended['name']}' is the strongest binary outcome candidate. "
-            "The current training workflow supports this task."
+        plausible_targets.append(binary_candidates[0])
+    if named_multiclass:
+        plausible_targets.append(named_multiclass[0])
+    if named_regression:
+        plausible_targets.append(named_regression[0])
+
+    if len(plausible_targets) > 1:
+        problem_type = "undetermined"
+        problem_label = "Multiple plausible prediction targets"
+        confidence = "low"
+        supported = False
+        names = ", ".join(
+            f"'{item['name']}' ({item['task_label']})"
+            for item in plausible_targets[:3]
         )
-    elif named_multiclass:
-        recommended = named_multiclass[0]
-        problem_type = "multiclass_classification"
-        problem_label = "Multiclass classification"
-        confidence = str(recommended["confidence"])
         rationale = (
-            f"'{recommended['name']}' looks like a multi-class outcome. "
-            "This task is detected, but the current trainer supports binary classification only."
+            "More than one outcome-like field was found: "
+            f"{names}. Choose the target that matches the business question; "
+            "no task has been preselected."
         )
-    elif named_regression:
-        recommended = named_regression[0]
-        problem_type = "regression"
-        problem_label = "Regression"
+    elif plausible_targets:
+        recommended = plausible_targets[0]
+        problem_type = str(recommended["task_type"])
+        problem_label = str(recommended["task_label"])
         confidence = str(recommended["confidence"])
+        supported = bool(recommended.get("supported"))
         rationale = (
-            f"'{recommended['name']}' looks like a continuous outcome. "
-            "This task is detected, but regression training is not enabled yet."
+            f"'{recommended['name']}' is the strongest outcome candidate. "
+            f"The {problem_label.lower()} training workflow supports this task."
         )
     elif len(binary_candidates) == 1:
         recommended = binary_candidates[0]
@@ -359,40 +372,90 @@ def build_automl_assessment(
             "Confirm that it is the outcome you intend to predict."
         )
 
+    if recommended and recommended["task_type"] in {
+        "binary_classification",
+        "multiclass_classification",
+        "regression",
+    }:
+        candidate_suspects = _leakage_suspects(frame, str(recommended["name"]))
+        recommended["leakage_suspects"] = candidate_suspects
+        recommended["auto_excluded_columns"] = [
+            item["column"] for item in candidate_suspects if item.get("auto_exclude")
+        ]
+
     leakage_suspects = (
         recommended.get("leakage_suspects", [])
-        if recommended and recommended["task_type"] == "binary_classification"
+        if recommended
         else []
     )
     auto_excluded = (
         recommended.get("auto_excluded_columns", [])
-        if recommended and recommended["task_type"] == "binary_classification"
+        if recommended
         else []
     )
 
     model_recommendations = []
-    if supported:
+    if supported and problem_type == "binary_classification":
         model_recommendations = [
             {
                 "name": "Logistic Regression (from scratch)",
-                "reason": "Fast baseline that exposes the optimisation process and coefficients.",
+                "reason": (
+                    "Fast, interpretable baseline trained with the project's NumPy "
+                    "implementation."
+                ),
             },
             {
                 "name": "Logistic Regression (reference)",
-                "reason": "Established linear benchmark for a stable, interpretable comparison.",
+                "reason": "Established linear benchmark for a stable comparison.",
             },
             {
-                "name": "Random Forest",
+                "name": "Random Forest Classifier",
                 "reason": "Non-linear challenger that can capture feature interactions.",
             },
+        ]
+    elif supported and problem_type == "multiclass_classification":
+        model_recommendations = [
+            {
+                "name": "Multinomial Logistic Regression",
+                "reason": (
+                    "Interpretable linear baseline with a probability distribution "
+                    "across all classes."
+                ),
+            },
+            {
+                "name": "Random Forest Classifier",
+                "reason": "Non-linear ensemble benchmark for class boundaries and interactions.",
+            },
+            {
+                "name": "Histogram Gradient Boosting Classifier",
+                "reason": "Boosted-tree challenger for non-linear tabular decision boundaries.",
+            },
+        ]
+    elif supported and problem_type == "regression":
+        model_recommendations = [
+            {
+                "name": "Ridge Regression",
+                "reason": "Regularized linear baseline for a continuous numeric outcome.",
+            },
+            {
+                "name": "Random Forest Regressor",
+                "reason": "Non-linear ensemble for interactions and non-monotonic relationships.",
+            },
+            {
+                "name": "Histogram Gradient Boosting Regressor",
+                "reason": "Boosted-tree challenger for non-linear continuous outcomes.",
+            },
+        ]
+    if model_recommendations:
+        model_recommendations.append(
             {
                 "name": "Validation-based champion",
                 "reason": (
-                    "Compare candidates on validation metrics; reserve the held-out test "
-                    "partition for final reporting."
+                    "Choose the champion using task-specific validation metrics; reserve "
+                    "the held-out test partition for final reporting."
                 ),
-            },
-        ]
+            }
+        )
 
     large_dataset = len(frame) >= 10_000
     return {
@@ -403,7 +466,7 @@ def build_automl_assessment(
         "training_supported": supported,
         "recommended_target": recommended["name"] if recommended else None,
         "rationale": rationale,
-        "target_candidates": candidates[:8],
+        "target_candidates": candidates[:20],
         "leakage_suspects": leakage_suspects,
         "auto_excluded_columns": auto_excluded,
         "model_recommendations": model_recommendations,
