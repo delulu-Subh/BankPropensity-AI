@@ -30,7 +30,7 @@ CREATE OR REPLACE FUNCTION claim_deleting_datasets(
     p_limit integer DEFAULT 50,
     p_lease_seconds integer DEFAULT 300
 )
-RETURNS TABLE(resource_id uuid, organization_id uuid)
+RETURNS TABLE(resource_id char(32), organization_id uuid)
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = pg_catalog, public, pg_temp
@@ -87,7 +87,7 @@ CREATE OR REPLACE FUNCTION claim_deleting_models(
     p_limit integer DEFAULT 50,
     p_lease_seconds integer DEFAULT 300
 )
-RETURNS TABLE(resource_id uuid, organization_id uuid)
+RETURNS TABLE(resource_id char(32), organization_id uuid)
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = pg_catalog, public, pg_temp
