@@ -130,3 +130,23 @@ def test_csv_reader_accepts_stream_without_readable_or_seekable_methods():
         {"age": 25, "outcome": "yes"},
         {"age": 30, "outcome": "no"},
     ]
+
+
+
+def test_profile_emits_actionable_aggregate_observations():
+    frame = pd.DataFrame(
+        {
+            "outcome": ["no"] * 180 + ["yes"] * 20,
+            "region": [f"segment-{index % 60}" for index in range(200)],
+            "constant_flag": ["same"] * 200,
+            "monthly_spend": [None] * 30 + [float(index) for index in range(170)],
+        }
+    )
+
+    profile = profile_dataset(frame)
+    titles = {item["title"] for item in profile["observations"]}
+
+    assert "Missingness needs attention" in titles
+    assert "Constant fields add no signal" in titles
+    assert "Potential binary target imbalance" in titles
+    assert "High-cardinality categories may expand the feature space" in titles
