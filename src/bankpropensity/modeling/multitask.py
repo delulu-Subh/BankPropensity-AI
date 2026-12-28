@@ -39,6 +39,8 @@ from bankpropensity.modeling.preprocessing import (
     align_scoring_features,
     build_preprocessor,
     normalize_input_features,
+    resolve_scoring_chunk_rows,
+    scoring_missing_columns,
     reference_values,
 )
 
@@ -873,17 +875,14 @@ def train_multitask_models(
 def score_multitask_frame(
     bundle: dict[str, Any],
     frame: pd.DataFrame,
+    *,
+    chunk_rows: int | None = None,
+    progress_callback: Any = None,
 ) -> pd.DataFrame:
-    """Score multiclass/regression rows using the persisted model and preprocessing."""
-    raw_features, missing = align_scoring_features(frame, bundle["input_columns"])
-    features = normalize_input_features(
-        raw_features,
-        bundle["numeric_columns"],
-        bundle["categorical_columns"],
-        bundle.get("boolean_columns"),
-        bundle.get("date_columns"),
-    )
-    transformed = bundle["preprocessor"].transform(features)
+    """Score multiclass/regression rows in bounded chunks."""
+    input_columns = list(bundle["input_columns"])
+    missing = scoring_missing_columns(frame, input_columns)
+    size = resolve_scoring_chunk_rows(chunk_rows)
     estimator = bundle["estimators"][bundle["champion_name"]]
     output = frame.copy()
     for column in missing:
@@ -891,9 +890,25 @@ def score_multitask_frame(
     output["model_used"] = bundle["champion_name"]
 
     if bundle["task_type"] == "multiclass_classification":
-        probabilities = np.asarray(estimator.predict_proba(transformed), dtype=float)
-        labels = estimator.predict(transformed).astype(str)
-        output["predicted_class"] = labels
+        class_count = len(estimator.classes_)
+        probabilities = np.empty((len(frame), class_count), dtype=float)
+        predictions = np.empty(len(frame), dtype=object)
+        for start in range(0, len(frame), size):
+            end = min(len(frame), start + size)
+            raw_features, _ = align_scoring_features(frame.iloc[start:end], input_columns)
+            features = normalize_input_features(
+                raw_features,
+                bundle["numeric_columns"],
+                bundle["categorical_columns"],
+                bundle.get("boolean_columns"),
+                bundle.get("date_columns"),
+            )
+            transformed = np.asarray(bundle["preprocessor"].transform(features), dtype=float)
+            probabilities[start:end] = np.asarray(estimator.predict_proba(transformed), dtype=float)
+            predictions[start:end] = estimator.predict(transformed).astype(str)
+            if progress_callback is not None:
+                progress_callback(int(100 * end / len(frame)))
+        output["predicted_class"] = predictions
         output["prediction_confidence"] = probabilities.max(axis=1)
         output["prediction_confidence_pct"] = np.round(
             probabilities.max(axis=1) * 100.0, 2
@@ -902,7 +917,21 @@ def score_multitask_frame(
             safe_label = str(label).replace("\\", "_").replace("/", "_")[:80]
             output[f"class_probability__{safe_label}"] = probabilities[:, index]
     else:
-        predictions = np.asarray(estimator.predict(transformed), dtype=float)
+        predictions = np.empty(len(frame), dtype=float)
+        for start in range(0, len(frame), size):
+            end = min(len(frame), start + size)
+            raw_features, _ = align_scoring_features(frame.iloc[start:end], input_columns)
+            features = normalize_input_features(
+                raw_features,
+                bundle["numeric_columns"],
+                bundle["categorical_columns"],
+                bundle.get("boolean_columns"),
+                bundle.get("date_columns"),
+            )
+            transformed = np.asarray(bundle["preprocessor"].transform(features), dtype=float)
+            predictions[start:end] = np.asarray(estimator.predict(transformed), dtype=float)
+            if progress_callback is not None:
+                progress_callback(int(100 * end / len(frame)))
         output["predicted_value"] = predictions
         output["prediction"] = predictions
     output.attrs["missing_input_columns"] = missing
