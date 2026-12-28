@@ -214,3 +214,27 @@ def test_automl_detects_supported_regression_and_multiclass_targets():
     )
     assert candidate["classes"] == ["high", "low", "medium"]
 
+
+
+def test_automl_keeps_competing_binary_targets_unresolved():
+    rng = __import__("numpy").random.default_rng(712)
+    rows = 1200
+    frame = pd.DataFrame(
+        {
+            "default": np.where(rng.random(rows) < 0.08, "yes", "no"),
+            "y": np.where(rng.random(rows) < 0.13, "yes", "no"),
+            "balance": rng.normal(1200, 450, rows),
+        }
+    )
+
+    assessment = profile_dataset(frame)["automl"]
+
+    assert assessment["problem_type"] == "undetermined"
+    assert assessment["training_supported"] is False
+    assert assessment["recommended_target"] is None
+    candidates = {
+        item["name"]
+        for item in assessment["target_candidates"]
+        if item["task_type"] == "binary_classification"
+    }
+    assert {"default", "y"}.issubset(candidates)
