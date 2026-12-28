@@ -57,7 +57,8 @@ def is_date_like(series: pd.Series, column_name: str) -> bool:
             "jan", "january", "feb", "february", "mar", "march", "apr",
             "april", "may", "jun", "june", "jul", "july", "aug", "august",
             "sep", "sept", "september", "oct", "october", "nov", "november",
-            "dec", "december",
+            "dec", "december", "1", "2", "3", "4", "5", "6", "7", "8",
+            "9", "10", "11", "12",
         }
         normalized_months = sample.str.lower().str.rstrip(".")
         if bool(normalized_months.isin(month_labels).all()):
