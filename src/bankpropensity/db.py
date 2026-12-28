@@ -443,6 +443,10 @@ def validate_postgres_runtime_role(db: Database, *, worker: bool) -> None:
                 "has_function_privilege(current_user, "
                 "'claim_deleting_models(text,integer,integer)', 'EXECUTE') "
                 "AS can_claim_deleting_models, "
+                "has_function_privilege(current_user, 'record_worker_heartbeat(text)', "
+                "'EXECUTE') AS can_record_worker_heartbeat, "
+                "has_function_privilege(current_user, 'worker_heartbeat_is_fresh(integer)', "
+                "'EXECUTE') AS can_check_worker_heartbeat, "
                 "has_function_privilege(current_user, 'purge_expired_idempotency_keys(integer)', "
                 "'EXECUTE') AS can_purge, "
                 "has_schema_privilege(current_user, 'public', 'CREATE') AS can_create_public, "
@@ -482,7 +486,7 @@ def validate_postgres_runtime_role(db: Database, *, worker: bool) -> None:
         process = "worker" if worker else "web"
         raise RuntimeError(
             f"Could not validate the production PostgreSQL {process} role. "
-            "Apply migrations 0001-0012 and configure the dedicated restricted login."
+            "Apply migrations 0001-0013 and configure the dedicated restricted login."
         ) from exc
 
     process = "worker" if worker else "web"
@@ -523,6 +527,8 @@ def validate_postgres_runtime_role(db: Database, *, worker: bool) -> None:
             or not bool(role["can_reclaim"])
             or not bool(role["can_claim_deleting_datasets"])
             or not bool(role["can_claim_deleting_models"])
+            or not bool(role["can_record_worker_heartbeat"])
+            or bool(role["can_check_worker_heartbeat"])
             or bool(role["can_purge"])
             or bool(role["can_lookup_login"])
             or bool(role["can_read_organizations"])
@@ -550,6 +556,7 @@ def validate_postgres_runtime_role(db: Database, *, worker: bool) -> None:
             not bool(role["web_member"])
             or bool(role["worker_member"])
             or not bool(role["can_lookup_login"])
+            or not bool(role["can_check_worker_heartbeat"])
             or not bool(role["can_read_organizations"])
             or not bool(role["can_read_memberships"])
             or bool(role["can_read_all_users"])
@@ -572,6 +579,7 @@ def validate_postgres_runtime_role(db: Database, *, worker: bool) -> None:
                     "can_reclaim",
                     "can_claim_deleting_datasets",
                     "can_claim_deleting_models",
+                    "can_record_worker_heartbeat",
                     "can_purge",
                 )
             )
