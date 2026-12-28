@@ -53,9 +53,9 @@ def _parse_unambiguous_numeric_date(text: str) -> datetime | None:
         elif second_value > 12 and first_value <= 12:
             date_format = f"%m{separator}%d{separator}%Y"
         else:
-            # A short year or month/day pair that could be read in either order
-            # must be normalized by the uploader, not guessed by the parser.
-            return None
+            # Ambiguous month/day values use a deterministic month-first fallback,
+            # but are reported separately so users can verify the source locale.
+            date_format = f"%m{separator}%d{separator}%Y"
     else:
         return None
 
@@ -75,6 +75,27 @@ def _parse_unambiguous_numeric_date(text: str) -> datetime | None:
     except ValueError:
         return None
 
+
+
+def is_ambiguous_date_value(value: Any) -> bool:
+    """Return True for numeric dates whose month/day order cannot be inferred."""
+    if not isinstance(value, str):
+        return False
+    match = _NUMERIC_DATE_PARTS.fullmatch(value.strip())
+    if not match:
+        return False
+    first = match.group("first")
+    second = match.group("second")
+    third = match.group("third")
+    if len(first) == 4 or len(third) != 4:
+        return False
+    first_value = int(first)
+    second_value = int(second)
+    return (
+        first_value <= 12
+        and second_value <= 12
+        and first_value != second_value
+    )
 
 def parse_datetime_value(value: Any) -> datetime | None:
     """Parse a textual or Python date value without forcing datetime64[ns]."""
