@@ -5,7 +5,6 @@ import pandas as pd
 import pytest
 
 
- 
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 
