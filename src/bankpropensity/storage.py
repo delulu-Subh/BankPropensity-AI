@@ -479,11 +479,13 @@ class Storage:
             self._write_json(directory / "metadata.json", enriched_metadata)
             return final_id
         except Exception:
+            self._delete_remote_prefix(directory)
             shutil.rmtree(directory, ignore_errors=True)
             raise
 
     def load_dataset(self, dataset_id: str) -> pd.DataFrame:
         directory = self.dataset_dir(dataset_id)
+        self._hydrate_directory(directory)
         _assert_not_symlink(self.datasets)
         _assert_not_symlink(directory)
         path = directory / "data.csv"
@@ -524,6 +526,7 @@ class Storage:
 
     def dataset_metadata(self, dataset_id: str) -> dict[str, Any]:
         directory = self.dataset_dir(dataset_id)
+        self._hydrate_directory(directory)
         _assert_not_symlink(self.datasets)
         _assert_not_symlink(directory)
         metadata_path = directory / "metadata.json"
@@ -576,11 +579,14 @@ class Storage:
                 )
                 # The manifest contains integrity metadata, not customer records.
                 # Keep it readable so it can verify encrypted artifact/metadata files.
-                self.atomic_json(directory / "manifest.json", manifest)
+                manifest_path = directory / "manifest.json"
+                self.atomic_json(manifest_path, manifest)
+                self._upload_existing_file(manifest_path)
             return manifest
         except Exception:
             if temporary is not None:
                 temporary.unlink(missing_ok=True)
+            self._delete_remote_prefix(directory)
             shutil.rmtree(directory, ignore_errors=True)
             raise
 
@@ -645,6 +651,7 @@ class Storage:
             signing_key=self.signing_key,
         )
         self.atomic_json(manifest_path, manifest)
+        self._upload_existing_file(manifest_path)
         verify_manifest(
             manifest_path=manifest_path,
             artifact_path=artifact_path,
@@ -653,7 +660,7 @@ class Storage:
             expected_organization_id=organization_id,
             signing_key=self.signing_key,
         )
-        marker_path.unlink(missing_ok=True)
+        self.delete_secure_file(marker_path)
 
     def load_model(
         self,
@@ -666,6 +673,7 @@ class Storage:
 
         _assert_not_symlink(self.models)
         directory = self.model_dir(run_id)
+        self._hydrate_directory(directory)
         _assert_not_symlink(directory)
         artifact_path = directory / "model.joblib"
         metadata_path = directory / "metadata.json"
@@ -755,6 +763,7 @@ class Storage:
     def model_metadata(self, run_id: str) -> dict[str, Any]:
         _assert_not_symlink(self.models)
         directory = self.model_dir(run_id)
+        self._hydrate_directory(directory)
         _assert_not_symlink(directory)
         # Do not migrate this file independently: the model HMAC covers its on-disk bytes.
         return self._read_json(directory / "metadata.json")
@@ -775,12 +784,14 @@ class Storage:
     def delete_dataset_files(self, dataset_id: str) -> None:
         _assert_not_symlink(self.datasets)
         directory = self.dataset_dir(dataset_id)
+        self._delete_remote_prefix(directory)
         if directory.is_dir() and not directory.is_symlink():
             shutil.rmtree(directory)
 
     def delete_model_files(self, run_id: str) -> None:
         _assert_not_symlink(self.models)
         directory = self.model_dir(run_id)
+        self._delete_remote_prefix(directory)
         if directory.is_dir() and not directory.is_symlink():
             shutil.rmtree(directory)
 
@@ -788,6 +799,8 @@ class Storage:
         _assert_not_symlink(self.exports)
         path = self.export_path(export_id, extension)
         _assert_not_symlink(path)
+        if self.object_client is not None:
+            self._delete_remote_key(self._object_key(path))
         if path.is_file():
             path.unlink()
 
@@ -823,6 +836,7 @@ class Storage:
             return json.load(handle)
 
     def list_datasets(self) -> list[dict[str, Any]]:
+        self._hydrate_directory(self.datasets)
         _assert_not_symlink(self.datasets)
         items = []
         for directory in self.datasets.iterdir():
@@ -842,6 +856,7 @@ class Storage:
         return sorted(items, key=lambda item: item.get("created_at", ""), reverse=True)
 
     def list_models(self) -> list[dict[str, Any]]:
+        self._hydrate_directory(self.models)
         _assert_not_symlink(self.models)
         items = []
         for directory in self.models.iterdir():
