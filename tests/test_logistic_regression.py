@@ -248,3 +248,19 @@ def test_constructor_validates_hyperparameters():
 
     with pytest.raises(ValueError, match="threshold"):
         LogisticRegressionScratch(threshold=1.5)
+
+
+
+def test_fit_reports_progress_during_long_training():
+    X, y = _separable_data()
+    progress = []
+    model = LogisticRegressionScratch(learning_rate=0.1, epochs=200)
+
+    model.fit(X, y, progress_callback=lambda completed, total: progress.append((completed, total)))
+
+    assert progress
+    assert progress[-1] == (200, 200)
+    assert all(total == 200 for _, total in progress)
+    assert [completed for completed, _ in progress] == sorted(
+        completed for completed, _ in progress
+    )

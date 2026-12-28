@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from numbers import Integral
+from typing import Any
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -185,8 +186,14 @@ class LogisticRegressionScratch:
         bias_gradient = float(np.mean(errors)) if self.fit_intercept else 0.0
         return data_loss + penalty, weight_gradient, bias_gradient
 
-    def fit(self, X: ArrayLike, y: ArrayLike) -> LogisticRegressionScratch:
-        """Fit the model using full-batch gradient descent."""
+    def fit(
+        self,
+        X: ArrayLike,
+        y: ArrayLike,
+        *,
+        progress_callback: Any = None,
+    ) -> LogisticRegressionScratch:
+        """Fit using full-batch gradient descent and optionally report epoch progress."""
         training = self._prepare_training_data(X, y)
         features, target = training.features, training.target
         feature_count = features.shape[1]
@@ -201,7 +208,8 @@ class LogisticRegressionScratch:
         history.append(loss)
 
         # Evaluate loss and gradients once per epoch by reusing the post-update pass.
-        for _ in range(self.epochs):
+        report_every = max(1, self.epochs // 10)
+        for epoch in range(self.epochs):
             weights -= self.learning_rate * weight_gradient
             if self.fit_intercept:
                 bias -= self.learning_rate * bias_gradient
@@ -209,6 +217,10 @@ class LogisticRegressionScratch:
                 features, target, weights, bias
             )
             history.append(loss)
+            if progress_callback is not None and (
+                (epoch + 1) % report_every == 0 or epoch + 1 == self.epochs
+            ):
+                progress_callback(epoch + 1, self.epochs)
 
         if not np.isfinite(weights).all() or not np.isfinite(bias):
             raise FloatingPointError(

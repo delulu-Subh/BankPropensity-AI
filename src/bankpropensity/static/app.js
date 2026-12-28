@@ -263,7 +263,28 @@
     const progressEl = document.getElementById("job-progress-bar");
     const progressText = document.getElementById("job-progress-text");
     const resultArea = document.getElementById("job-result-area");
+    const attemptsText = document.getElementById("job-attempts-text");
+    const stageText = document.getElementById("job-stage-text");
+    const jobKind = jobPoller.dataset.kind || "";
     const initialStatus = jobPoller.dataset.status;
+
+    function describeJobStage(data) {
+      if (data.status === "queued") return "Waiting for an available worker.";
+      if (data.status === "succeeded") return "Completed successfully.";
+      if (data.status === "failed") return "Training failed. Review the error details below.";
+      if (data.status === "cancelled") return "Job cancelled.";
+      if (jobKind !== "train") return "Processing background task.";
+      const progress = Number(data.progress || 0);
+      if (progress < 15) return "Validating target and dataset structure.";
+      if (progress < 18) return "Preparing train, validation and test partitions.";
+      if (progress < 21) return "Fitting the feature-preparation pipeline.";
+      if (progress < 28) return "Transforming the training and evaluation data.";
+      if (progress < 50) return "Training NumPy logistic regression.";
+      if (progress < 70) return "Training reference logistic regression.";
+      if (progress < 90) return "Training random forest and evaluating candidates.";
+      if (progress < 100) return "Selecting the champion and saving model artifacts.";
+      return "Finishing model report and persistence.";
+    }
 
     if (pollUrl && (initialStatus === "queued" || initialStatus === "running")) {
       let delay = 2000;
@@ -308,6 +329,10 @@
             }
             if (progressEl) progressEl.value = data.progress;
             if (progressText) progressText.textContent = data.progress + "%";
+            if (attemptsText && data.attempt_count !== undefined && data.max_attempts !== undefined) {
+              attemptsText.textContent = data.attempt_count + " / " + data.max_attempts;
+            }
+            if (stageText) stageText.textContent = describeJobStage(data);
             if (["succeeded", "failed", "cancelled"].includes(data.status)) {
               stopped = true;
               if (resultArea) window.location.reload();

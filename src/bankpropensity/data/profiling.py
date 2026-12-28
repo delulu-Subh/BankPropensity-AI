@@ -45,8 +45,128 @@ def _binary_target_candidates(frame: pd.DataFrame) -> list[dict[str, Any]]:
             continue
         counts = series.astype(str).value_counts()
         if len(counts) == 2 and int(counts.min()) >= 10:
-            candidates.append({"name": str(column), "classes": sorted(counts.index.tolist())})
+            candidates.append(
+                {
+                    "name": str(column),
+                    "classes": sorted(counts.index.tolist()),
+                    "minority_pct": round(100.0 * float(counts.min()) / float(counts.sum()), 2),
+                }
+            )
     return candidates
+
+
+def _build_observations(
+    columns: list[dict[str, Any]],
+    binary_targets: list[dict[str, Any]],
+    missing_total: int,
+    duplicate_rows: int,
+    row_count: int,
+) -> list[dict[str, str]]:
+    """Create quick, rule-based dataset observations using aggregate profile statistics."""
+    observations: list[dict[str, str]] = []
+    missing_columns = sorted(
+        (item for item in columns if item["missing_pct"] >= 10),
+        key=lambda item: item["missing_pct"],
+        reverse=True,
+    )
+    if missing_total:
+        if missing_columns:
+            names = ", ".join(str(item["name"]) for item in missing_columns[:4])
+            observations.append(
+                {
+                    "severity": "warning",
+                    "title": "Missingness needs attention",
+                    "detail": (
+                        f"{missing_total:,} cells are missing. At least 10% of values are "
+                        f"missing in: {names}. Review imputation and missingness patterns."
+                    ),
+                }
+            )
+        else:
+            observations.append(
+                {
+                    "severity": "info",
+                    "title": "Limited missingness detected",
+                    "detail": (
+                        f"{missing_total:,} cells are missing across the dataset; inspect "
+                        "column-level rates before training."
+                    ),
+                }
+            )
+    if duplicate_rows:
+        observations.append(
+            {
+                "severity": "warning",
+                "title": "Repeated records detected",
+                "detail": (
+                    f"{duplicate_rows:,} exact duplicate rows were found "
+                    f"({100.0 * duplicate_rows / max(1, row_count):.2f}% of records). "
+                    "Check whether these are valid repeat observations."
+                ),
+            }
+        )
+    constant_columns = [str(item["name"]) for item in columns if item["unique"] <= 1]
+    if constant_columns:
+        observations.append(
+            {
+                "severity": "info",
+                "title": "Constant fields add no signal",
+                "detail": (
+                    "These fields have no observed variation and are not useful predictors: "
+                    + ", ".join(constant_columns[:5])
+                    + (" and others" if len(constant_columns) > 5 else ".")
+                ),
+            }
+        )
+    high_cardinality = [
+        str(item["name"])
+        for item in columns
+        if item.get("top_values") is not None
+        and not item["identifier_like"]
+        and not item["sensitive"]
+        and not item["date_like"]
+        and item["unique"] >= 25
+        and item["unique_pct"] >= 20
+    ]
+    if high_cardinality:
+        observations.append(
+            {
+                "severity": "warning",
+                "title": "High-cardinality categories may expand the feature space",
+                "detail": (
+                    "Review these fields for free text, identifiers, or rare categories before "
+                    "one-hot encoding: "
+                    + ", ".join(high_cardinality[:5])
+                    + (" and others" if len(high_cardinality) > 5 else ".")
+                ),
+            }
+        )
+    imbalanced = [item for item in binary_targets if item.get("minority_pct", 50) < 10]
+    for item in imbalanced[:3]:
+        observations.append(
+            {
+                "severity": "warning",
+                "title": "Potential binary target imbalance",
+                "detail": (
+                    f"'{item['name']}' has only {item['minority_pct']:.2f}% of records "
+                    "in its smaller class. Use stratified evaluation and review "
+                    "precision-recall metrics."
+                ),
+            }
+        )
+    if not observations:
+        observations.append(
+            {
+                "severity": "info",
+                "title": "No major structural issue detected",
+                "detail": (
+                    "The quick checks found no missingness, duplicates, constant fields, or "
+                    "obvious high-cardinality categories. This does not establish predictive "
+                    "signal or business suitability."
+                ),
+            }
+        )
+    return observations[:7]
 
 
 def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
@@ -157,6 +277,10 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
             "they will be treated as missing during modelling."
         )
     duplicates = int(frame.duplicated().sum())
+    binary_targets = _binary_target_candidates(frame)
+    observations = _build_observations(
+        columns, binary_targets, missing_total, duplicates, row_count
+    )
     if duplicates:
         warnings.append(f"The dataset contains {duplicates:,} fully duplicated rows.")
     if not warnings:
@@ -176,8 +300,9 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
         "categorical_columns": [str(column) for column in categorical_columns],
         "date_columns": sorted(date_columns),
         "identifier_columns": sorted(identifier_columns),
-        "binary_targets": _binary_target_candidates(frame),
+        "binary_targets": binary_targets,
         "columns": columns,
+        "observations": observations,
         "warnings": list(dict.fromkeys(warnings)),
         # No raw values or row previews are persisted in metadata.
         "preview": [],

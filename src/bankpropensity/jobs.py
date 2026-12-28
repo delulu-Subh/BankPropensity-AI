@@ -384,8 +384,8 @@ def _execute_job_inner(
                 target_column=str(payload["target_column"]),
                 positive_label=str(payload["positive_label"]),
                 test_size=float(payload.get("test_size", 0.2)),
-                scratch_epochs=int(payload.get("scratch_epochs", 1600)),
-                rf_estimators=int(payload.get("rf_estimators", 120)),
+                scratch_epochs=int(payload.get("scratch_epochs", 200)),
+                rf_estimators=int(payload.get("rf_estimators", 25)),
                 exclude_columns=list(payload.get("exclude_columns") or []),
                 split_strategy=str(payload.get("split_strategy", "random")),
                 time_column=payload.get("time_column"),
@@ -410,6 +410,7 @@ def _execute_job_inner(
                 "test_metrics": bundle["test_metrics"],
                 "validation_metrics": bundle["validation_metrics"],
                 "rows": bundle["row_count"],
+                "training_sample": bundle.get("training_sample", {}),
                 "schema_version": 2,
             }
             manifest = store.save_model(run_id, bundle, metadata, organization_id=org_id)
