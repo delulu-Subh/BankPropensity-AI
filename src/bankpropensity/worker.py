@@ -109,7 +109,7 @@ def run_worker_loop(
                     logger.info("Expired %d inactive guest workspace(s)", expired)
                 next_guest_cleanup = time.monotonic() + 300.0
 
-            if db.backend == "sqlite" and time.monotonic() >= next_deletion_reconciliation:
+            if time.monotonic() >= next_deletion_reconciliation:
                 reconciled = reconcile_deleting_resources(db, store)
                 if reconciled:
                     logger.info("Reconciled %d interrupted resource deletion(s)", reconciled)
