@@ -243,3 +243,34 @@ def test_multitask_excel_workbook_and_pdf_report_are_task_aware():
     ]
     regression_pdf = build_decision_report(regression_metadata, regression_bundle)
     assert regression_pdf.startswith(b"%PDF-")
+
+
+def test_multitask_training_applies_sensitive_feature_governance():
+    frame = make_multiclass_frame(rows_per_class=90)
+    rng = np.random.default_rng(88)
+    frame["age"] = rng.integers(18, 80, len(frame))
+
+    excluded = train_models(
+        frame,
+        "risk_grade",
+        None,
+        task_type="multiclass_classification",
+        rf_estimators=25,
+    )
+    assert "age" not in excluded["input_columns"]
+    assert excluded["excluded_sensitive_columns"] == ["age"]
+
+    approved = train_models(
+        frame,
+        "risk_grade",
+        None,
+        task_type="multiclass_classification",
+        rf_estimators=25,
+        allow_sensitive_features=True,
+        sensitive_feature_justification=(
+            "Approved research evaluation with documented purpose and safeguards."
+        ),
+    )
+    assert "age" in approved["input_columns"]
+    assert approved["included_sensitive_columns"] == ["age"]
+    assert approved["excluded_sensitive_columns"] == []
