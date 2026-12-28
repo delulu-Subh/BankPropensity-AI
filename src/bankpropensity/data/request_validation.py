@@ -6,6 +6,8 @@ import json
 import math
 from typing import Any
 
+from bankpropensity.data.dates import date_value_to_epoch_days
+
 MAX_PREDICTION_JSON_BYTES = 64 * 1024
 MAX_PREDICTION_JSON_DEPTH = 24
 MAX_PREDICTION_JSON_NODES = 5_000
@@ -90,6 +92,7 @@ def parse_prediction_record(record_json: str, bundle: dict[str, Any]) -> dict[st
 
     numeric = set(bundle.get("numeric_columns") or [])
     boolean = set(bundle.get("boolean_columns") or [])
+    date_columns = set(bundle.get("date_columns") or [])
     for field, value in record.items():
         if isinstance(value, (dict, list)):
             raise ValueError(
@@ -104,7 +107,17 @@ def parse_prediction_record(record_json: str, bundle: dict[str, Any]) -> dict[st
             continue
         if isinstance(value, float) and not math.isfinite(value):
             raise ValueError(f"Field '{field}' must be a finite number.")
-        if field in boolean:
+        if field in date_columns:
+            if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+                raise ValueError(
+                    f"Field '{field}' must be a date string, Excel serial, or Unix timestamp."
+                )
+            if not math.isfinite(date_value_to_epoch_days(value)):
+                raise ValueError(
+                    f"Field '{field}' is not a supported date. Use an ISO date such as "
+                    "YYYY-MM-DD, YYYYMMDD, an Excel date serial, or a Unix timestamp."
+                )
+        elif field in boolean:
             if not isinstance(value, (bool, int)) or (
                 isinstance(value, int) and not isinstance(value, bool) and value not in (0, 1)
             ):
