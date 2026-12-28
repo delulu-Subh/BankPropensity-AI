@@ -87,7 +87,10 @@ def _build_observations(
                 {
                     "severity": "info",
                     "title": "Limited missingness detected",
-                    "detail": f"{missing_total:,} cells are missing across the dataset; inspect column-level rates before training.",
+                    "detail": (
+                        f"{missing_total:,} cells are missing across the dataset; inspect "
+                        "column-level rates before training."
+                    ),
                 }
             )
     if duplicate_rows:
@@ -95,7 +98,11 @@ def _build_observations(
             {
                 "severity": "warning",
                 "title": "Repeated records detected",
-                "detail": f"{duplicate_rows:,} exact duplicate rows were found ({100.0 * duplicate_rows / max(1, row_count):.2f}% of records). Check whether these are valid repeat observations.",
+                "detail": (
+                    f"{duplicate_rows:,} exact duplicate rows were found "
+                    f"({100.0 * duplicate_rows / max(1, row_count):.2f}% of records). "
+                    "Check whether these are valid repeat observations."
+                ),
             }
         )
     constant_columns = [str(item["name"]) for item in columns if item["unique"] <= 1]
@@ -104,7 +111,11 @@ def _build_observations(
             {
                 "severity": "info",
                 "title": "Constant fields add no signal",
-                "detail": "These fields have no observed variation and are not useful predictors: " + ", ".join(constant_columns[:5]) + (" and others" if len(constant_columns) > 5 else "."),
+                "detail": (
+                    "These fields have no observed variation and are not useful predictors: "
+                    + ", ".join(constant_columns[:5])
+                    + (" and others" if len(constant_columns) > 5 else ".")
+                ),
             }
         )
     high_cardinality = [
@@ -121,7 +132,12 @@ def _build_observations(
             {
                 "severity": "warning",
                 "title": "High-cardinality categories may expand the feature space",
-                "detail": "Review these fields for free text, identifiers, or rare categories before one-hot encoding: " + ", ".join(high_cardinality[:5]) + (" and others" if len(high_cardinality) > 5 else "."),
+                "detail": (
+                    "Review these fields for free text, identifiers, or rare categories before "
+                    "one-hot encoding: "
+                    + ", ".join(high_cardinality[:5])
+                    + (" and others" if len(high_cardinality) > 5 else ".")
+                ),
             }
         )
     imbalanced = [item for item in binary_targets if item.get("minority_pct", 50) < 10]
@@ -130,7 +146,11 @@ def _build_observations(
             {
                 "severity": "warning",
                 "title": "Potential binary target imbalance",
-                "detail": f"'{item['name']}' has only {item['minority_pct']:.2f}% of records in its smaller class. Use stratified evaluation and review precision-recall metrics.",
+                "detail": (
+                    f"'{item['name']}' has only {item['minority_pct']:.2f}% of records "
+                    "in its smaller class. Use stratified evaluation and review "
+                    "precision-recall metrics."
+                ),
             }
         )
     if not observations:
@@ -138,7 +158,11 @@ def _build_observations(
             {
                 "severity": "info",
                 "title": "No major structural issue detected",
-                "detail": "The quick checks found no missingness, duplicates, constant fields, or obvious high-cardinality categories. This does not establish predictive signal or business suitability.",
+                "detail": (
+                    "The quick checks found no missingness, duplicates, constant fields, or "
+                    "obvious high-cardinality categories. This does not establish predictive "
+                    "signal or business suitability."
+                ),
             }
         )
     return observations[:7]
