@@ -327,7 +327,6 @@ def _multitask_metrics_xlsx_bytes(
             ("macro_roc_auc_ovr", "Macro ROC-AUC (OvR)"),
             ("log_loss", "Log loss"),
         ]
-        title = "Multiclass classification — held-out test metrics"
         note = (
             "Metrics are calculated on the held-out test partition. Model selection uses "
             "validation macro F1 and balanced accuracy; no binary threshold is applied."
@@ -341,7 +340,6 @@ def _multitask_metrics_xlsx_bytes(
             ("r2", "R-squared"),
             ("mape_pct", "MAPE (%)"),
         ]
-        title = "Regression — held-out test metrics"
         note = (
             "Metrics are calculated on the held-out test partition. Model selection uses "
             "validation RMSE, with MAE and R-squared as tie-breakers."
