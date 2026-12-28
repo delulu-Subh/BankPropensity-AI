@@ -166,6 +166,7 @@ def test_upload_train_predict_batch_and_exports(tmp_path):
     )
     assert score.status_code == 200
     assert b"Largest score influences" in score.data
+    assert b"Predicted" in score.data
 
     # Invalid JSON returns HTTP 400 and preserves exact user text.
     invalid_record = "{not valid json"
