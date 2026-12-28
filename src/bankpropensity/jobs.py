@@ -413,6 +413,7 @@ def _execute_job_inner(
                 "validation_metrics": bundle["validation_metrics"],
                 "rows": bundle["row_count"],
                 "training_sample": bundle.get("training_sample", {}),
+                "date_parse_diagnostics": bundle.get("date_parse_diagnostics", []),
                 "schema_version": 2,
             }
             manifest = store.save_model(run_id, bundle, metadata, organization_id=org_id)
