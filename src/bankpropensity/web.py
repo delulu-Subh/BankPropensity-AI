@@ -873,13 +873,19 @@ def _render_dataset_detail(
                     )
         except FileNotFoundError:
             target_options = []
+    automl_assessment = profile.get("automl") or {}
+    recommended_target = (
+        automl_assessment.get("recommended_target")
+        if automl_assessment.get("training_supported")
+        else None
+    ) or _recommended_target(target_options)
     return (
         render_template(
             "dataset.html",
             dataset_id=str(dataset_row["id"]),
             metadata=metadata,
             target_options=target_options,
-            recommended_target=_recommended_target(target_options),
+            recommended_target=recommended_target,
             form_values=form_values or {},
             idempotency_key=secrets.token_hex(16),
         ),
@@ -1018,6 +1024,24 @@ def train_dataset(dataset_id: str):
     confirm_alt = request.form.get("confirm_alternative_target") == "yes"
     idempotency_key = request.form.get("idempotency_key") or request.headers.get("Idempotency-Key")
     exclude_columns = [c.strip() for c in request.form.getlist("exclude_columns") if c.strip()]
+    automl_assessment = profile.get("automl") or {}
+    selected_target_assessment = next(
+        (
+            item
+            for item in automl_assessment.get("target_candidates", [])
+            if item.get("name") == target_column
+            and item.get("task_type") == "binary_classification"
+        ),
+        None,
+    )
+    automatic_leakage_exclusions = (
+        selected_target_assessment.get("auto_excluded_columns", [])
+        if selected_target_assessment
+        else []
+    )
+    exclude_columns = list(
+        dict.fromkeys(exclude_columns + [str(column) for column in automatic_leakage_exclusions])
+    )
 
     form_values = {
         "target_column": target_column,
