@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 
 from bankpropensity.data.automl import build_automl_assessment
+from bankpropensity.data.dates import date_value_to_epoch_days
 from bankpropensity.data.column_detection import (
     infer_date_columns,
     infer_identifier_columns,
@@ -119,6 +120,25 @@ def _build_observations(
                 ),
             }
         )
+    date_parse_issues = [
+        item for item in columns
+        if int(item.get("date_parse", {}).get("invalid", 0)) > 0
+    ]
+    if date_parse_issues:
+        details = ", ".join(
+            f"{item['name']} ({item['date_parse']['invalid']:,} invalid)"
+            for item in date_parse_issues[:4]
+        )
+        observations.append(
+            {
+                "severity": "warning",
+                "title": "Some date values could not be interpreted",
+                "detail": (
+                    f"Review date fields with invalid values: {details}. "
+                    "Unparseable values are treated as missing during training."
+                ),
+            }
+        )
     high_cardinality = [
         str(item["name"])
         for item in columns
@@ -206,6 +226,21 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
         sensitive_field = bool(SENSITIVE_PATTERN.search(column_name))
         identifier_field = column_name in identifier_columns
         date_field = column_name in date_columns
+
+        if date_field:
+            non_missing_dates = series.loc[series.notna()]
+            parsed_dates = non_missing_dates.map(date_value_to_epoch_days)
+            invalid_date_count = int(parsed_dates.isna().sum())
+            item["date_parse"] = {
+                "valid": int(len(parsed_dates) - invalid_date_count),
+                "invalid": invalid_date_count,
+            }
+            if invalid_date_count:
+                warnings.append(
+                    f"'{column_name}' contains {invalid_date_count:,} non-empty values "
+                    "that could not be parsed as dates. They will be treated as missing "
+                    "during modelling."
+                )
 
         if column in numeric_columns:
             if sensitive_field or identifier_field:
