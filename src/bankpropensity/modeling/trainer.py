@@ -281,10 +281,10 @@ def train_models(
     positive_label: str,
     test_size: float = 0.2,
     random_state: int = 42,
-    scratch_epochs: int = 300,
+    scratch_epochs: int = 200,
     scratch_learning_rate: float = 0.05,
     scratch_l2: float = 0.01,
-    rf_estimators: int = 50,
+    rf_estimators: int = 25,
     max_fit_rows: int | None = None,
     exclude_columns: list[str] | None = None,
     progress_callback: Any = None,
@@ -431,7 +431,7 @@ def train_models(
     configured_fit_rows = (
         max_fit_rows
         if max_fit_rows is not None
-        else int(os.environ.get("BANKPROPENSITY_MAX_FIT_ROWS", "15000"))
+        else int(os.environ.get("BANKPROPENSITY_MAX_FIT_ROWS", "8000"))
     )
     if configured_fit_rows < 2:
         raise ValueError("BANKPROPENSITY_MAX_FIT_ROWS must be at least 2.")
@@ -441,8 +441,8 @@ def train_models(
     )
     sampled_training = len(X_fit) < len(X_train)
     large_dataset = len(frame) >= 10_000 or sampled_training
-    effective_scratch_epochs = min(int(scratch_epochs), 300 if large_dataset else 800)
-    effective_rf_estimators = min(int(rf_estimators), 50 if large_dataset else 100)
+    effective_scratch_epochs = min(int(scratch_epochs), 200 if large_dataset else 500)
+    effective_rf_estimators = min(int(rf_estimators), 25 if large_dataset else 50)
 
     preprocessor, numeric_columns, categorical_columns = build_preprocessor(X_fit)
     preprocessor.fit(X_fit)
@@ -484,7 +484,7 @@ def train_models(
             threshold=0.5,
         ),
         "Logistic Regression (reference)": LogisticRegression(
-            max_iter=500,
+            max_iter=300,
             solver="lbfgs",
             random_state=random_state,
         ),
