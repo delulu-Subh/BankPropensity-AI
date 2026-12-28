@@ -520,3 +520,25 @@ def test_classification_metrics_include_reliability_diagnostics():
     assert result["calibration_bin_count"] == 10
     assert result["calibration_bins"]
     assert sum(item["count"] for item in result["calibration_bins"]) == len(y)
+
+
+
+def test_large_training_uses_stratified_fit_sample_and_keeps_holdouts_complete():
+    frame = make_frame(420, seed=17)
+    bundle = train_models(
+        frame,
+        "subscribed",
+        "yes",
+        test_size=0.2,
+        scratch_epochs=200,
+        rf_estimators=25,
+        max_fit_rows=200,
+    )
+
+    sample = bundle["training_sample"]
+    assert sample["sampled"] is True
+    assert sample["fit_rows"] == 200
+    assert sample["available_train_rows"] == bundle["split"]["train_rows"]
+    assert sample["fit_fraction"] < 1.0
+    assert bundle["split"]["train_rows"] + bundle["split"]["validation_rows"] + bundle["split"]["test_rows"] == len(frame)
+    assert bundle["champion_test_metrics"]["roc_auc"] is not None
