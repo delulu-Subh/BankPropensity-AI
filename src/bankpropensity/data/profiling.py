@@ -218,12 +218,17 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
     columns: list[dict[str, Any]] = []
     warnings: list[str] = []
     numeric_columns = frame.select_dtypes(include=[np.number]).columns.tolist()
+    boolean_columns = frame.select_dtypes(include=["bool"]).columns.tolist()
     date_columns = set(infer_date_columns(frame))
     identifier_columns = set(infer_identifier_columns(frame))
     categorical_columns = [
         column
         for column in frame.columns
-        if column not in numeric_columns and str(column) not in date_columns
+        if (
+            column not in numeric_columns
+            and column not in boolean_columns
+            and str(column) not in date_columns
+        )
     ]
 
     for column in frame.columns:
@@ -233,7 +238,13 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
         column_name = str(column)
         item: dict[str, Any] = {
             "name": column_name,
-            "dtype": "date" if column_name in date_columns else str(series.dtype),
+            "dtype": (
+                "date"
+                if column_name in date_columns
+                else "boolean"
+                if column in boolean_columns
+                else str(series.dtype)
+            ),
             "missing": missing_count,
             "missing_pct": round(100.0 * missing_count / row_count, 2),
             "unique": unique_count,
@@ -260,7 +271,12 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
                     "during modelling."
                 )
 
-        if column in numeric_columns:
+        if column in boolean_columns:
+            item["summary"] = {
+                "true_count": int((series == True).sum()),  # noqa: E712
+                "false_count": int((series == False).sum()),  # noqa: E712
+            }
+        elif column in numeric_columns:
             if sensitive_field or identifier_field:
                 # Suppress even aggregates for sensitive/identifier-like fields.
                 item["summary"] = None
@@ -374,6 +390,7 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
         "missing_cells": missing_total,
         "duplicate_rows": duplicates,
         "numeric_columns": [str(column) for column in numeric_columns],
+        "boolean_columns": [str(column) for column in boolean_columns],
         "categorical_columns": [str(column) for column in categorical_columns],
         "date_columns": sorted(date_columns),
         "identifier_columns": sorted(identifier_columns),
