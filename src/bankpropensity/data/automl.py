@@ -329,35 +329,37 @@ def build_automl_assessment(
             if item.get("auto_exclude")
         ]
 
+    plausible_targets: list[dict[str, Any]] = []
     if binary_candidates and int(binary_candidates[0]["score"]) >= 80:
-        recommended = binary_candidates[0]
-        problem_type = "binary_classification"
-        problem_label = "Binary classification"
-        confidence = str(recommended["confidence"])
-        supported = True
-        rationale = (
-            f"'{recommended['name']}' is the strongest binary outcome candidate. "
-            "The current training workflow supports this task."
+        plausible_targets.append(binary_candidates[0])
+    if named_multiclass:
+        plausible_targets.append(named_multiclass[0])
+    if named_regression:
+        plausible_targets.append(named_regression[0])
+
+    if len(plausible_targets) > 1:
+        problem_type = "undetermined"
+        problem_label = "Multiple plausible prediction targets"
+        confidence = "low"
+        supported = False
+        names = ", ".join(
+            f"'{item['name']}' ({item['task_label']})"
+            for item in plausible_targets[:3]
         )
-    elif named_multiclass:
-        recommended = named_multiclass[0]
-        problem_type = "multiclass_classification"
-        problem_label = "Multiclass classification"
-        confidence = str(recommended["confidence"])
-        supported = True
         rationale = (
-            f"'{recommended['name']}' looks like a multi-class outcome. "
-            "The multiclass training workflow supports this task."
+            "More than one outcome-like field was found: "
+            f"{names}. Choose the target that matches the business question; "
+            "no task has been preselected."
         )
-    elif named_regression:
-        recommended = named_regression[0]
-        problem_type = "regression"
-        problem_label = "Regression"
+    elif plausible_targets:
+        recommended = plausible_targets[0]
+        problem_type = str(recommended["task_type"])
+        problem_label = str(recommended["task_label"])
         confidence = str(recommended["confidence"])
-        supported = True
+        supported = bool(recommended.get("supported"))
         rationale = (
-            f"'{recommended['name']}' looks like a continuous outcome. "
-            "The regression training workflow supports this task."
+            f"'{recommended['name']}' is the strongest outcome candidate. "
+            f"The {problem_label.lower()} training workflow supports this task."
         )
     elif len(binary_candidates) == 1:
         recommended = binary_candidates[0]
