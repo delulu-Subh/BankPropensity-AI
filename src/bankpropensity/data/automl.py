@@ -330,8 +330,12 @@ def build_automl_assessment(
         ]
 
     plausible_targets: list[dict[str, Any]] = []
-    if binary_candidates and int(binary_candidates[0]["score"]) >= 80:
-        plausible_targets.append(binary_candidates[0])
+    # Do not silently choose the first binary column when multiple fields have
+    # equally strong target evidence. Business meaning cannot be inferred from
+    # column order; competing candidates must be surfaced for human selection.
+    plausible_targets.extend(
+        item for item in binary_candidates if int(item["score"]) >= 80
+    )
     if named_multiclass:
         plausible_targets.append(named_multiclass[0])
     if named_regression:
