@@ -1141,7 +1141,7 @@ def train_dataset(dataset_id: str):
         )
         if recommended_target and target_column != recommended_target and not confirm_alt:
             flash(
-                f"This dataset suggests '{recommended_target}' as the binary prediction "
+                f"This dataset recommends '{recommended_target}' as the binary prediction "
                 f"target. Confirm explicitly to train '{target_column}' instead.",
                 "error",
             )
