@@ -44,7 +44,7 @@ if [[ -n "${BANKPROPENSITY_OBJECT_STORAGE_ENDPOINT_URL:-}" ]]; then
 fi
 export AWS_DEFAULT_REGION="${BANKPROPENSITY_OBJECT_STORAGE_REGION:-${AWS_REGION:-ap-southeast-1}}"
 mkdir -m 0700 "$work/object-storage"
-aws s3 sync "${aws_args[@]}" --only-show-errors "$source/" "$work/object-storage/"
+aws "${aws_args[@]}" s3 sync --only-show-errors "$source/" "$work/object-storage/"
 
 pg_dump --format=custom --no-owner --no-acl \
   --file="$work/database.dump" "$BANKPROPENSITY_DATABASE_URL"
