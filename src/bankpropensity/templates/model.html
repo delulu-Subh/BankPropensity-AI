@@ -252,6 +252,9 @@
 {% if bundle.get('excluded_post_outcome_columns') %}
   <section class="notice"><b>Post-contact fields excluded automatically</b><p>{{ bundle.excluded_post_outcome_columns|join(', ') }} are only known after customer contact and were removed from pre-contact propensity predictors.</p></section>
 {% endif %}
+{% if bundle.get('excluded_target_proxy_columns') %}
+  <section class="notice warn-notice"><b>Copied target fields excluded automatically</b><p>{{ bundle.excluded_target_proxy_columns|join(', ') }} matched the selected target on at least 99.5% of comparable rows and were excluded from model predictors.</p></section>
+{% endif %}
 {% if bundle.get('excluded_identifier_columns') %}
   <section class="notice"><b>Identifier-like fields excluded automatically</b><p>{{ bundle.excluded_identifier_columns|join(', ') }} were removed from the predictor set because identifiers are not customer behaviour signals.</p></section>
 {% endif %}
