@@ -4,6 +4,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+import bankpropensity.data.automl as automl_module
 from bankpropensity.data.io import DatasetReadError, read_dataset
 from bankpropensity.data.profiling import profile_dataset
 from bankpropensity.data.validation import validate_binary_target
@@ -182,6 +183,83 @@ def test_automl_recommends_binary_target_and_excludes_high_confidence_leakage():
         item["title"] == "Potential target leakage requires review"
         for item in profile["observations"]
     )
+
+
+def test_automl_runs_full_leakage_scan_only_for_selected_recommendation(monkeypatch):
+    rows = 240
+    target = ["yes"] * 72 + ["no"] * (rows - 72)
+    frame = pd.DataFrame(
+        {
+            "customer_age": [25 + index % 45 for index in range(rows)],
+            "subscribed": target,
+            "target_copy": target,
+            "duration": [index + 1 for index in range(rows)],
+        }
+    )
+    original = automl_module._leakage_suspects
+    scanned_targets = []
+
+    def counted_scan(data, target_column):
+        scanned_targets.append(target_column)
+        return original(data, target_column)
+
+    monkeypatch.setattr(automl_module, "_leakage_suspects", counted_scan)
+    profile = profile_dataset(frame)
+
+    assert scanned_targets == ["subscribed"]
+    assert "target_copy" in profile["automl"]["auto_excluded_columns"]
+
+
+def test_ambiguous_binary_candidates_defer_full_scan_until_target_selection(monkeypatch):
+    rng = np.random.default_rng(712)
+    rows = 1200
+    frame = pd.DataFrame(
+        {
+            "default": np.where(rng.random(rows) < 0.08, "yes", "no"),
+            "y": np.where(rng.random(rows) < 0.13, "yes", "no"),
+            "balance": rng.normal(1200, 450, rows),
+        }
+    )
+    original = automl_module._leakage_suspects
+    scanned_targets = []
+
+    def counted_scan(data, target_column):
+        scanned_targets.append(target_column)
+        return original(data, target_column)
+
+    monkeypatch.setattr(automl_module, "_leakage_suspects", counted_scan)
+    assessment = profile_dataset(frame)["automl"]
+
+    assert assessment["problem_type"] == "undetermined"
+    assert assessment["recommended_target"] is None
+    assert scanned_targets == []
+
+
+def test_binary_target_copy_scan_is_bounded_for_wide_datasets(monkeypatch):
+    rows = 240
+    rng = np.random.default_rng(908)
+    values = {
+        f"flag_{index:02d}": np.where(rng.random(rows) < 0.3, "yes", "no")
+        for index in range(20)
+    }
+    values["flag_01"] = values["flag_00"].copy()
+    frame = pd.DataFrame(values)
+    candidates = [
+        {"name": name, "score": 75}
+        for name in frame.columns
+    ]
+    original_eq = pd.Series.eq
+    comparisons = {"count": 0}
+
+    def counted_eq(series, other, *args, **kwargs):
+        comparisons["count"] += 1
+        return original_eq(series, other, *args, **kwargs)
+
+    monkeypatch.setattr(pd.Series, "eq", counted_eq)
+    copied_pairs = automl_module._binary_target_copy_relationships(frame, candidates)
+
+    assert comparisons["count"] == automl_module.MAX_BINARY_TARGET_COPY_COMPARISONS
+    assert ("flag_00", "flag_01") in copied_pairs
 
 
 def test_automl_detects_supported_regression_and_multiclass_targets():
