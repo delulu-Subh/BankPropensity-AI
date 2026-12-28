@@ -67,6 +67,17 @@ def test_postgres_tenant_rls_and_worker_role_separation():
             "VALUES (%s, %s, %s, %s, 'succeeded', now())",
             (model_id, org_a, dataset_a, user_a),
         )
+        model_b = uuid.uuid4().hex
+        admin.execute(
+            "INSERT INTO model_runs "
+            "(id, organization_id, dataset_id, created_by, status, created_at) "
+            "VALUES (%s, %s, %s, %s, 'succeeded', now())",
+            (model_b, org_b, dataset_b, user_b),
+        )
+        admin.execute(
+            "UPDATE datasets SET status = 'deleting' WHERE id = %s",
+            (dataset_b,),
+        )
         admin.execute(
             "INSERT INTO jobs "
             "(id, organization_id, requested_by, kind, dataset_id, status, attempt_count, "
@@ -145,6 +156,10 @@ def test_postgres_tenant_rls_and_worker_role_separation():
                 web.execute("SELECT password_hash FROM users LIMIT 1").fetchone()
             with pytest.raises(psycopg.errors.InsufficientPrivilege):
                 web.execute("SELECT * FROM claim_next_queued_job('web-must-not-claim')").fetchone()
+            with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                web.execute(
+                    "SELECT * FROM claim_deleting_datasets('web-must-not-clean', 10, 300)"
+                ).fetchone()
 
         # The isolated worker login can reclaim a stale job and claim it, without BYPASSRLS.
         worker_db = Database(WORKER_DSN)
@@ -171,6 +186,16 @@ def test_postgres_tenant_rls_and_worker_role_separation():
                 "SELECT id FROM claim_next_queued_job('ci-worker')"
             ).fetchone()
             assert claimed is not None and claimed[0] == job_id
+            claimed_datasets = worker.execute(
+                "SELECT resource_id, organization_id "
+                "FROM claim_deleting_datasets('ci-cleanup', 10, 300)"
+            ).fetchall()
+            assert (dataset_b, org_b) in claimed_datasets
+            claimed_models = worker.execute(
+                "SELECT resource_id, organization_id "
+                "FROM claim_deleting_models('ci-cleanup', 10, 300)"
+            ).fetchall()
+            assert (model_id, org_a) in claimed_models
             with pytest.raises(psycopg.errors.InsufficientPrivilege):
                 worker.execute("SELECT purge_expired_idempotency_keys(10)").fetchone()
     finally:
