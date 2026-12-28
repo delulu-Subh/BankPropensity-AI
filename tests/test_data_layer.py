@@ -136,7 +136,7 @@ def test_csv_reader_accepts_stream_without_readable_or_seekable_methods():
 def test_profile_emits_actionable_aggregate_observations():
     frame = pd.DataFrame(
         {
-            "outcome": ["no"] * 180 + ["yes"] * 20,
+            "outcome": ["no"] * 190 + ["yes"] * 10,
             "region": [f"segment-{index % 60}" for index in range(200)],
             "constant_flag": ["same"] * 200,
             "monthly_spend": [None] * 30 + [float(index) for index in range(170)],
