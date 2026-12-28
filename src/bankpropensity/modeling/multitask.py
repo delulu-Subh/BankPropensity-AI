@@ -36,6 +36,7 @@ from sklearn.model_selection import GroupShuffleSplit, train_test_split
 
 from bankpropensity.data.column_detection import infer_date_columns, infer_identifier_columns
 from bankpropensity.modeling.preprocessing import (
+    align_scoring_features,
     build_preprocessor,
     normalize_input_features,
     reference_values,
@@ -874,13 +875,9 @@ def score_multitask_frame(
     frame: pd.DataFrame,
 ) -> pd.DataFrame:
     """Score multiclass/regression rows using the persisted model and preprocessing."""
-    missing = [column for column in bundle["input_columns"] if column not in frame.columns]
-    if missing:
-        raise ValueError(
-            "Scoring data is missing required feature columns: " + ", ".join(missing)
-        )
+    raw_features, missing = align_scoring_features(frame, bundle["input_columns"])
     features = normalize_input_features(
-        frame[bundle["input_columns"]],
+        raw_features,
         bundle["numeric_columns"],
         bundle["categorical_columns"],
         bundle.get("boolean_columns"),
@@ -889,6 +886,8 @@ def score_multitask_frame(
     transformed = bundle["preprocessor"].transform(features)
     estimator = bundle["estimators"][bundle["champion_name"]]
     output = frame.copy()
+    for column in missing:
+        output[column] = np.nan
     output["model_used"] = bundle["champion_name"]
 
     if bundle["task_type"] == "multiclass_classification":
@@ -906,4 +905,5 @@ def score_multitask_frame(
         predictions = np.asarray(estimator.predict(transformed), dtype=float)
         output["predicted_value"] = predictions
         output["prediction"] = predictions
+    output.attrs["missing_input_columns"] = missing
     return output
