@@ -30,6 +30,32 @@
       {% elif job.result.get('export_id') %}
         <a class="button primary" href="{{ url_for('main.download_export', export_id=job.result.export_id) }}">↓ Download {{ job.result.get('download_name', 'export') }}</a>
         {% if job.result.get('rows_scored') %}<p class="footnote">Scored {{ job.result.rows_scored }} customer rows.</p>{% endif %}
+        {% if job.result.get('drift_report') %}
+          {% set drift = job.result.drift_report %}
+          <section class="notice">
+            <b>Batch feature drift screening</b>
+            {% if drift.get('available') %}
+              <div class="stat-grid three">
+                <article class="stat-card"><span>ROWS COMPARED</span><strong>{{ drift.rows_compared }}</strong></article>
+                <article class="stat-card"><span>MEAN PSI</span><strong>{{ '%.3f'|format(drift.average_psi) }}</strong></article>
+                <article class="stat-card"><span>MAX PSI</span><strong>{{ '%.3f'|format(drift.max_psi) }}</strong><small>{{ drift.risk_level|title }} screening signal</small></article>
+              </div>
+              <div class="table-wrap">
+                <table class="metrics-table">
+                  <thead><tr><th>Feature</th><th>PSI</th><th>Batch missing (%)</th></tr></thead>
+                  <tbody>
+                    {% for item in drift.get('feature_scores', []) %}
+                      <tr><td>{{ item.feature }}</td><td>{{ '%.3f'|format(item.psi) }}</td><td>{{ '%.1f'|format(item.missing_pct) }}</td></tr>
+                    {% endfor %}
+                  </tbody>
+                </table>
+              </div>
+              <p class="footnote">{{ drift.get('interpretation') }}</p>
+            {% else %}
+              <p>{{ drift.get('reason', 'Training reference baseline is unavailable.') }}</p>
+            {% endif %}
+          </section>
+        {% endif %}
       {% endif %}
     {% elif job.status == 'failed' %}
       <div class="notice warn-notice"><b>Job failed ({{ job.error_code or 'Error' }})</b><p>{{ job.error_message or 'Check server logs using this job ID.' }}</p></div>
