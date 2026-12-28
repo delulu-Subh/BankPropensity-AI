@@ -10,11 +10,11 @@ import numpy as np
 import pandas as pd
 
 from bankpropensity.data.automl import build_automl_assessment
-from bankpropensity.data.dates import date_value_to_epoch_days
 from bankpropensity.data.column_detection import (
     infer_date_columns,
     infer_identifier_columns,
 )
+from bankpropensity.data.dates import date_value_to_epoch_days
 
 SENSITIVE_PATTERN = re.compile(
     r"(?:^|[_\W])(age|gender|sex|race|ethnicity|religion|caste|disability|"
