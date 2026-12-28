@@ -153,6 +153,7 @@
   const target = document.getElementById("target-column");
   const positive = document.getElementById("positive-label");
   if (target && positive) {
+    const positiveField = document.getElementById("positive-label-field");
     const alternativeConfirmation = document.getElementById("alternative-target-confirmation");
     const alternativeCheckbox = document.getElementById("confirm-alternative-target");
     const recommendedTarget = target.dataset.recommendedTarget || "";
@@ -169,6 +170,14 @@
           classes = [];
         }
       }
+      const taskType = selected && selected.dataset
+        ? (selected.dataset.taskType || "binary_classification")
+        : "binary_classification";
+      const binaryTask = taskType === "binary_classification";
+      if (positiveField) positiveField.hidden = !binaryTask;
+      positive.required = binaryTask;
+      positive.disabled = !binaryTask;
+      if (!binaryTask) positive.value = "";
       const placeholder = document.createElement("option");
       placeholder.value = "";
       placeholder.textContent = "Select positive class";
@@ -188,7 +197,7 @@
         if (likelyPositive) positive.value = likelyPositive;
       }
       if (alternativeConfirmation && recommendedTarget) {
-        const isAlternative = Boolean(target.value) && target.value !== recommendedTarget;
+        const isAlternative = binaryTask && Boolean(target.value) && target.value !== recommendedTarget;
         alternativeConfirmation.hidden = !isAlternative;
         if (alternativeCheckbox) {
           alternativeCheckbox.required = isAlternative;
