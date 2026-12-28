@@ -48,37 +48,30 @@ psql --no-psqlrc --set ON_ERROR_STOP=1 "$BANKPROPENSITY_ADMIN_DATABASE_URL" <<'S
 \getenv web_password BP_WEB_PASSWORD
 \getenv worker_password BP_WORKER_PASSWORD
 
-DO $provision$
-BEGIN
-    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'web_role') THEN
-        EXECUTE format(
-            'CREATE ROLE %I LOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD %L',
-            :'web_role',
-            :'web_password'
-        );
-    ELSE
-        EXECUTE format(
-            'ALTER ROLE %I LOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD %L',
-            :'web_role',
-            :'web_password'
-        );
-    END IF;
+SELECT format(
+    'CREATE ROLE %I LOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD %L',
+    :'web_role',
+    :'web_password'
+)
+WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'web_role') \gexec
 
-    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'worker_role') THEN
-        EXECUTE format(
-            'CREATE ROLE %I LOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD %L',
-            :'worker_role',
-            :'worker_password'
-        );
-    ELSE
-        EXECUTE format(
-            'ALTER ROLE %I LOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD %L',
-            :'worker_role',
-            :'worker_password'
-        );
-    END IF;
-END
-$provision$;
+SELECT format(
+    'CREATE ROLE %I LOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD %L',
+    :'worker_role',
+    :'worker_password'
+)
+WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'worker_role') \gexec
+
+SELECT format(
+    'ALTER ROLE %I LOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD %L',
+    :'web_role',
+    :'web_password'
+) \gexec
+SELECT format(
+    'ALTER ROLE %I LOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD %L',
+    :'worker_role',
+    :'worker_password'
+) \gexec
 
 SELECT format('GRANT bankpropensity_web_runtime TO %I', :'web_role') \gexec
 SELECT format('REVOKE bankpropensity_worker_runtime FROM %I', :'web_role') \gexec
@@ -94,4 +87,5 @@ ORDER BY rolname;
 SQL
 
 unset BP_WEB_PASSWORD BP_WORKER_PASSWORD
+unset BANKPROPENSITY_WEB_RUNTIME_ROLE_PASSWORD BANKPROPENSITY_WORKER_RUNTIME_ROLE_PASSWORD
 printf 'Restricted PostgreSQL web and worker roles provisioned. Remove the admin DSN from all application services.\n'
