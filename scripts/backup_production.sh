@@ -8,6 +8,11 @@ umask 077
 : "${BANKPROPENSITY_OBJECT_STORAGE_BUCKET:?Set BANKPROPENSITY_OBJECT_STORAGE_BUCKET}"
 : "${BANKPROPENSITY_BACKUP_DIR:?Set BANKPROPENSITY_BACKUP_DIR}"
 : "${BANKPROPENSITY_BACKUP_AGE_RECIPIENT:?Set an age recipient for encrypting backup artifacts}"
+: "${BANKPROPENSITY_BACKUP_QUIESCED:?Pause web writes and workers, then set BANKPROPENSITY_BACKUP_QUIESCED=1}"
+[[ "$BANKPROPENSITY_BACKUP_QUIESCED" == "1" ]] || {
+  echo "Refusing a cross-system backup while application writes may still be active." >&2
+  exit 1
+}
 
 for command in pg_dump tar sha256sum realpath date age aws mktemp; do
   command -v "$command" >/dev/null 2>&1 || {
