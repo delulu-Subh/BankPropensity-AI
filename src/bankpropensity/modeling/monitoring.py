@@ -54,9 +54,13 @@ def build_feature_reference(
                     "counts": [int(finite.size), 0, missing_count],
                 }
                 continue
-            edges = np.concatenate(
-                ([-np.inf], unique_edges[1:-1], [np.inf])
-            ).astype(float)
+            if unique_edges.size == 2:
+                midpoint = float(np.mean(unique_edges))
+                edges = np.asarray([-np.inf, midpoint, np.inf], dtype=float)
+            else:
+                edges = np.concatenate(
+                    ([-np.inf], unique_edges[1:-1], [np.inf])
+                ).astype(float)
             counts = np.histogram(finite, bins=edges)[0].astype(int).tolist()
             counts.append(missing_count)
             reference[name] = {
