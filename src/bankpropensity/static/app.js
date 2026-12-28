@@ -343,6 +343,9 @@
   }
 
   if (sidebarToggle && appLayout) {
+    const initiallyMobile = window.matchMedia("(max-width: 900px)").matches;
+    sidebarToggle.setAttribute("aria-expanded", initiallyMobile ? "false" : "true");
+    sidebarToggle.setAttribute("aria-label", initiallyMobile ? "Open workspace navigation" : "Collapse workspace navigation");
     sidebarToggle.addEventListener("click", function () {
       const isMobile = window.matchMedia("(max-width: 900px)").matches;
       if (isMobile) {
