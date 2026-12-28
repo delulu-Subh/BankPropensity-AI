@@ -3,6 +3,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+import pytest
 from openpyxl import load_workbook
 
 from bankpropensity.modeling.explain import explain_record
