@@ -133,6 +133,7 @@ def test_postgres_50k_bank_marketing_training_prediction_and_batch_scoring(tmp_p
     signing_key = "pg-50k-e2e-signing-key-0123456789"
     encryption_key = "pg-50k-e2e-storage-key-0123456789"
     organization_id = None
+    user_id = None
     app = None
     store = None
 
@@ -149,6 +150,7 @@ def test_postgres_50k_bank_marketing_training_prediction_and_batch_scoring(tmp_p
             display_name="CI 50K Owner",
             role="owner",
         )
+        user_id = str(user["id"])
 
         app = create_app(
             {
@@ -189,7 +191,7 @@ def test_postgres_50k_bank_marketing_training_prediction_and_batch_scoring(tmp_p
         profile_response = client.get(dataset_url)
         assert profile_response.status_code == 200
         profile_html = profile_response.get_data(as_text=True)
-        assert 'data-recommended-target="' in profile_html
+        assert "AUTOMATED ML ASSESSMENT" in profile_html
         assert "month" in profile_html.lower()
 
         predictors = [
@@ -250,7 +252,6 @@ def test_postgres_50k_bank_marketing_training_prediction_and_batch_scoring(tmp_p
             run_id, organization_id=organization_id, require_signature=True
         )
         assert bundle["champion_name"] in bundle["estimators"]
-        assert len(bundle["split"]["test_rows"] if isinstance(bundle["split"]["test_rows"], list) else []) == 0 if False else True
         assert "age" not in bundle["input_columns"]
         assert "marital" not in bundle["input_columns"]
         assert "duration" not in bundle["input_columns"]
@@ -322,9 +323,8 @@ def test_postgres_50k_bank_marketing_training_prediction_and_batch_scoring(tmp_p
                 session.execute(
                     "DELETE FROM memberships WHERE organization_id = ?", (organization_id,)
                 )
-                session.execute("DELETE FROM users WHERE id = ?", (
-                    user["id"] if "user" in locals() else "",
-                ))
+                if user_id:
+                    session.execute("DELETE FROM users WHERE id = ?", (user_id,))
                 session.execute(
                     "DELETE FROM organizations WHERE id = ?", (organization_id,)
                 )
