@@ -84,6 +84,7 @@ from bankpropensity.modeling.exports import metrics_xlsx_bytes
 from bankpropensity.modeling.trainer import score_frame
 from bankpropensity.reporting import build_decision_report
 from bankpropensity.storage import Storage, new_id, validate_id
+from bankpropensity.worker_health import worker_heartbeat_is_fresh
 
 bp = Blueprint("main", __name__)
 PAGE_SIZE = 20
@@ -509,6 +510,11 @@ def readiness():
     except Exception:
         current_app.logger.exception("Database readiness check failed.")
         checks["database"] = "unavailable"
+
+    if current_app.config.get("REQUIRE_WORKER_HEARTBEAT", False):
+        checks["worker"] = (
+            "ok" if worker_heartbeat_is_fresh(max_age_seconds=90) else "stale_or_missing"
+        )
 
     rate_uri = str(current_app.config.get("RATELIMIT_STORAGE_URI", ""))
     if rate_uri.startswith(("redis://", "rediss://")):
@@ -1963,6 +1969,8 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         LOCAL_AUTO_AUTH=environment == "development",
         GUEST_ACCESS_ENABLED=os.environ.get("BANKPROPENSITY_GUEST_ACCESS", "0") == "1",
         GUEST_ACTIVITY_TOUCH_INTERVAL_SECONDS=300,
+        REQUIRE_WORKER_HEARTBEAT=os.environ.get("BANKPROPENSITY_REQUIRE_WORKER_HEARTBEAT", "0") == "1",
+        REQUIRE_FEATURE_AVAILABILITY_ATTESTATION=environment in {"production", "demo"},
         DATABASE_POOL_REQUIRED=environment == "production",
     )
     if test_config:
