@@ -5,6 +5,7 @@ import pandas as pd
 import pytest
 
 
+ 
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 
@@ -71,6 +72,17 @@ def test_ambiguous_numeric_dates_are_not_silently_reinterpreted():
     assert dates.date_value_to_epoch_days("2024/01/31") == pytest.approx(
         _days(january_31)
     )
+
+
+
+def test_month_labels_remain_categories_but_month_year_is_a_date():
+    from bankpropensity.data import column_detection, dates
+
+    month_labels = pd.Series(["Jan", "Feb", "Mar", "Apr"], dtype="object")
+    assert not column_detection.is_date_like(month_labels, "month")
+    assert np.isnan(dates.date_value_to_epoch_days("Jan"))
+    assert np.isfinite(dates.date_value_to_epoch_days("Jan 2024"))
+
 
 
 def test_numeric_looking_text_columns_are_not_inferred_as_dates():
