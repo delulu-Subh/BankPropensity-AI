@@ -44,6 +44,33 @@
   {% if lineage.get('dataset_sha256') %}<p>Training dataset SHA-256: <code>{{ lineage.dataset_sha256 }}</code></p>{% endif %}
 </section>
 {% endif %}
+{% if model_row.get('is_promoted') %}
+<section class="notice" aria-label="Workspace champion">
+  <b>Current workspace champion</b>
+  <p>This model is the model promoted for this workspace.</p>
+</section>
+{% endif %}
+{% if can('promote_model') and model_row.get('status') == 'succeeded' %}
+<section class="panel">
+  <div class="panel-heading">
+    <div>
+      <p class="eyebrow">MODEL GOVERNANCE</p>
+      <h2>Workspace champion promotion</h2>
+      <p class="panel-subtitle">Promotion changes the workspace champion reference. It does not retrain or modify the signed artifact.</p>
+    </div>
+  </div>
+  <form method="post" class="inline-form" action="{{ url_for('main.set_model_promotion', run_id=run_id) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {% if model_row.get('is_promoted') %}
+      <input type="hidden" name="action" value="withdraw">
+      <button type="submit" class="button secondary">Withdraw promotion</button>
+    {% else %}
+      <input type="hidden" name="action" value="promote">
+      <button type="submit" class="button primary">Promote as workspace champion</button>
+    {% endif %}
+  </form>
+</section>
+{% endif %}
 {% set model_task = bundle.get('task_type', 'binary_classification') %}
 {% if model_task == 'binary_classification' %}
 <section class="champion-card">
