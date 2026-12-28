@@ -810,6 +810,59 @@ def test_transient_training_failure_is_requeued_then_succeeds(tmp_path, monkeypa
     assert calls["count"] == 2
 
 
+def test_ambiguous_selected_target_runs_leakage_scan_before_job_queue(tmp_path):
+    import numpy as np
+    import pandas as pd
+
+    app, _org, _user = _make_app_and_user(tmp_path, csrf_enabled=False)
+    client = _login(app.test_client())
+    rng = np.random.default_rng(412)
+    rows = 1200
+    default = np.where(rng.random(rows) < 0.08, "yes", "no")
+    frame = pd.DataFrame(
+        {
+            "default": default,
+            "default_copy": default.copy(),
+            "y": np.where(rng.random(rows) < 0.13, "yes", "no"),
+            "balance": rng.normal(1200, 450, rows),
+        }
+    )
+    uploaded = client.post(
+        "/datasets/upload",
+        data={
+            "file": (
+                BytesIO(frame.to_csv(index=False).encode("utf-8")),
+                "ambiguous-targets.csv",
+            )
+        },
+        content_type="multipart/form-data",
+    )
+    assert uploaded.status_code == 302
+    dataset_id = uploaded.headers["Location"].rstrip("/").split("/")[-1]
+
+    with app.extensions["db"].transaction() as session:
+        dataset = session.fetchone("SELECT metadata FROM datasets WHERE id = ?", (dataset_id,))
+    profile = json.loads(dataset["metadata"])["profile"]["automl"]
+    assert profile["problem_type"] == "undetermined"
+
+    queued = client.post(
+        f"/datasets/{dataset_id}/train",
+        data={
+            "target_column": "default",
+            "positive_label": "yes",
+            "test_size": "0.2",
+            "scratch_epochs": "200",
+            "rf_estimators": "25",
+        },
+    )
+    assert queued.status_code == 302, queued.get_data(as_text=True)
+    job_id = queued.headers["Location"].rstrip("/").split("/")[-1]
+    with app.extensions["db"].transaction() as session:
+        job = session.fetchone("SELECT payload FROM jobs WHERE id = ?", (job_id,))
+    payload = json.loads(job["payload"])
+    assert "default_copy" in payload["exclude_columns"]
+
+
 def test_batch_export_retry_reuses_same_export_key(tmp_path, monkeypatch):
     app, _org, _user = _make_app_and_user(tmp_path, csrf_enabled=False)
     client = _login(app.test_client())
