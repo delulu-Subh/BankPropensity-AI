@@ -7,12 +7,23 @@ import re
 import numpy as np
 import pandas as pd
 
+_SENSITIVE_NAME_PATTERN = re.compile(
+    r"(?:^|[_\\W])(age|gender|sex|race|ethnicity|religion|caste|disability|"
+    r"nationality|marital|pregnancy|health)(?:$|[_\\W])",
+    re.IGNORECASE,
+)
+
 _IDENTIFIER_NAME_PATTERN = re.compile(
     r"(?:^id$|(?:^|[_\W])(?:id|uuid|guid|identifier|key)(?:$|[_\W])|"
     r"(?:customer|client|account|record|row|serial|transaction|reference)"
     r"(?:id|[_\W]*(?:number|no))$)",
     re.IGNORECASE,
 )
+
+
+def is_sensitive_like(column_name: str) -> bool:
+    """Identify explicitly named sensitive/protected attributes for governance defaults."""
+    return bool(_SENSITIVE_NAME_PATTERN.search(str(column_name)))
 
 
 def is_date_like(series: pd.Series, column_name: str) -> bool:
