@@ -366,6 +366,8 @@
   });
 
   window.addEventListener("resize", function () {
-    if (!window.matchMedia("(max-width: 900px)").matches) closeWorkspaceSidebar();
+    const isMobile = window.matchMedia("(max-width: 900px)").matches;
+    if (isMobile && appLayout) appLayout.classList.remove("sidebar-collapsed");
+    else closeWorkspaceSidebar();
   });
 }());
