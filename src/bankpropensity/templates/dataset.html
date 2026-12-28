@@ -182,12 +182,12 @@
         <small id="test-hint">Validation data is split separately for threshold and champion selection.</small>
       </label>
       <label for="scratch-epochs">Scratch model epochs (200–10,000)
-        <input id="scratch-epochs" type="number" name="scratch_epochs" min="200" max="10000" step="100" value="{{ form_values.get('scratch_epochs', '300') }}" required>
+        <input id="scratch-epochs" type="number" name="scratch_epochs" min="200" max="10000" step="100" value="{{ form_values.get('scratch_epochs', '200') }}" required>
       </label>
       <label for="rf-estimators">Random forest trees (25–500)
-        <input id="rf-estimators" type="number" name="rf_estimators" min="25" max="500" step="25" value="{{ form_values.get('rf_estimators', '50') }}" required>
+        <input id="rf-estimators" type="number" name="rf_estimators" min="25" max="500" step="25" value="{{ form_values.get('rf_estimators', '25') }}" required>
       </label>
-      <div class="form-note"><b>Adaptive performance settings</b><span>Large datasets use a stratified fit sample (up to 15,000 training rows), while validation and test partitions remain complete. Smaller datasets cap the scratch model at 800 epochs and the forest at 100 trees; large-data runs cap them at 300 epochs and 50 trees; the actual fit size and settings are shown in the evaluation report.</span></div>
+      <div class="form-note"><b>Adaptive performance settings</b><span>Large datasets use a stratified fit sample (up to 8,000 training rows), while validation and test partitions remain complete. Smaller datasets cap the scratch model at 500 epochs and the forest at 50 trees; large-data runs cap them at 200 epochs and 25 trees; the actual fit size and settings are shown in the evaluation report.</span></div>
       <div class="form-note"><b>Models included</b><span>NumPy logistic regression · scikit-learn logistic regression · random forest.</span></div>
       <div class="form-actions full"><button class="button primary" type="submit">Queue training job →</button></div>
     </form>
