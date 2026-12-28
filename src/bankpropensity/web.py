@@ -1207,7 +1207,7 @@ def train_dataset(dataset_id: str):
         recommended_target = (
             automl_assessment.get("recommended_target")
             if automl_assessment.get("problem_type") == "binary_classification"
-            else _recommended_target(target_options)
+            else None
         )
         if recommended_target and target_column != recommended_target and not confirm_alt:
             flash(
