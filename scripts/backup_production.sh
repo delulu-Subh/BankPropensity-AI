@@ -38,8 +38,13 @@ object_prefix="${BANKPROPENSITY_OBJECT_STORAGE_PREFIX:-bankpropensity}"
 object_prefix="${object_prefix#/}"
 object_prefix="${object_prefix%/}"
 source="s3://${BANKPROPENSITY_OBJECT_STORAGE_BUCKET}/${object_prefix}"
+aws_args=()
+if [[ -n "${BANKPROPENSITY_OBJECT_STORAGE_ENDPOINT_URL:-}" ]]; then
+  aws_args+=(--endpoint-url "$BANKPROPENSITY_OBJECT_STORAGE_ENDPOINT_URL")
+fi
+export AWS_DEFAULT_REGION="${BANKPROPENSITY_OBJECT_STORAGE_REGION:-${AWS_REGION:-ap-southeast-1}}"
 mkdir -m 0700 "$work/object-storage"
-aws s3 sync "$source/" "$work/object-storage/" --only-show-errors
+aws s3 sync "${aws_args[@]}" --only-show-errors "$source/" "$work/object-storage/"
 
 pg_dump --format=custom --no-owner --no-acl \
   --file="$work/database.dump" "$BANKPROPENSITY_DATABASE_URL"
