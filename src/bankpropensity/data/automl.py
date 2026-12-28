@@ -14,10 +14,14 @@ _CLASSIFICATION_TARGET_NAMES = {
     "subscriptionstatus",
     "churn",
     "churned",
+    "ischurned",
+    "churnflag",
     "churnstatus",
     "attrition",
     "attrited",
     "converted",
+    "isconverted",
+    "conversionflag",
     "conversion",
     "conversionstatus",
     "response",
@@ -30,6 +34,8 @@ _CLASSIFICATION_TARGET_NAMES = {
     "deposit",
     "default",
     "defaulted",
+    "isdefault",
+    "defaultflag",
     "fraud",
     "purchased",
     "purchase",
@@ -255,7 +261,6 @@ def build_automl_assessment(
         if (
             pd.api.types.is_numeric_dtype(series.dtype)
             and unique_count >= 10
-            and float(item.get("unique_pct", 100.0)) < 98.0
         ):
             name_score = _target_name_score(name, "regression")
             if name_score:
@@ -367,17 +372,21 @@ def build_automl_assessment(
     if supported:
         model_recommendations = [
             {
-                "name": "Logistic Regression",
-                "reason": "Fast, interpretable baseline for estimating additive relationships.",
+                "name": "Logistic Regression (from scratch)",
+                "reason": "Fast baseline that exposes the optimisation process and coefficients.",
+            },
+            {
+                "name": "Logistic Regression (reference)",
+                "reason": "Established linear benchmark for a stable, interpretable comparison.",
             },
             {
                 "name": "Random Forest",
-                "reason": "Non-linear challenger that can capture interactions between fields.",
+                "reason": "Non-linear challenger that can capture feature interactions.",
             },
             {
                 "name": "Validation-based champion",
                 "reason": (
-                    "Compare candidates on the validation partition; keep the held-out test "
+                    "Compare candidates on validation metrics; reserve the held-out test "
                     "partition for final reporting."
                 ),
             },
@@ -404,7 +413,10 @@ def build_automl_assessment(
                 "Large datasets use a stratified fit sample; validation and test rows remain "
                 "separate and complete."
                 if large_dataset
-                else "The current workflow fits all eligible training rows, subject to resource caps."
+                else (
+                    "The current workflow fits all eligible training rows, "
+                    "subject to resource caps."
+                )
             ),
         },
     }
