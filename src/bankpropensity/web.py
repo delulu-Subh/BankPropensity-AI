@@ -127,6 +127,9 @@ def _storage() -> Storage:
             current_app.config["DATA_ROOT"],
             signing_key=current_app.config["ARTIFACT_SIGNING_KEY"],
             encryption_key=current_app.config["STORAGE_ENCRYPTION_KEY"],
+            object_storage_required=(
+                current_app.config.get("ENVIRONMENT") == "production" and not current_app.testing
+            ),
         )
     return g.storage
 
@@ -515,6 +518,13 @@ def readiness():
         checks["worker"] = (
             "ok" if worker_heartbeat_is_fresh(max_age_seconds=90) else "stale_or_missing"
         )
+
+    if current_app.config.get("ENVIRONMENT") == "production":
+        try:
+            checks["object_storage"] = "ok" if _storage().check_object_storage() else "unavailable"
+        except Exception:
+            current_app.logger.exception("Object-storage readiness check failed.")
+            checks["object_storage"] = "unavailable"
 
     rate_uri = str(current_app.config.get("RATELIMIT_STORAGE_URI", ""))
     if rate_uri.startswith(("redis://", "rediss://")):
@@ -1675,7 +1685,7 @@ def batch_score(run_id: str):
             )
             if job.get("deduplicated") and staged_path is not None:
                 try:
-                    staged_path.unlink(missing_ok=True)
+                    _storage().delete_secure_file(staged_path)
                 except OSError:
                     current_app.logger.warning("Could not remove duplicate staged batch file.")
             staged_path = None
@@ -1685,7 +1695,7 @@ def batch_score(run_id: str):
             return redirect(url_for("main.job_detail", job_id=job["id"]))
         except (DatasetReadError, ValueError, TypeError, IdempotencyConflictError) as exc:
             if staged_path is not None:
-                staged_path.unlink(missing_ok=True)
+                _storage().delete_secure_file(staged_path)
             flash(f"Batch scoring failed: {exc}", "error")
             return (
                 render_template(
