@@ -16,8 +16,6 @@ from urllib.parse import unquote, urlparse
 
 import pandas as pd
 
-import pandas as pd
-
 from flask import (
     Blueprint,
     Flask,
