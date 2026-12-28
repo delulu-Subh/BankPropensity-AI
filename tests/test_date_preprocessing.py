@@ -4,13 +4,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from bankpropensity.data.column_detection import infer_date_columns, is_date_like
-from bankpropensity.data.dates import date_value_to_epoch_days, epoch_days_to_iso
-from bankpropensity.modeling.preprocessing import (
-    normalize_input_features,
-    reference_values,
-    _date_to_days,
-)
+from bankpropensity.data import column_detection, dates, profiling
+from bankpropensity.modeling import preprocessing
 
 
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
@@ -34,7 +29,7 @@ def _days(value: datetime) -> float:
     ],
 )
 def test_date_parser_supports_common_and_ancient_dates(value, expected):
-    assert date_value_to_epoch_days(value) == pytest.approx(_days(expected))
+    assert dates.date_value_to_epoch_days(value) == pytest.approx(_days(expected))
 
 
 @pytest.mark.parametrize(
@@ -48,18 +43,18 @@ def test_date_parser_supports_common_and_ancient_dates(value, expected):
 )
 def test_date_parser_detects_unix_timestamp_units(value, seconds):
     expected = EPOCH + timedelta(seconds=seconds)
-    assert date_value_to_epoch_days(value) == pytest.approx(_days(expected))
+    assert dates.date_value_to_epoch_days(value) == pytest.approx(_days(expected))
 
 
 def test_date_parser_supports_excel_serials_and_ambiguous_small_numbers():
     expected = datetime(2023, 10, 1, tzinfo=timezone.utc)
-    assert date_value_to_epoch_days(45200) == pytest.approx(_days(expected))
-    assert np.isnan(date_value_to_epoch_days(42))
+    assert dates.date_value_to_epoch_days(45200) == pytest.approx(_days(expected))
+    assert np.isnan(dates.date_value_to_epoch_days(42))
 
 
 def test_date_parser_returns_nan_for_invalid_and_out_of_range_values():
     for value in ("not a date", "", "2024-02-30", 1e30):
-        assert np.isnan(date_value_to_epoch_days(value))
+        assert np.isnan(dates.date_value_to_epoch_days(value))
 
 
 def test_date_to_days_handles_mixed_values_without_datetime64_assignment():
@@ -70,7 +65,7 @@ def test_date_to_days_handles_mixed_values_without_datetime64_assignment():
         dtype="object",
     )
 
-    result = _date_to_days(values)
+    result = preprocessing._date_to_days(values)
 
     assert result.index.tolist() == index
     assert result.dtype == float
@@ -83,7 +78,7 @@ def test_date_to_days_handles_mixed_values_without_datetime64_assignment():
 
 def test_date_to_days_accepts_numeric_yyyymmdd_and_mixed_epoch_units():
     values = pd.Series([20240131, 45200, 1_700_000_000, 42], dtype="int64")
-    result = _date_to_days(values)
+    result = preprocessing._date_to_days(values)
 
     assert result.iloc[0] == pytest.approx(_days(datetime(2024, 1, 31, tzinfo=timezone.utc)))
     assert result.iloc[1] == pytest.approx(_days(datetime(2023, 10, 1, tzinfo=timezone.utc)))
@@ -99,15 +94,15 @@ def test_date_detection_uses_python_datetime_not_pandas_nanosecond_parser():
         }
     )
 
-    assert is_date_like(frame["event_time"], "event_time")
-    assert infer_date_columns(frame) == ["event_time"]
+    assert column_detection.is_date_like(frame["event_time"], "event_time")
+    assert column_detection.infer_date_columns(frame) == ["event_time"]
 
 
 def test_reference_date_formatting_supports_years_outside_pandas_ns_range():
-    epoch_days = date_value_to_epoch_days("0001-08-01")
+    epoch_days = dates.date_value_to_epoch_days("0001-08-01")
 
-    assert epoch_days_to_iso(epoch_days) == "0001-08-01"
-    assert reference_values(
+    assert dates.epoch_days_to_iso(epoch_days) == "0001-08-01"
+    assert preprocessing.reference_values(
         pd.DataFrame({"event_date": [epoch_days, epoch_days]}),
         date_columns=["event_date"],
     ) == {"event_date": "0001-08-01"}
@@ -118,7 +113,7 @@ def test_normalization_exposes_invalid_date_counts_without_exposing_values():
         {"event_date": ["2024-01-31", "not a date", None, "2024-02-01"]}
     )
 
-    normalized = normalize_input_features(
+    normalized = preprocessing.normalize_input_features(
         frame,
         numeric=["event_date"],
         categorical=[],
@@ -138,9 +133,7 @@ def test_normalization_exposes_invalid_date_counts_without_exposing_values():
 
 
 def test_dataset_profile_reports_invalid_date_values_without_sample_values():
-    from bankpropensity.data.profiling import profile_dataset
-
-    profile = profile_dataset(
+    profile = profiling.profile_dataset(
         pd.DataFrame(
             {
                 "event_date": [
@@ -165,11 +158,7 @@ def test_dataset_profile_reports_invalid_date_values_without_sample_values():
 
 
 def test_datetime_parser_rejects_timezone_conversion_overflow():
-    from datetime import timedelta
-
-    from bankpropensity.data.dates import datetime_to_epoch_days
-
     extreme_offset = timezone(timedelta(hours=14))
     value = datetime(1, 1, 1, tzinfo=extreme_offset)
 
-    assert np.isnan(datetime_to_epoch_days(value))
+    assert np.isnan(dates.datetime_to_epoch_days(value))
