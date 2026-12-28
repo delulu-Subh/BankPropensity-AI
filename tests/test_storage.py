@@ -235,6 +235,7 @@ def test_s3_object_storage_encrypts_and_rehydrates_complete_resources(
     import types
 
     objects = {}
+    delete_failures = {"enabled": False}
 
     class FakePaginator:
         def paginate(self, *, Bucket, Prefix):
@@ -261,8 +262,16 @@ def test_s3_object_storage_encrypts_and_rehydrates_complete_resources(
             return FakePaginator()
 
         def delete_objects(self, *, Bucket, Delete):
+            if delete_failures["enabled"]:
+                return {
+                    "Errors": [
+                        {"Key": item["Key"], "Code": "AccessDenied"}
+                        for item in Delete["Objects"]
+                    ]
+                }
             for item in Delete["Objects"]:
                 objects.pop(item["Key"], None)
+            return {"Deleted": Delete["Objects"]}
 
         def delete_object(self, *, Bucket, Key):
             objects.pop(Key, None)
@@ -339,6 +348,17 @@ def test_s3_object_storage_encrypts_and_rehydrates_complete_resources(
     assert store.model_metadata(run_id)["private_marker"] == private_marker
     assert store.load_export(export_id, ".csv") == export_bytes
 
+    # S3 can return HTTP 200 with per-object deletion errors. Do not remove
+    # the local copy or report cleanup as complete in that case.
+    dataset_directory = store.dataset_dir(dataset_id)
+    delete_failures["enabled"] = True
+    with pytest.raises(ArtifactIntegrityError, match="failed deletions"):
+        store.delete_dataset_files(dataset_id)
+    assert dataset_directory.is_dir()
+    assert any(key.startswith(f"unit-tests/bankpropensity/datasets/{dataset_id}/") for key in objects)
+
+    # A retry after permissions recover must remove the remaining remote and local data.
+    delete_failures["enabled"] = False
     store.delete_dataset_files(dataset_id)
     store.delete_model_files(run_id)
     store.delete_export_file(export_id, ".csv")
