@@ -14,7 +14,7 @@ from bankpropensity.data.column_detection import (
     infer_date_columns,
     infer_identifier_columns,
 )
-from bankpropensity.data.dates import date_value_to_epoch_days
+from bankpropensity.data.dates import date_value_to_epoch_days, is_ambiguous_date_value
 
 SENSITIVE_PATTERN = re.compile(
     r"(?:^|[_\W])(age|gender|sex|race|ethnicity|religion|caste|disability|"
@@ -140,20 +140,27 @@ def _build_observations(
         )
     date_parse_issues = [
         item for item in columns
-        if int(item.get("date_parse", {}).get("invalid", 0)) > 0
+        if (
+            int(item.get("date_parse", {}).get("invalid", 0)) > 0
+            or int(item.get("date_parse", {}).get("ambiguous", 0)) > 0
+        )
     ]
     if date_parse_issues:
         details = ", ".join(
-            f"{item['name']} ({item['date_parse']['invalid']:,} invalid)"
+            (
+                f"{item['name']} ({item['date_parse']['invalid']:,} invalid, "
+                f"{item['date_parse']['ambiguous']:,} ambiguous)"
+            )
             for item in date_parse_issues[:4]
         )
         observations.append(
             {
                 "severity": "warning",
-                "title": "Some date values could not be interpreted",
+                "title": "Date parsing needs review",
                 "detail": (
-                    f"Review date fields with invalid values: {details}. "
-                    "Unparseable values are treated as missing during training."
+                    f"Review date fields with invalid or ambiguous values: {details}. "
+                    "Invalid values are treated as missing. Ambiguous numeric dates use "
+                    "a month-first fallback and should be checked against the source locale."
                 ),
             }
         )
@@ -260,9 +267,11 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
             non_missing_dates = series.loc[series.notna()]
             parsed_dates = non_missing_dates.map(date_value_to_epoch_days)
             invalid_date_count = int(parsed_dates.isna().sum())
+            ambiguous_date_count = int(non_missing_dates.map(is_ambiguous_date_value).sum())
             item["date_parse"] = {
                 "valid": int(len(parsed_dates) - invalid_date_count),
                 "invalid": invalid_date_count,
+                "ambiguous": ambiguous_date_count,
             }
             if invalid_date_count:
                 warnings.append(
@@ -270,12 +279,22 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
                     "that could not be parsed as dates. They will be treated as missing "
                     "during modelling."
                 )
+            if ambiguous_date_count:
+                warnings.append(
+                    f"'{column_name}' contains {ambiguous_date_count:,} ambiguous numeric "
+                    "dates. They were interpreted month-first; verify the source locale "
+                    "before relying on temporal analysis."
+                )
 
         if column in boolean_columns:
-            item["summary"] = {
-                "true_count": int((series == True).sum()),  # noqa: E712
-                "false_count": int((series == False).sum()),  # noqa: E712
-            }
+            item["summary"] = (
+                None
+                if sensitive_field or identifier_field
+                else {
+                    "true_count": int((series == True).sum()),  # noqa: E712
+                    "false_count": int((series == False).sum()),  # noqa: E712
+                }
+            )
         elif column in numeric_columns:
             if sensitive_field or identifier_field:
                 # Suppress even aggregates for sensitive/identifier-like fields.
