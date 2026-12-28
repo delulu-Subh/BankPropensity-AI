@@ -2076,3 +2076,30 @@ body.app-shell {
     transition-duration: .01ms !important;
   }
 }
+
+
+/* Sidebar collapse and compact topbar actions. */
+.app-layout.sidebar-collapsed .app-sidebar {
+  transform: translateX(-105%);
+}
+.app-layout.sidebar-collapsed .app-main.has-sidebar {
+  margin-left: 0;
+}
+.app-layout.sidebar-collapsed .sidebar-toggle {
+  border-color: var(--bp-line-strong);
+  background: rgba(157, 205, 247, .1);
+}
+.app-shell .app-topbar .button {
+  min-height: 37px;
+  padding: 0 13px;
+  font-size: 10px;
+}
+.app-content .success {
+  color: var(--bp-success);
+}
+@media (min-width: 901px) {
+  .app-sidebar,
+  .app-main.has-sidebar {
+    transition: transform .22s ease, margin-left .22s ease;
+  }
+}
