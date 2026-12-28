@@ -310,11 +310,189 @@ def _feature_export_rows(bundle: dict[str, Any]) -> list[dict[str, Any]]:
     return rows
 
 
+def _multitask_metrics_xlsx_bytes(
+    bundle: dict[str, Any], metadata: dict[str, Any]
+) -> bytes:
+    task_type = str(bundle.get("task_type"))
+    multiclass = task_type == "multiclass_classification"
+    if multiclass:
+        columns = [
+            ("model", "Model"),
+            ("accuracy", "Accuracy"),
+            ("balanced_accuracy", "Balanced accuracy"),
+            ("macro_precision", "Macro precision"),
+            ("macro_recall", "Macro recall"),
+            ("macro_f1", "Macro F1"),
+            ("weighted_f1", "Weighted F1"),
+            ("macro_roc_auc_ovr", "Macro ROC-AUC (OvR)"),
+            ("log_loss", "Log loss"),
+        ]
+        title = "Multiclass classification — held-out test metrics"
+        note = (
+            "Metrics are calculated on the held-out test partition. Model selection uses "
+            "validation macro F1 and balanced accuracy; no binary threshold is applied."
+        )
+    else:
+        columns = [
+            ("model", "Model"),
+            ("mae", "Mean absolute error"),
+            ("rmse", "Root mean squared error"),
+            ("median_absolute_error", "Median absolute error"),
+            ("r2", "R-squared"),
+            ("mape_pct", "MAPE (%)"),
+        ]
+        title = "Regression — held-out test metrics"
+        note = (
+            "Metrics are calculated on the held-out test partition. Model selection uses "
+            "validation RMSE, with MAE and R-squared as tie-breakers."
+        )
+    rows = []
+    for model_name, metrics in bundle.get("test_metrics", {}).items():
+        row = {"model": model_name}
+        row.update({key: metrics.get(key) for key, _label in columns if key != "model"})
+        rows.append({label: row.get(key) for key, label in columns})
+    metric_frame = _safe_export_frame(
+        pd.DataFrame(rows, columns=[label for _key, label in columns])
+    )
+
+    output = BytesIO()
+    with pd.ExcelWriter(output, engine="openpyxl") as writer:
+        metric_frame.to_excel(writer, sheet_name="Test metrics", index=False, startrow=13)
+        sheet = writer.sheets["Test metrics"]
+        _write_title(sheet, "BankPropensity AI — Task-aware model workbook", note, len(columns))
+        split = bundle.get("split", {})
+        sizes = " / ".join(
+            f"{int(split.get(key, 0)):,}"
+            for key in ("train_rows", "validation_rows", "test_rows")
+        )
+        metadata_rows = [
+            ("Dataset", metadata.get("filename", "Uploaded dataset")),
+            ("Task type", task_type.replace("_", " ").title()),
+            ("Target column", bundle.get("target_column", "Not recorded")),
+            ("Champion", bundle.get("champion_name", "Not recorded")),
+            ("Train / validation / test rows", sizes),
+        ]
+        if multiclass:
+            metadata_rows.append(
+                ("Target classes", ", ".join(bundle.get("target_classes", [])))
+            )
+        else:
+            summary = bundle.get("target_counts", {})
+            metadata_rows.append(
+                (
+                    "Target range",
+                    f"{summary.get('min', 'N/A')} to {summary.get('max', 'N/A')}",
+                )
+            )
+        _write_metadata_block(sheet, metadata_rows, start_row=4, value_span=3)
+        _write_note(sheet, 12, note, len(columns))
+        _style_table(
+            sheet,
+            header_row=14,
+            last_row=14 + len(metric_frame),
+            widths=[36] + [20] * (len(columns) - 1),
+            number_formats={
+                index: "0.0000"
+                for index in range(2, len(columns) + 1)
+            },
+            table_name="TaskTestMetricsTable",
+            freeze_cell="B15",
+        )
+
+        feature_rows = _feature_export_rows(bundle)
+        feature_frame = _safe_export_frame(
+            pd.DataFrame(
+                feature_rows,
+                columns=[
+                    "Model",
+                    "Feature",
+                    "Grouped importance",
+                    "Share of model importance (%)",
+                    "Signed coefficient (standardized)",
+                    "Direction / interpretation",
+                ],
+            )
+        )
+        feature_frame.to_excel(
+            writer, sheet_name="Feature importance", index=False, startrow=6
+        )
+        feature_sheet = writer.sheets["Feature importance"]
+        _write_title(
+            feature_sheet,
+            "Grouped feature importance",
+            "Importance is grouped by original predictor. These values describe model "
+            "reliance, not causal effects.",
+            6,
+        )
+        _style_table(
+            feature_sheet,
+            header_row=7,
+            last_row=7 + len(feature_frame),
+            widths=[36, 25, 20, 24, 27, 58],
+            number_formats={3: "0.0000", 4: '0.0"%"'},
+            table_name="TaskFeatureImportanceTable",
+            freeze_cell="B8",
+            wrap_columns={1, 2, 6},
+        )
+
+        distributions = []
+        for partition in ("train", "validation", "test"):
+            distribution = split.get(f"{partition}_target_distribution", {})
+            if multiclass:
+                for label, count in (distribution.get("counts") or {}).items():
+                    distributions.append(
+                        {
+                            "Partition": partition.title(),
+                            "Target class": label,
+                            "Rows": count,
+                            "Share (%)": 100.0
+                            * float((distribution.get("proportions") or {}).get(label, 0.0)),
+                        }
+                    )
+            else:
+                distributions.append(
+                    {
+                        "Partition": partition.title(),
+                        "Target class": "Numeric target",
+                        "Rows": distribution.get("count"),
+                        "Share (%)": None,
+                        "Mean": distribution.get("mean"),
+                        "Median": distribution.get("median"),
+                        "Minimum": distribution.get("min"),
+                        "Maximum": distribution.get("max"),
+                    }
+                )
+        distribution_frame = _safe_export_frame(pd.DataFrame(distributions))
+        distribution_frame.to_excel(
+            writer, sheet_name="Target distribution", index=False, startrow=6
+        )
+        distribution_sheet = writer.sheets["Target distribution"]
+        _write_title(
+            distribution_sheet,
+            "Target distribution by data partition",
+            "The split was created before preprocessing and model fitting. Test data was "
+            "not used to select the champion.",
+            max(4, len(distribution_frame.columns)),
+        )
+        _style_table(
+            distribution_sheet,
+            header_row=7,
+            last_row=7 + len(distribution_frame),
+            widths=[18, 28] + [18] * max(0, len(distribution_frame.columns) - 2),
+            number_formats={3: "0", 4: "0.0"},
+            table_name="TargetDistributionTable",
+            freeze_cell="B8",
+        )
+    return output.getvalue()
+
+
 def metrics_xlsx_bytes(
     bundle: dict[str, Any], metadata: dict[str, Any] | None = None
 ) -> bytes:
     """Export model metrics with readable layouts and explicit interpretation limits."""
     metadata = metadata or {}
+    if bundle.get("task_type", "binary_classification") != "binary_classification":
+        return _multitask_metrics_xlsx_bytes(bundle, metadata)
     output = BytesIO()
     with pd.ExcelWriter(output, engine="openpyxl") as writer:
         # Sheet 1: executive summary plus held-out model comparison.
