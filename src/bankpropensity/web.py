@@ -875,20 +875,38 @@ def _render_dataset_detail(
             target_options = []
     automl_assessment = profile.get("automl")
     if automl_assessment:
+        candidates = automl_assessment.get("target_candidates") or []
+        binary_classes = {
+            str(option["name"]): list(option.get("classes") or [])
+            for option in (target_options or [])
+        }
+        training_options = []
+        for candidate in candidates:
+            item = dict(candidate)
+            if item.get("task_type") == "binary_classification":
+                item["classes"] = item.get("classes") or binary_classes.get(
+                    str(item.get("name")), []
+                )
+            else:
+                item["classes"] = item.get("classes") or []
+            training_options.append(item)
         recommended_target = (
             automl_assessment.get("recommended_target")
             if automl_assessment.get("training_supported")
+            and automl_assessment.get("problem_type") == "binary_classification"
             else None
         )
     else:
         # Preserve the legacy heuristic for datasets profiled before AutoML metadata.
-        recommended_target = _recommended_target(target_options)
+        training_options = target_options or []
+        recommended_target = _recommended_target(target_options or [])
     return (
         render_template(
             "dataset.html",
             dataset_id=str(dataset_row["id"]),
             metadata=metadata,
-            target_options=target_options,
+            target_options=target_options or [],
+            training_options=training_options,
             recommended_target=recommended_target,
             form_values=form_values or {},
             idempotency_key=secrets.token_hex(16),
