@@ -7,6 +7,8 @@ import re
 import numpy as np
 import pandas as pd
 
+from bankpropensity.data.dates import parse_datetime_value
+
 _IDENTIFIER_NAME_PATTERN = re.compile(
     r"(?:^id$|(?:^|[_\W])(?:id|uuid|guid|identifier|key)(?:$|[_\W])|"
     r"(?:customer|client|account|record|row|serial|transaction|reference)"
@@ -16,7 +18,7 @@ _IDENTIFIER_NAME_PATTERN = re.compile(
 
 
 def is_date_like(series: pd.Series, column_name: str) -> bool:
-    """Identify date columns without treating arbitrary numeric measures as dates."""
+    """Identify date columns without forcing pandas nanosecond timestamp parsing."""
     if pd.api.types.is_datetime64_any_dtype(series.dtype):
         return True
 
@@ -28,17 +30,22 @@ def is_date_like(series: pd.Series, column_name: str) -> bool:
             re.IGNORECASE,
         )
     )
+    if name_suggests_date:
+        return True
     if pd.api.types.is_numeric_dtype(series.dtype):
-        return name_suggests_date
+        return False
 
     values = series.dropna()
     if values.empty or values.nunique(dropna=True) < 3:
-        return name_suggests_date
+        return False
 
     sample = values.astype(str).str.strip().head(256)
-    parsed = pd.to_datetime(sample, format="mixed", errors="coerce", utc=True)
-    parse_ratio = float(parsed.notna().mean()) if len(parsed) else 0.0
-    return name_suggests_date or parse_ratio >= 0.90
+    parse_ratio = (
+        float(sample.map(lambda value: parse_datetime_value(value) is not None).mean())
+        if len(sample)
+        else 0.0
+    )
+    return parse_ratio >= 0.90
 
 
 def infer_date_columns(frame: pd.DataFrame) -> list[str]:
