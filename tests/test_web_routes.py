@@ -187,6 +187,10 @@ def test_upload_train_predict_batch_and_exports(tmp_path):
     assert run_worker_loop(app.extensions["db"], store, once=True) == 1
     batch_json = client.get(f"/api/v1/jobs/{batch_job_id}").get_json()
     assert batch_json["status"] == "succeeded"
+    drift = batch_json["result"]["drift_report"]
+    assert drift["available"] is True
+    assert drift["rows_compared"] == 12
+    assert drift["feature_count"] > 0
     export_id = batch_json["result"]["export_id"]
     download = client.get(f"/exports/{export_id}")
     assert download.status_code == 200
@@ -421,22 +425,34 @@ def test_dataset_and_model_deletion_state_transitions_are_valid(tmp_path):
     _dataset_id, model_id = _upload_and_train_for_deletion(
         app, client, store, "delete-model.csv"
     )
+    assert client.post(
+        f"/models/{model_id}/promotion", data={"action": "promote"}
+    ).status_code == 302
     model_deleted = client.post(f"/models/{model_id}/delete")
     assert model_deleted.status_code == 302
     with app.extensions["db"].transaction() as session:
-        model = session.fetchone("SELECT status FROM model_runs WHERE id = ?", (model_id,))
+        model = session.fetchone(
+            "SELECT status, is_promoted FROM model_runs WHERE id = ?", (model_id,)
+        )
     assert model["status"] == "deleted"
+    assert not bool(model["is_promoted"])
 
     dataset_id_2, model_id_2 = _upload_and_train_for_deletion(
         app, client, store, "delete-dataset.csv"
     )
+    assert client.post(
+        f"/models/{model_id_2}/promotion", data={"action": "promote"}
+    ).status_code == 302
     dataset_deleted = client.post(f"/datasets/{dataset_id_2}/delete")
     assert dataset_deleted.status_code == 302
     with app.extensions["db"].transaction() as session:
         dataset = session.fetchone("SELECT status FROM datasets WHERE id = ?", (dataset_id_2,))
-        model = session.fetchone("SELECT status FROM model_runs WHERE id = ?", (model_id_2,))
+        model = session.fetchone(
+            "SELECT status, is_promoted FROM model_runs WHERE id = ?", (model_id_2,)
+        )
     assert dataset["status"] == "deleted"
     assert model["status"] == "deleted"
+    assert not bool(model["is_promoted"])
     assert not store.dataset_dir(dataset_id_2).exists()
     assert not store.model_dir(model_id_2).exists()
 
@@ -886,6 +902,9 @@ def test_workspace_model_promotion_is_exclusive_audited_and_withdrawable(tmp_pat
     assert first["promoted_by"] == user["id"]
     assert first["promoted_at"] is not None
     assert "WORKSPACE CHAMPION" in client.get("/models").get_data(as_text=True)
+    current_champion = client.get("/api/v1/models/promoted").get_json()
+    assert current_champion["model_run_id"] == model_a
+    assert current_champion["model_version"] == model_a
 
     _dataset_b, model_b = _upload_and_train_for_deletion(
         app, client, store, "promotion-b.csv"
@@ -894,6 +913,7 @@ def test_workspace_model_promotion_is_exclusive_audited_and_withdrawable(tmp_pat
         f"/models/{model_b}/promotion", data={"action": "promote"}
     )
     assert promoted_b.status_code == 302
+    assert client.get("/api/v1/models/promoted").get_json()["model_run_id"] == model_b
     with app.extensions["db"].transaction() as session:
         promoted = session.fetchall(
             "SELECT id FROM model_runs WHERE organization_id = ? AND is_promoted = 1",
@@ -917,6 +937,7 @@ def test_workspace_model_promotion_is_exclusive_audited_and_withdrawable(tmp_pat
             (org["id"],),
         )
     assert active == 0
+    assert client.get("/api/v1/models/promoted").status_code == 404
     assert [row["action"] for row in events] == [
         "model.promoted",
         "model.promoted",
