@@ -5,6 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from bankpropensity.data.column_detection import infer_date_columns, is_date_like
 from bankpropensity.modeling.preprocessing import (
     _date_to_days,
     normalize_input_features,
@@ -63,3 +64,31 @@ def test_date_to_days_preserves_epoch_and_excel_serial_units():
 
     excel_days = _date_to_days(pd.Series([45_292]))
     assert excel_days.iloc[0] == 19_723.0
+
+
+
+def test_month_names_are_categorical_not_ancient_dates():
+    months = pd.Series(
+        [
+            "jan", "feb", "mar", "apr", "may", "jun",
+            "jul", "aug", "sep", "oct", "nov", "dec",
+        ],
+        name="month",
+    )
+    frame = pd.DataFrame({"month": months})
+
+    assert not is_date_like(months, "month")
+    assert infer_date_columns(frame) == []
+
+
+def test_month_number_labels_remain_categorical_for_month_column():
+    months = pd.Series([f"{month:02d}" for month in range(1, 13)], name="month")
+    assert not is_date_like(months, "month")
+
+
+def test_calendar_dates_are_still_detected_as_dates():
+    dates = pd.Series(
+        ["2024-01-01", "2024-02-01", "2024-03-01"],
+        name="opened_at",
+    )
+    assert is_date_like(dates, "opened_at")
