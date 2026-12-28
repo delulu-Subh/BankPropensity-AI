@@ -118,7 +118,7 @@ class Storage:
         raw_prefix = os.environ.get(
             "BANKPROPENSITY_OBJECT_STORAGE_PREFIX", "bankpropensity"
         ).strip().strip("/")
-        if any(part in {"", ".", ".."} for part in raw_prefix.split("/")):
+        if raw_prefix and any(part in {"", ".", ".."} for part in raw_prefix.split("/")):
             raise ArtifactIntegrityError("Object-storage prefix contains an unsafe path component.")
         self.object_prefix = raw_prefix
         environment = os.environ.get("BANKPROPENSITY_ENV", "development").strip().lower()
@@ -222,7 +222,7 @@ class Storage:
         """Map a trusted local cache path to an opaque key below the configured prefix."""
         if not self.object_bucket:
             raise RuntimeError("Object storage is not configured.")
-        target = Path(path)
+        target = _assert_no_symlink_ancestors(Path(path))
         absolute = Path(os.path.abspath(target))
         try:
             relative = absolute.relative_to(self.root)
