@@ -612,6 +612,7 @@ def train_multitask_models(
         boolean_columns=boolean_columns,
         date_columns=date_columns,
     )
+    date_parse_diagnostics = X.attrs.get("date_parse_diagnostics", [])
 
     train_idx, validation_idx, test_idx = _split_indices(
         X,
@@ -840,6 +841,7 @@ def train_multitask_models(
         "categorical_columns": fitted_categorical,
         "boolean_columns": boolean_columns,
         "date_columns": date_columns,
+        "date_parse_diagnostics": date_parse_diagnostics,
         "target_column": target_column,
         "positive_label": None,
         "negative_label": None,
