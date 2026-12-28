@@ -1,0 +1,111 @@
+# Separate paid production topology. The existing render.yaml remains the free demo.
+# This Blueprint is intentionally a separate file and is not the default Render Blueprint.
+projects:
+  - name: bankpropensity-ai
+    environments:
+      - name: production
+        permissions:
+          protection: enabled
+        networking:
+          isolation: enabled
+        envVarGroups:
+          - name: bankpropensity-production-shared
+            envVars:
+              - key: BANKPROPENSITY_ENV
+                value: production
+              - key: BANKPROPENSITY_GUEST_ACCESS
+                value: "0"
+              - key: BANKPROPENSITY_COOKIE_SECURE
+                value: "1"
+              - key: BANKPROPENSITY_TRUSTED_PROXIES
+                value: "1"
+              - key: BANKPROPENSITY_REQUIRE_WORKER_HEARTBEAT
+                value: "1"
+              - key: BANKPROPENSITY_INSTANCE
+                value: /tmp/bankpropensity-cache
+              - key: BANKPROPENSITY_MIGRATIONS_DIR
+                value: /app/migrations
+              - key: BANKPROPENSITY_POSTGRES_CA_FILE
+                value: /etc/secrets/postgres-ca.pem
+              - key: BANKPROPENSITY_OBJECT_STORAGE_BUCKET
+                sync: false
+              - key: BANKPROPENSITY_OBJECT_STORAGE_PREFIX
+                value: bankpropensity
+              - key: BANKPROPENSITY_OBJECT_STORAGE_REGION
+                value: ap-southeast-1
+              - key: BANKPROPENSITY_OBJECT_STORAGE_ENDPOINT_URL
+                sync: false
+              - key: BANKPROPENSITY_OBJECT_STORAGE_ACCESS_KEY_ID
+                sync: false
+              - key: BANKPROPENSITY_OBJECT_STORAGE_SECRET_ACCESS_KEY
+                sync: false
+              - key: BANKPROPENSITY_OBJECT_STORAGE_SSE
+                value: AES256
+              - key: BANKPROPENSITY_OBJECT_STORAGE_KMS_KEY_ID
+                sync: false
+              - key: BANKPROPENSITY_OBJECT_STORAGE_SESSION_TOKEN
+                sync: false
+              - key: BANKPROPENSITY_RATE_LIMIT_STORAGE_URI
+                sync: false
+              - key: BANKPROPENSITY_REDIS_CA_FILE
+                sync: false
+              - key: BANKPROPENSITY_MAX_DENSE_BYTES
+                value: "268435456"
+              - key: BANKPROPENSITY_LOG_LEVEL
+                value: INFO
+              - key: BANKPROPENSITY_LOG_FORMAT
+                value: json
+              - key: BANKPROPENSITY_SECRET_KEY
+                generateValue: true
+              - key: BANKPROPENSITY_ARTIFACT_SIGNING_KEY
+                generateValue: true
+              - key: BANKPROPENSITY_STORAGE_ENCRYPTION_KEY
+                generateValue: true
+
+        databases:
+          - name: bankpropensity-production-db
+            databaseName: bankpropensity
+            user: bp_master
+            postgresMajorVersion: "18"
+            plan: 0.5c-1g
+            diskSizeGB: 15
+            region: singapore
+            connectionPool: none
+            ipAllowList: []
+
+        services:
+          - type: web
+            name: bankpropensity-production-web
+            runtime: docker
+            plan: 0.5c-512mb
+            region: singapore
+            branch: fix/full-audit-remediation
+            dockerfilePath: ./Dockerfile
+            dockerContext: .
+            dockerCommand: bash /app/deploy/start_production_web.sh
+            healthCheckPath: /health/ready
+            autoDeployTrigger: off
+            maxShutdownDelaySeconds: 120
+            envVars:
+              - fromGroup: bankpropensity-production-shared
+              - key: BANKPROPENSITY_DATABASE_URL
+                sync: false
+
+          - type: worker
+            name: bankpropensity-production-worker
+            runtime: docker
+            plan: 1c-2g
+            region: singapore
+            branch: fix/full-audit-remediation
+            dockerfilePath: ./Dockerfile
+            dockerContext: .
+            dockerCommand: bash /app/deploy/start_production_worker.sh
+            autoDeployTrigger: off
+            maxShutdownDelaySeconds: 120
+            envVars:
+              - fromGroup: bankpropensity-production-shared
+              - key: BANKPROPENSITY_WORKER_DATABASE_URL
+                sync: false
+
+previews:
+  generation: off
