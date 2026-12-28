@@ -78,6 +78,46 @@ MIN_CLASS_ROWS = 10
 MIN_REGRESSION_ROWS = 30
 
 
+def _target_copy_columns(frame: pd.DataFrame, target_column: str) -> list[str]:
+    """Find high-confidence copied outcome fields without retaining customer values."""
+    target = frame[target_column]
+    minimum_pairs = max(20, int(np.ceil(len(frame) * 0.5)))
+    excluded: list[str] = []
+    for column in frame.columns:
+        if column == target_column:
+            continue
+        paired = pd.DataFrame(
+            {
+                "target": target.astype("string"),
+                "feature": frame[column].astype("string"),
+            }
+        ).dropna()
+        if len(paired) < minimum_pairs:
+            continue
+        agreement = float(
+            paired["target"].str.strip().eq(paired["feature"].str.strip()).mean()
+        )
+        if agreement < 0.995:
+            target_numeric = pd.to_numeric(paired["target"], errors="coerce")
+            feature_numeric = pd.to_numeric(paired["feature"], errors="coerce")
+            mask = target_numeric.notna() & feature_numeric.notna()
+            if int(mask.sum()) >= minimum_pairs:
+                agreement = max(
+                    agreement,
+                    float(
+                        np.isclose(
+                            target_numeric[mask].to_numpy(dtype=float),
+                            feature_numeric[mask].to_numpy(dtype=float),
+                            rtol=0,
+                            atol=1e-12,
+                        ).mean()
+                    ),
+                )
+        if agreement >= 0.995:
+            excluded.append(str(column))
+    return excluded
+
+
 def _feature_map(
     feature_names: list[str], numeric: list[str], categorical: list[str]
 ) -> list[str]:
@@ -505,13 +545,18 @@ def train_multitask_models(
         raise ValueError("Select a valid customer/group column for grouped validation.")
 
     group_values = X[group_column].copy() if split_strategy == "group" else None
-    explicit_excluded = {str(column).strip() for column in (exclude_columns or []) if str(column).strip()}
+    explicit_excluded = {
+        str(column).strip()
+        for column in (exclude_columns or [])
+        if str(column).strip()
+    }
     excluded_outcome_columns = [
         str(column)
         for column in X.columns
         if str(column).strip().lower() in POTENTIAL_OUTCOME_FIELDS
         or str(column).strip() in explicit_excluded
     ]
+    excluded_target_proxy_columns = _target_copy_columns(frame, target_column)
     excluded_identifier_columns = infer_identifier_columns(X)
     excluded_group_columns = [str(group_column)] if split_strategy == "group" and group_column else []
     excluded_post_outcome_columns = [
@@ -523,6 +568,7 @@ def train_multitask_models(
     columns_to_drop = list(
         dict.fromkeys(
             excluded_outcome_columns
+            + excluded_target_proxy_columns
             + excluded_identifier_columns
             + excluded_group_columns
             + excluded_post_outcome_columns
@@ -767,6 +813,7 @@ def train_multitask_models(
         "feature_schema": feature_schema,
         "input_columns": [str(column) for column in X.columns],
         "excluded_outcome_columns": excluded_outcome_columns,
+        "excluded_target_proxy_columns": excluded_target_proxy_columns,
         "excluded_identifier_columns": excluded_identifier_columns,
         "excluded_post_outcome_columns": excluded_post_outcome_columns,
         "leakage_warning_columns": [],
