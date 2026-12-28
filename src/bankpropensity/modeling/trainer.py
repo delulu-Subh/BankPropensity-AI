@@ -23,6 +23,8 @@ from bankpropensity.modeling.preprocessing import (
     align_scoring_features,
     build_preprocessor,
     normalize_input_features,
+    resolve_scoring_chunk_rows,
+    scoring_missing_columns,
     reference_values,
 )
 from bankpropensity.models.logistic_regression import LogisticRegressionScratch
@@ -773,23 +775,45 @@ def train_models(
     }
 
 
-def score_frame(bundle: dict[str, Any], frame: pd.DataFrame) -> pd.DataFrame:
-    """Score rows using the fitted champion pipeline and return a copy with task outputs."""
+def score_frame(
+    bundle: dict[str, Any],
+    frame: pd.DataFrame,
+    *,
+    chunk_rows: int | None = None,
+    progress_callback: Any = None,
+) -> pd.DataFrame:
+    """Score rows in bounded chunks using the exact training preprocessing schema."""
     if bundle.get("task_type", "binary_classification") != "binary_classification":
         from bankpropensity.modeling.multitask import score_multitask_frame
 
-        return score_multitask_frame(bundle, frame)
-    raw_features, missing = align_scoring_features(frame, bundle["input_columns"])
-    features = normalize_input_features(
-        raw_features,
-        bundle["numeric_columns"],
-        bundle["categorical_columns"],
-        bundle.get("boolean_columns"),
-        bundle.get("date_columns"),
-    )
-    transformed = bundle["preprocessor"].transform(features)
+        return score_multitask_frame(
+            bundle,
+            frame,
+            chunk_rows=chunk_rows,
+            progress_callback=progress_callback,
+        )
+
+    input_columns = list(bundle["input_columns"])
+    missing = scoring_missing_columns(frame, input_columns)
+    size = resolve_scoring_chunk_rows(chunk_rows)
     estimator = bundle["estimators"][bundle["champion_name"]]
-    probabilities = estimator.predict_proba(transformed)[:, 1]
+    probabilities = np.empty(len(frame), dtype=float)
+
+    for start in range(0, len(frame), size):
+        end = min(len(frame), start + size)
+        raw_features, _ = align_scoring_features(frame.iloc[start:end], input_columns)
+        features = normalize_input_features(
+            raw_features,
+            bundle["numeric_columns"],
+            bundle["categorical_columns"],
+            bundle.get("boolean_columns"),
+            bundle.get("date_columns"),
+        )
+        transformed = np.asarray(bundle["preprocessor"].transform(features), dtype=float)
+        probabilities[start:end] = estimator.predict_proba(transformed)[:, 1]
+        if progress_callback is not None:
+            progress_callback(int(100 * end / len(frame)))
+
     threshold = float(bundle["thresholds"][bundle["champion_name"]])
     output = frame.copy()
     for column in missing:
