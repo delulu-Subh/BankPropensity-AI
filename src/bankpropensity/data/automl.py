@@ -25,7 +25,9 @@ _CLASSIFICATION_TARGET_NAMES = {
     "conversion",
     "conversionstatus",
     "response",
+    "responseflag",
     "responsestatus",
+    "targetflag",
     "campaignoutcome",
     "outcome",
     "target",
@@ -318,7 +320,7 @@ def build_automl_assessment(
             if item.get("auto_exclude")
         ]
 
-    if binary_candidates and int(binary_candidates[0]["score"]) >= 60:
+    if binary_candidates and int(binary_candidates[0]["score"]) >= 80:
         recommended = binary_candidates[0]
         problem_type = "binary_classification"
         problem_label = "Binary classification"
