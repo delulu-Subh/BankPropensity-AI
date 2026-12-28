@@ -642,6 +642,12 @@ def terms_of_use():
 
 
 @bp.get("/")
+def landing():
+    """Public product landing page; it does not query workspace or customer data."""
+    return render_template("landing.html")
+
+
+@bp.get("/workspace")
 @login_required
 def index():
     org_id = g.user["organization_id"]

@@ -1,0 +1,304 @@
+{% extends 'base.html' %}
+{% block title %}BankPropensity AI · Customer Propensity Intelligence{% endblock %}
+{% block meta_description %}Turn customer data into intelligent decisions with BankPropensity AI: dataset profiling, evidence-driven model evaluation, propensity scoring and transparent reporting.{% endblock %}
+{% block body_class %}landing-body{% endblock %}
+{% block main_class %}landing-main{% endblock %}
+{% block page_head %}
+  <link rel="stylesheet" href="{{ asset_url('landing.css') }}">
+{% endblock %}
+{% block page_scripts %}
+  <script src="{{ asset_url('landing.js') }}" defer></script>
+{% endblock %}
+{% block content %}
+<div class="landing-shell">
+  <header class="landing-header">
+    <a class="landing-brand" href="{{ url_for('main.landing') }}" aria-label="BankPropensity AI home">
+      <span class="landing-brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 32 32" fill="none" focusable="false">
+          <path d="M5 23.5V15m7 8.5V9m7 14.5v-6m7 6V5" stroke="currentColor" stroke-width="3" stroke-linecap="round"/>
+          <path d="M4 27.5h24" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+        </svg>
+      </span>
+      <span class="landing-brand-name">BankPropensity <b>AI</b><small>CUSTOMER INTELLIGENCE</small></span>
+    </a>
+
+    <nav class="landing-nav" id="landing-navigation" aria-label="Main navigation">
+      <a class="is-current" href="#home">Home</a>
+      <a href="#platform">Platform</a>
+      <a href="#capabilities">Capabilities</a>
+      <a href="#methodology">Methodology</a>
+      <a href="https://github.com/delulu-Subh/BankPropensity-AI/blob/main/docs/USER_GUIDE.md" target="_blank" rel="noopener noreferrer">Documentation <span aria-hidden="true">↗</span></a>
+      {% if current_user %}
+        <a class="landing-nav-mobile-auth" href="{{ url_for('main.index') }}">Open workspace</a>
+      {% else %}
+        <a class="landing-nav-mobile-auth" href="{{ url_for('main.login') }}">Sign in</a>
+      {% endif %}
+      <a class="landing-nav-mobile-auth" href="{{ url_for('main.upload_dataset') }}">Get started →</a>
+    </nav>
+
+    <div class="landing-header-actions">
+      {% if current_user %}
+        <a class="landing-signin" href="{{ url_for('main.index') }}">Workspace</a>
+      {% else %}
+        <a class="landing-signin" href="{{ url_for('main.login') }}">Sign in</a>
+      {% endif %}
+      <a class="landing-button landing-button-light landing-button-small" href="{{ url_for('main.upload_dataset') }}">Get started <span aria-hidden="true">↗</span></a>
+    </div>
+
+    <button class="landing-menu-toggle" type="button" data-menu-toggle aria-controls="landing-navigation" aria-expanded="false" aria-label="Open navigation menu">
+      <span></span><span></span><span></span>
+    </button>
+  </header>
+
+  <section class="landing-hero" id="home" aria-labelledby="hero-title">
+    <div class="landing-hero-copy">
+      <p class="landing-kicker"><span class="kicker-dot"></span> CUSTOMER PROPENSITY INTELLIGENCE</p>
+      <h1 id="hero-title">Understand Your Customers.<span>Predict Their Next Move.</span></h1>
+      <p class="landing-lede">Transform customer datasets into measurable propensity insights through structured data profiling, evidence-based machine learning, customer scoring and transparent reporting.</p>
+      <div class="landing-hero-actions">
+        <a class="landing-button landing-button-light" href="#capabilities">Explore the platform <span aria-hidden="true">→</span></a>
+        <a class="landing-button landing-button-outline" href="{{ url_for('main.index') }}">Access workspace <span aria-hidden="true">↗</span></a>
+      </div>
+      <div class="landing-hero-note">
+        <span class="note-check" aria-hidden="true">✓</span>
+        <span>CSV and XLSX workflows</span>
+        <span class="note-separator" aria-hidden="true"></span>
+        {% if current_user and current_user.guest %}
+          <span>No sign-up · Private guest session</span>
+        {% else %}
+          <span>Private, isolated workspaces</span>
+        {% endif %}
+      </div>
+    </div>
+
+    <div class="landing-hero-visual" aria-label="Illustration of a customer data and propensity analytics workflow">
+      <div class="visual-glow visual-glow-one"></div>
+      <div class="visual-glow visual-glow-two"></div>
+      <div class="visual-orbit visual-orbit-one"></div>
+      <div class="visual-orbit visual-orbit-two"></div>
+      <div class="visual-panel">
+        <div class="visual-panel-top">
+          <span class="visual-panel-brand"><span class="visual-mini-mark">BP</span> PROPENSITY INTELLIGENCE</span>
+          <span class="visual-status"><i></i> ANALYTICAL WORKFLOW</span>
+        </div>
+        <svg class="visual-artwork" viewBox="0 0 620 390" role="img" aria-labelledby="visual-title visual-desc">
+          <title id="visual-title">BankPropensity AI workflow illustration</title>
+          <desc id="visual-desc">An abstract bank facade, connected data points and a rising analytical line.</desc>
+          <defs>
+            <linearGradient id="bank-stone" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0" stop-color="#dceeff" stop-opacity=".92"/>
+              <stop offset=".5" stop-color="#6fa7d8" stop-opacity=".5"/>
+              <stop offset="1" stop-color="#1b4265" stop-opacity=".24"/>
+            </linearGradient>
+            <linearGradient id="trend-line" x1="0" y1="1" x2="1" y2="0">
+              <stop offset="0" stop-color="#4c9bd4"/>
+              <stop offset="1" stop-color="#8de0d0"/>
+            </linearGradient>
+            <radialGradient id="visual-halo">
+              <stop offset="0" stop-color="#377db0" stop-opacity=".38"/>
+              <stop offset="1" stop-color="#377db0" stop-opacity="0"/>
+            </radialGradient>
+          </defs>
+          <ellipse cx="310" cy="205" rx="230" ry="165" fill="url(#visual-halo)"/>
+          <g class="art-grid" stroke="#91b4d0" stroke-opacity=".11" stroke-width="1">
+            <path d="M42 58H578M42 108H578M42 158H578M42 208H578M42 258H578M42 308H578"/>
+            <path d="M92 34V348M172 34V348M252 34V348M332 34V348M412 34V348M492 34V348"/>
+          </g>
+          <g class="bank-building" fill="none" stroke="url(#bank-stone)" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M190 139 310 80l120 59H190Z" stroke-width="3"/>
+            <path d="M210 147H410M203 285H417M188 302H432" stroke-width="3"/>
+            <path d="M226 151V275M278 151V275M342 151V275M394 151V275" stroke-width="13" opacity=".65"/>
+            <path d="M216 274H404M205 287H415" stroke-width="3"/>
+            <path d="M171 313H449" stroke-width="2" opacity=".6"/>
+            <path d="M244 122h132" stroke-width="2" opacity=".7"/>
+          </g>
+          <g fill="#bce2ff" opacity=".8">
+            <circle cx="310" cy="80" r="4"/>
+            <circle cx="190" cy="139" r="3"/>
+            <circle cx="430" cy="139" r="3"/>
+          </g>
+          <g fill="none" stroke="url(#trend-line)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M58 260 126 230l56 16 64-63 61 20 58-70 58 17 74-74 57 14"/>
+            <path d="M58 260 126 230l56 16 64-63 61 20 58-70 58 17 74-74 57 14" opacity=".18" stroke-width="14"/>
+          </g>
+          <g fill="#9ce5d4" stroke="#0b1b2c" stroke-width="4">
+            <circle cx="126" cy="230" r="6"/>
+            <circle cx="247" cy="183" r="6"/>
+            <circle cx="365" cy="133" r="6"/>
+            <circle cx="496" cy="96" r="7"/>
+          </g>
+          <path d="M58 330H562" stroke="#9fc4df" stroke-opacity=".3"/>
+        </svg>
+        <div class="visual-panel-bottom">
+          <span>DATA PROFILE</span><b></b><span>MODEL EVALUATION</span><b></b><span>CUSTOMER SCORING</span>
+        </div>
+      </div>
+      <div class="visual-float visual-float-left">
+        <span class="float-icon float-icon-blue" aria-hidden="true">01</span>
+        <span><small>INPUT</small><b>Customer data</b></span>
+      </div>
+      <div class="visual-float visual-float-right">
+        <span class="float-icon float-icon-teal" aria-hidden="true">02</span>
+        <span><small>OUTPUT</small><b>Propensity insights</b></span>
+      </div>
+    </div>
+  </section>
+
+  <div class="landing-capability-bar" id="platform" aria-label="Platform capabilities">
+    <div><span class="capability-label">SUPPORTED INPUTS</span><b>CSV <i>·</i> XLSX</b></div>
+    <div><span class="capability-label">MODEL COMPARISON</span><b>3 estimator families</b></div>
+    <div><span class="capability-label">SCORING MODES</span><b>Individual <i>·</i> Batch</b></div>
+    <div><span class="capability-label">REPORTING</span><b>PDF <i>·</i> Excel <i>·</i> CSV</b></div>
+  </div>
+
+  <section class="landing-section landing-capabilities" id="capabilities" aria-labelledby="capabilities-title">
+    <div class="section-heading">
+      <p class="landing-kicker">THE PLATFORM</p>
+      <h2 id="capabilities-title">From raw customer data<br><span>to informed action.</span></h2>
+      <p>One connected workflow for preparing data, evaluating propensity models, scoring customers and reviewing results.</p>
+    </div>
+    <div class="landing-feature-grid">
+      <article class="landing-feature-card feature-blue">
+        <div class="feature-card-head">
+          <span class="feature-icon" aria-hidden="true">
+            <svg viewBox="0 0 32 32" fill="none"><ellipse cx="16" cy="7" rx="10" ry="4" stroke="currentColor" stroke-width="1.8"/><path d="M6 7v8c0 2.2 4.5 4 10 4s10-1.8 10-4V7M6 15v8c0 2.2 4.5 4 10 4 2.1 0 4-.3 5.7-.8M26 15v4" stroke="currentColor" stroke-width="1.8"/><path d="m20 23 3 3 6-7" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </span>
+          <span class="feature-index">01 / DATA</span>
+        </div>
+        <h3>Dataset Intelligence</h3>
+        <p>Understand the quality and structure of customer data before training a model.</p>
+        <ul>
+          <li>Upload CSV and XLSX datasets</li>
+          <li>Profile columns, missingness and duplicates</li>
+          <li>Review identifier, sensitive-field and leakage warnings</li>
+        </ul>
+      </article>
+
+      <article class="landing-feature-card feature-violet">
+        <div class="feature-card-head">
+          <span class="feature-icon" aria-hidden="true">
+            <svg viewBox="0 0 32 32" fill="none"><path d="M5 25V7m0 18h23" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="m8 20 6-6 5 3 8-9" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M21 8h6v6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </span>
+          <span class="feature-index">02 / MODELS</span>
+        </div>
+        <h3>Model Development</h3>
+        <p>Train candidate estimators and compare them using validation-led model selection.</p>
+        <ul>
+          <li>NumPy and scikit-learn logistic regression</li>
+          <li>Random forest comparison</li>
+          <li>Champion selection based on validation ROC-AUC</li>
+        </ul>
+      </article>
+
+      <article class="landing-feature-card feature-teal">
+        <div class="feature-card-head">
+          <span class="feature-icon" aria-hidden="true">
+            <svg viewBox="0 0 32 32" fill="none"><circle cx="16" cy="16" r="11" stroke="currentColor" stroke-width="1.8"/><circle cx="16" cy="16" r="6" stroke="currentColor" stroke-width="1.8"/><circle cx="16" cy="16" r="1.8" fill="currentColor"/><path d="m23.5 8.5 4-4m-4 0h4v4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </span>
+          <span class="feature-index">03 / SCORING</span>
+        </div>
+        <h3>Customer Propensity Scoring</h3>
+        <p>Apply trained models to customer records and review probability-based predictions.</p>
+        <ul>
+          <li>Score an individual customer</li>
+          <li>Run batch scoring from CSV or XLSX</li>
+          <li>Review predicted classes and score explanations</li>
+        </ul>
+      </article>
+
+      <article class="landing-feature-card feature-green">
+        <div class="feature-card-head">
+          <span class="feature-icon" aria-hidden="true">
+            <svg viewBox="0 0 32 32" fill="none"><path d="M9 4h10l6 6v18H9a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M19 4v7h6M11 17h11M11 21h11M11 25h7" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+          </span>
+          <span class="feature-index">04 / GOVERNANCE</span>
+        </div>
+        <h3>Reporting and Governance</h3>
+        <p>Keep evaluation outputs reviewable and operational activity traceable.</p>
+        <ul>
+          <li>Generate PDF, Excel and batch CSV exports</li>
+          <li>Maintain organization-scoped audit records</li>
+          <li>Manage and delete datasets and model runs</li>
+        </ul>
+      </article>
+    </div>
+  </section>
+
+  <section class="landing-section landing-workflow" aria-labelledby="workflow-title">
+    <div class="section-heading section-heading-centered">
+      <p class="landing-kicker">A CLEAR PATH FROM DATA TO DECISION</p>
+      <h2 id="workflow-title">How it works</h2>
+      <p>Move through four connected stages, with evaluation and review built into the process.</p>
+    </div>
+    <div class="workflow-grid">
+      <article class="workflow-step">
+        <div class="workflow-step-top"><span>01</span><i aria-hidden="true">↗</i></div>
+        <h3>Import customer data</h3>
+        <p>Upload a CSV or Excel dataset into an isolated workspace.</p>
+      </article>
+      <article class="workflow-step">
+        <div class="workflow-step-top"><span>02</span><i aria-hidden="true">⌕</i></div>
+        <h3>Profile and prepare</h3>
+        <p>Inspect data quality, choose an outcome and review potential leakage fields.</p>
+      </article>
+      <article class="workflow-step">
+        <div class="workflow-step-top"><span>03</span><i aria-hidden="true">⌁</i></div>
+        <h3>Train and evaluate</h3>
+        <p>Compare estimators, select the champion on validation results and review held-out metrics.</p>
+      </article>
+      <article class="workflow-step">
+        <div class="workflow-step-top"><span>04</span><i aria-hidden="true">✓</i></div>
+        <h3>Score and report</h3>
+        <p>Score customers, inspect explanations and export decision-support reports.</p>
+      </article>
+    </div>
+  </section>
+
+  <section class="landing-section landing-methodology" id="methodology" aria-labelledby="methodology-title">
+    <div class="methodology-panel">
+      <div class="methodology-intro">
+        <p class="landing-kicker">OUR METHODOLOGY</p>
+        <h2 id="methodology-title">Built on data.<br><span>Driven by evidence.</span></h2>
+        <p>Model outputs are only useful when the path from raw data to prediction can be inspected. BankPropensity AI makes key preparation and evaluation choices visible.</p>
+        <a class="methodology-link" href="https://github.com/delulu-Subh/BankPropensity-AI/blob/main/docs/MODEL_METHODOLOGY.md" target="_blank" rel="noopener noreferrer">Read the model methodology <span aria-hidden="true">↗</span></a>
+      </div>
+      <div class="methodology-points">
+        <article><span class="method-icon" aria-hidden="true">01</span><div><h3>Data quality assessment</h3><p>Review missing values, duplicates, cardinality and potential identifier or sensitive fields.</p></div></article>
+        <article><span class="method-icon" aria-hidden="true">02</span><div><h3>Leakage-aware preparation</h3><p>Fit imputers and encoders on training rows; review known post-contact fields before modelling.</p></div></article>
+        <article><span class="method-icon" aria-hidden="true">03</span><div><h3>Validation-led evaluation</h3><p>Use stratified, chronological or customer/group-disjoint split designs where appropriate.</p></div></article>
+        <article><span class="method-icon" aria-hidden="true">04</span><div><h3>Explainable outputs</h3><p>Review model contributions and record-level sensitivities as descriptive, non-causal signals.</p></div></article>
+        <article><span class="method-icon" aria-hidden="true">05</span><div><h3>Auditability and governance</h3><p>Keep organization-scoped records and review subgroup diagnostics with appropriate caution.</p></div></article>
+      </div>
+    </div>
+    <p class="methodology-caveat">Propensity scores reflect patterns in historical data; they do not establish causal uplift or treatment effect. Subgroup diagnostics are descriptive and are not a fairness certification.</p>
+  </section>
+
+  <section class="landing-final-cta" aria-labelledby="final-cta-title">
+    <div class="final-cta-mark" aria-hidden="true">
+      <svg viewBox="0 0 40 40" fill="none"><path d="M7 30V10m0 20h26" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="m11 25 7-7 5 3 9-11" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </div>
+    <div class="final-cta-copy">
+      <p class="landing-kicker">START WITH YOUR DATA</p>
+      <h2 id="final-cta-title">Turn customer data into<br><span>intelligent decisions.</span></h2>
+      <p>Explore the workflow with a synthetic or appropriately de-identified dataset.</p>
+    </div>
+    <a class="landing-button landing-button-light" href="{{ url_for('main.upload_dataset') }}">Get started <span aria-hidden="true">→</span></a>
+  </section>
+
+  <footer class="landing-footer">
+    <a class="landing-brand landing-footer-brand" href="{{ url_for('main.landing') }}">
+      <span class="landing-brand-mark" aria-hidden="true">BP</span>
+      <span class="landing-brand-name">BankPropensity <b>AI</b><small>CUSTOMER INTELLIGENCE</small></span>
+    </a>
+    <p>Customer propensity analytics, with evaluation and governance in view.</p>
+    <nav aria-label="Footer navigation">
+      <a href="https://github.com/delulu-Subh/BankPropensity-AI/blob/main/docs/USER_GUIDE.md" target="_blank" rel="noopener noreferrer">User guide</a>
+      <a href="https://github.com/delulu-Subh/BankPropensity-AI/blob/main/docs/MODEL_METHODOLOGY.md" target="_blank" rel="noopener noreferrer">Methodology</a>
+      <a href="{{ url_for('main.privacy_notice') }}">Privacy</a>
+      <a href="{{ url_for('main.terms_of_use') }}">Terms</a>
+      <a href="https://github.com/delulu-Subh/BankPropensity-AI" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
+    </nav>
+    <span class="landing-copyright">© 2026 BankPropensity AI</span>
+  </footer>
+</div>
+{% endblock %}

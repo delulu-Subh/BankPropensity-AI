@@ -283,6 +283,33 @@ def test_privacy_and_terms_pages_are_public_without_creating_guest_workspaces(tm
     assert organization_count == 0
 
 
+def test_public_landing_is_separate_from_authenticated_workspace(tmp_path):
+    app, _org, _user = _make_app_and_user(tmp_path, csrf_enabled=False)
+    client = app.test_client()
+
+    landing = client.get("/")
+    assert landing.status_code == 200
+    landing_html = landing.get_data(as_text=True)
+    assert "Understand Your Customers." in landing_html
+    assert "Predict Their Next Move." in landing_html
+    assert 'href="/login"' in landing_html
+    assert "Your recent datasets" not in landing_html
+
+    # The marketing page is public and does not require a provisioned user session.
+    with client.session_transaction() as browser_session:
+        assert "user_id" not in browser_session
+
+    # The existing main.index endpoint now resolves to the authenticated workspace.
+    workspace_redirect = client.get("/workspace", follow_redirects=False)
+    assert workspace_redirect.status_code == 302
+    assert "/login" in workspace_redirect.headers["Location"]
+
+    _login(client)
+    workspace = client.get("/workspace")
+    assert workspace.status_code == 200
+    assert b"FREE ONLINE CUSTOMER ANALYTICS" in workspace.data
+
+
 def test_public_guest_mode_has_no_login_gate_and_isolates_browser_workspaces(tmp_path):
     app = create_app(
         {

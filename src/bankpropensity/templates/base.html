@@ -3,20 +3,24 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="BankPropensity AI — free customer analytics tools for profiling, propensity modelling and scoring.">
+  <meta name="description" content="{% block meta_description %}BankPropensity AI — customer propensity analytics, model evaluation and customer scoring.{% endblock %}">
+  <meta name="theme-color" content="#070b12">
   <title>{% block title %}BankPropensity AI{% endblock %}</title>
   <link rel="stylesheet" href="{{ asset_url('style.css') }}">
-  <script src="{{ asset_url('app.js') }}" defer></script>
+  {% block page_head %}{% endblock %}
+  {% block page_scripts %}
+    <script src="{{ asset_url('app.js') }}" defer></script>
+  {% endblock %}
 </head>
-<body>
+<body class="{% block body_class %}{% endblock %}">
   <a class="skip-link" href="#main-content">Skip to main content</a>
   <header class="topbar">
     <a class="brand" href="{{ url_for('main.index') }}">
       <span class="brand-mark" aria-hidden="true">BP</span>
-      <span>BankPropensity <b>AI</b><small>FREE CUSTOMER ANALYTICS TOOLS</small></span>
+      <span>BankPropensity <b>AI</b><small>CUSTOMER PROPENSITY INTELLIGENCE</small></span>
     </a>
     <nav aria-label="Main navigation">
-      <a href="{{ url_for('main.index') }}" {% if active_endpoint == 'main.index' %}aria-current="page"{% endif %}>All tools</a>
+      <a href="{{ url_for('main.index') }}" {% if active_endpoint == 'main.index' %}aria-current="page"{% endif %}>Workspace</a>
       <a href="{{ url_for('main.list_datasets_page') }}" {% if active_endpoint in ['main.list_datasets_page', 'main.dataset_detail'] %}aria-current="page"{% endif %}>Datasets</a>
       <a href="{{ url_for('main.list_models_page') }}" {% if active_endpoint in ['main.list_models_page', 'main.model_detail', 'main.predict_customer', 'main.batch_score'] %}aria-current="page"{% endif %}>Models</a>
       <a href="{{ url_for('main.jobs_page') }}" {% if active_endpoint in ['main.jobs_page', 'main.job_detail'] %}aria-current="page"{% endif %}>Activity</a>
@@ -25,7 +29,7 @@
       {% endif %}
     </nav>
   </header>
-  <main class="container" id="main-content" tabindex="-1">
+  <main class="container {% block main_class %}{% endblock %}" id="main-content" tabindex="-1">
     {% with messages = get_flashed_messages(with_categories=true) %}
       {% if messages %}
         <section class="flash-stack" aria-label="Notifications">
@@ -41,8 +45,8 @@
     {% block content %}{% endblock %}
   </main>
   <footer class="footer">
-    <span>BankPropensity AI · Free browser-based analytics tools</span>
-    <span>Temporary demo storage. Do not upload confidential or regulated customer data.</span>
+    <span>BankPropensity AI · Customer propensity analytics</span>
+    <span>Use synthetic or appropriately de-identified data in the public demo.</span>
     <span>
       <a href="{{ url_for('main.privacy_notice') }}">Privacy notice</a>
       ·
