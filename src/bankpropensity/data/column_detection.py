@@ -22,17 +22,12 @@ _IDENTIFIER_NAME_PATTERN = re.compile(
 
 
 def is_sensitive_like(column_name: str) -> bool:
-    """Identify explicitly named sensitive/protected attributes for governance defaults."""
-    tokens = {
-        token.lower()
-        for token in re.split(r"[_\\W]+", str(column_name))
-        if token
-    }
-    sensitive_tokens = {
-        "age", "gender", "sex", "race", "ethnicity", "religion", "caste",
-        "disability", "nationality", "marital", "pregnancy", "health",
-    }
-    return bool(tokens.intersection(sensitive_tokens))
+    """Identify explicitly named sensitive/protected attributes for governance defaults.
+
+    Match semantic field names rather than arbitrary token suffixes: account_age
+    is tenure, not a person's age, while applicant_age and birth_date are sensitive.
+    """
+    return bool(_SENSITIVE_NAME_PATTERN.search(str(column_name)))
 
 
 def is_date_like(series: pd.Series, column_name: str) -> bool:
