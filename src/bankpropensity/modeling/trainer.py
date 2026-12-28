@@ -12,7 +12,11 @@ from sklearn.ensemble import RandomForestClassifier
 from sklearn.linear_model import LogisticRegression
 from sklearn.model_selection import GroupShuffleSplit, train_test_split
 
-from bankpropensity.data.column_detection import infer_date_columns, infer_identifier_columns
+from bankpropensity.data.column_detection import (
+    infer_date_columns,
+    infer_identifier_columns,
+    is_sensitive_like,
+)
 from bankpropensity.data.validation import validate_binary_target
 from bankpropensity.modeling.metrics import (
     classification_metrics,
@@ -296,6 +300,8 @@ def train_models(
     false_negative_cost: float = 5.0,
     subgroup_column: str | None = None,
     task_type: str = "binary_classification",
+    allow_sensitive_features: bool = False,
+    sensitive_feature_justification: str | None = None,
 ) -> dict[str, Any]:
     """Fit, compare, and package a task-appropriate tabular model family.
 
@@ -319,6 +325,8 @@ def train_models(
             split_strategy=split_strategy,
             time_column=time_column,
             group_column=group_column,
+            allow_sensitive_features=allow_sensitive_features,
+            sensitive_feature_justification=sensitive_feature_justification,
         )
     if task_type != "binary_classification":
         raise ValueError("Choose binary classification, multiclass classification, or regression.")
@@ -373,6 +381,17 @@ def train_models(
     # Exclude secondary outcomes, explicit exclusions, identifiers, customer-group IDs,
     # and the user-selected subgroup field from model predictors.
     explicit_excluded = {col.strip() for col in (exclude_columns or []) if col.strip()}
+    sensitive_columns = [str(column) for column in X.columns if is_sensitive_like(str(column))]
+    included_sensitive_columns = (
+        list(sensitive_columns) if allow_sensitive_features else []
+    )
+    excluded_sensitive_columns = (
+        [] if allow_sensitive_features else list(sensitive_columns)
+    )
+    if included_sensitive_columns and len((sensitive_feature_justification or "").strip()) < 30:
+        raise ValueError(
+            "Including sensitive features requires a documented justification of at least 30 characters."
+        )
     excluded_outcome_columns = [
         str(column)
         for column in X.columns
@@ -397,6 +416,7 @@ def train_models(
             + excluded_group_columns
             + excluded_subgroup_columns
             + excluded_post_outcome_columns
+            + excluded_sensitive_columns
         )
     )
     if columns_to_drop:
@@ -719,6 +739,8 @@ def train_models(
         "excluded_outcome_columns": excluded_outcome_columns,
         "excluded_identifier_columns": excluded_identifier_columns,
         "excluded_post_outcome_columns": excluded_post_outcome_columns,
+        "excluded_sensitive_columns": excluded_sensitive_columns,
+        "included_sensitive_columns": included_sensitive_columns,
         "leakage_warning_columns": leakage_warnings,
         "numeric_columns": numeric_columns,
         "categorical_columns": categorical_columns,
