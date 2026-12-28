@@ -39,7 +39,7 @@ def test_profile_reports_missing_duplicates_sensitive_and_id_warnings():
         }
     )
     profile = profile_dataset(frame)
-    assert profile["schema_version"] == 3
+    assert profile["schema_version"] == 4
     assert profile["rows"] == 4
     assert profile["missing_cells"] == 2
     assert profile["duplicate_rows"] == 1
@@ -150,3 +150,60 @@ def test_profile_emits_actionable_aggregate_observations():
     assert "Constant fields add no signal" in titles
     assert "Potential binary target imbalance" in titles
     assert "High-cardinality categories may expand the feature space" in titles
+
+def test_automl_recommends_binary_target_and_excludes_high_confidence_leakage():
+    rows = 240
+    target = ["yes"] * 72 + ["no"] * (rows - 72)
+    frame = pd.DataFrame(
+        {
+            "customer_age": [25 + index % 45 for index in range(rows)],
+            "account_balance": [float((index * 37) % 9000) for index in range(rows)],
+            "subscribed": target,
+            "target_copy": target,
+            "duration": [index + 1 for index in range(rows)],
+        }
+    )
+
+    profile = profile_dataset(frame)
+    assessment = profile["automl"]
+
+    assert assessment["problem_type"] == "binary_classification"
+    assert assessment["training_supported"] is True
+    assert assessment["recommended_target"] == "subscribed"
+    assert "target_copy" in assessment["auto_excluded_columns"]
+    assert "duration" in assessment["auto_excluded_columns"]
+    assert any(
+        item["column"] == "target_copy" and item["severity"] == "critical"
+        for item in assessment["leakage_suspects"]
+    )
+    assert any(
+        item["title"] == "Potential target leakage requires review"
+        for item in profile["observations"]
+    )
+
+
+def test_automl_detects_regression_and_multiclass_without_claiming_support():
+    regression_frame = pd.DataFrame(
+        {
+            "account_age": [index % 35 for index in range(200)],
+            "revenue": [float((index % 25) * 125) for index in range(200)],
+        }
+    )
+    regression = profile_dataset(regression_frame)["automl"]
+
+    assert regression["problem_type"] == "regression"
+    assert regression["recommended_target"] == "revenue"
+    assert regression["training_supported"] is False
+
+    multiclass_frame = pd.DataFrame(
+        {
+            "customer_age": [20 + index % 50 for index in range(180)],
+            "risk_grade": ["low", "medium", "high"] * 60,
+        }
+    )
+    multiclass = profile_dataset(multiclass_frame)["automl"]
+
+    assert multiclass["problem_type"] == "multiclass_classification"
+    assert multiclass["recommended_target"] == "risk_grade"
+    assert multiclass["training_supported"] is False
+
