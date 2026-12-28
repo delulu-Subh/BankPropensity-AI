@@ -280,6 +280,14 @@
 {% if bundle.get('subgroup_column') %}
   <section class="panel">
     <div class="panel-heading"><div><p class="eyebrow">SUBGROUP DIAGNOSTICS</p><h2>{{ bundle.subgroup_column }}</h2><p class="panel-subtitle">{{ bundle.get('subgroup_note') }}</p></div></div>
+    {% if bundle.get('fairness_summary') %}
+      <div class="stat-grid four">
+        <article class="stat-card"><span>SELECTION-RATE RATIO</span><strong>{{ '%.3f'|format(bundle.fairness_summary.selection_rate_ratio) if bundle.fairness_summary.selection_rate_ratio is not none else 'N/A' }}</strong><small>Minimum / maximum group rate</small></article>
+        <article class="stat-card"><span>SELECTION-RATE GAP</span><strong>{{ '%.3f'|format(bundle.fairness_summary.selection_rate_gap) }}</strong><small>Absolute difference</small></article>
+        <article class="stat-card"><span>TRUE-POSITIVE-RATE GAP</span><strong>{{ '%.3f'|format(bundle.fairness_summary.true_positive_rate_gap) if bundle.fairness_summary.true_positive_rate_gap is not none else 'N/A' }}</strong><small>Across groups with positive support</small></article>
+        <article class="stat-card"><span>FALSE-POSITIVE-RATE GAP</span><strong>{{ '%.3f'|format(bundle.fairness_summary.false_positive_rate_gap) if bundle.fairness_summary.false_positive_rate_gap is not none else 'N/A' }}</strong><small>Across groups with negative support</small></article>
+      </div>
+    {% endif %}
     {% if bundle.subgroup_metrics %}
       <div class="table-wrap">
         <table class="metrics-table">
@@ -292,7 +300,7 @@
     {% else %}
       <p>No subgroup met the minimum test sample size of 20.</p>
     {% endif %}
-    <p class="footnote">Descriptive diagnostics only; these metrics are not a legal fairness assessment or certification. Investigate sample size, feature proxies, calibration, and applicable law before operational use.</p>
+    <p class="footnote">Descriptive diagnostics only; these metrics are not a legal fairness assessment or certification. Investigate sample size, feature proxies, calibration, confidence intervals, and applicable law before operational use.</p>
   </section>
 {% endif %}
 {% if bundle.get('threshold_objective') == 'expected_cost' %}
