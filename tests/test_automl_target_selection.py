@@ -62,3 +62,47 @@ def test_single_high_confidence_binary_target_remains_recommended():
     assert assessment["problem_type"] == "binary_classification"
     assert assessment["training_supported"] is True
     assert assessment["recommended_target"] == "churn"
+
+
+
+def test_sensitive_binary_field_is_not_auto_recommended():
+    from bankpropensity.data.profiling import profile_dataset
+
+    frame = pd.DataFrame(
+        {
+            "gender": ["female", "male"] * 20,
+            "balance": list(range(100, 140)),
+        }
+    )
+
+    profile = profile_dataset(frame)
+    candidate = next(
+        item for item in profile["automl"]["target_candidates"]
+        if item["name"] == "gender"
+    )
+
+    assert candidate["manual_only"] is True
+    assert "sensitive or protected attribute" in candidate["manual_only_reasons"]
+    assert profile["automl"]["recommended_target"] is None
+    assert profile["automl"]["training_supported"] is False
+
+
+def test_identifier_binary_field_is_not_auto_recommended():
+    from bankpropensity.data.profiling import profile_dataset
+
+    frame = pd.DataFrame(
+        {
+            "customer_id": ["A", "B"] * 20,
+            "balance": list(range(100, 140)),
+        }
+    )
+
+    profile = profile_dataset(frame)
+    candidate = next(
+        item for item in profile["automl"]["target_candidates"]
+        if item["name"] == "customer_id"
+    )
+
+    assert candidate["manual_only"] is True
+    assert "identifier-like field" in candidate["manual_only_reasons"]
+    assert profile["automl"]["recommended_target"] is None
