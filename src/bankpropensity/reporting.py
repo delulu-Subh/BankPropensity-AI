@@ -115,7 +115,10 @@ def _build_multitask_decision_report(
         Paragraph("Dataset and evaluation design", styles["TaskSection"]),
     ]
     split_rows = [
-        [_cell("Source dataset", cell_bold), _cell(metadata.get("filename", "Uploaded dataset"), cell_style)],
+        [
+            _cell("Source dataset", cell_bold),
+            _cell(metadata.get("filename", "Uploaded dataset"), cell_style),
+        ],
         [_cell("Task type", cell_bold), _cell(task_label, cell_style)],
         [_cell("Target", cell_bold), _cell(target_name, cell_style)],
         [_cell("Validation-selected champion", cell_bold), _cell(champion, cell_style)],
@@ -128,8 +131,14 @@ def _build_multitask_decision_report(
                 cell_style,
             ),
         ],
-        [_cell("Validation strategy", cell_bold), _cell(split.get("method", "Not recorded"), cell_style)],
-        [_cell("Random state", cell_bold), _cell(split.get("random_state", "Not recorded"), cell_style)],
+        [
+            _cell("Validation strategy", cell_bold),
+            _cell(split.get("method", "Not recorded"), cell_style),
+        ],
+        [
+            _cell("Random state", cell_bold),
+            _cell(split.get("random_state", "Not recorded"), cell_style),
+        ],
     ]
     story.append(
         Table(
@@ -215,7 +224,12 @@ def _build_multitask_decision_report(
                     ("FONTSIZE", (0, 0), (-1, -1), 7),
                     ("PADDING", (0, 0), (-1, -1), 5),
                     ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                    ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#f6f8fa")]),
+                    (
+                        "ROWBACKGROUNDS",
+                        (0, 1),
+                        (-1, -1),
+                        [colors.white, colors.HexColor("#f6f8fa")],
+                    ),
                 ]
             ),
         )
@@ -269,7 +283,10 @@ def _build_multitask_decision_report(
                     Paragraph("Champion confusion matrix", styles["TaskSection"]),
                 ]
             )
-            matrix_rows = [[_cell("Actual / predicted", cell_bold)] + [_cell(label, cell_bold) for label in labels]]
+            matrix_rows = [
+                [_cell("Actual / predicted", cell_bold)]
+                + [_cell(label, cell_bold) for label in labels]
+            ]
             for index, row in enumerate(matrix):
                 matrix_rows.append(
                     [_cell(labels[index], cell_bold)]
@@ -300,7 +317,10 @@ def _build_multitask_decision_report(
             [_cell("Metric", cell_bold), _cell("Held-out test value", cell_bold)],
             [_cell("Mean absolute error", cell_bold), f"{champion_metrics.get('mae', 0):.4f}"],
             [_cell("Root mean squared error", cell_bold), f"{champion_metrics.get('rmse', 0):.4f}"],
-            [_cell("Median absolute error", cell_bold), f"{champion_metrics.get('median_absolute_error', 0):.4f}"],
+            [
+                _cell("Median absolute error", cell_bold),
+                f"{champion_metrics.get('median_absolute_error', 0):.4f}",
+            ],
             [
                 _cell("R-squared", cell_bold),
                 (
@@ -370,7 +390,12 @@ def _build_multitask_decision_report(
             Spacer(1, 5 * mm),
             Paragraph("Validation and interpretation", styles["TaskSection"]),
             Paragraph(
-                _safe_text(bundle.get("validation_assumptions", "Validation split details not recorded.")),
+                _safe_text(
+                    bundle.get(
+                        "validation_assumptions",
+                        "Validation split details not recorded.",
+                    )
+                ),
                 styles["BodyText"],
             ),
             Paragraph(
