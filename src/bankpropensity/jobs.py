@@ -504,6 +504,9 @@ def _execute_job_inner(
                     "feature_availability_confirmed": bool(
                         payload.get("confirm_feature_availability", False)
                     ),
+                    "feature_availability_by_column": dict(
+                        payload.get("feature_availability") or {}
+                    ),
                 },
             }
             manifest = store.save_model(run_id, bundle, metadata, organization_id=org_id)
