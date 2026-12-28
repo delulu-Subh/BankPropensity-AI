@@ -1,28 +1,28 @@
-from datetime import datetime, timedelta, timezone
-
 import numpy as np
 import pandas as pd
 import pytest
 
 
-EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+def _days(value: str) -> float:
+    import datetime as dt
 
-
-def _days(value: datetime) -> float:
-    if value.tzinfo is None:
-        value = value.replace(tzinfo=timezone.utc)
-    delta = value.astimezone(timezone.utc) - EPOCH
+    parsed = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=dt.timezone.utc)
+    delta = parsed.astimezone(dt.timezone.utc) - dt.datetime(
+        1970, 1, 1, tzinfo=dt.timezone.utc
+    )
     return delta.total_seconds() / 86_400.0
 
 
 @pytest.mark.parametrize(
     ("value", "expected"),
     [
-        ("2024-01-31", datetime(2024, 1, 31, tzinfo=timezone.utc)),
-        ("0001-08-01", datetime(1, 8, 1, tzinfo=timezone.utc)),
-        ("20240131", datetime(2024, 1, 31, tzinfo=timezone.utc)),
-        ("31/01/2024", datetime(2024, 1, 31, tzinfo=timezone.utc)),
-        ("2024-01-31T12:30:00+05:30", datetime(2024, 1, 31, 7, 0, tzinfo=timezone.utc)),
+        ("2024-01-31", "2024-01-31T00:00:00+00:00"),
+        ("0001-08-01", "0001-08-01T00:00:00+00:00"),
+        ("20240131", "2024-01-31T00:00:00+00:00"),
+        ("31/01/2024", "2024-01-31T00:00:00+00:00"),
+        ("2024-01-31T12:30:00+05:30", "2024-01-31T07:00:00+00:00"),
     ],
 )
 def test_date_parser_supports_common_and_ancient_dates(value, expected):
@@ -43,15 +43,17 @@ def test_date_parser_supports_common_and_ancient_dates(value, expected):
 def test_date_parser_detects_unix_timestamp_units(value, seconds):
     from bankpropensity.data import dates
 
-    expected = EPOCH + timedelta(seconds=seconds)
-    assert dates.date_value_to_epoch_days(value) == pytest.approx(_days(expected))
+    assert dates.date_value_to_epoch_days(value) == pytest.approx(
+        _days("2023-11-14T22:13:20+00:00")
+    )
 
 
 def test_date_parser_supports_excel_serials_and_ambiguous_small_numbers():
     from bankpropensity.data import dates
 
-    expected = datetime(2023, 10, 1, tzinfo=timezone.utc)
-    assert dates.date_value_to_epoch_days(45200) == pytest.approx(_days(expected))
+    assert dates.date_value_to_epoch_days(45200) == pytest.approx(
+        _days("2023-10-01T00:00:00+00:00")
+    )
     assert np.isnan(dates.date_value_to_epoch_days(42))
 
 
@@ -61,17 +63,15 @@ def test_ambiguous_numeric_dates_are_not_silently_reinterpreted():
     for value in ("1-08-01 00:00:00", "01/08/2024", "01/08/24"):
         assert np.isnan(dates.date_value_to_epoch_days(value))
 
-    january_31 = datetime(2024, 1, 31, tzinfo=timezone.utc)
     assert dates.date_value_to_epoch_days("31/01/2024") == pytest.approx(
-        _days(january_31)
+        _days("2024-01-31T00:00:00+00:00")
     )
     assert dates.date_value_to_epoch_days("01/31/2024") == pytest.approx(
-        _days(january_31)
+        _days("2024-01-31T00:00:00+00:00")
     )
     assert dates.date_value_to_epoch_days("2024/01/31") == pytest.approx(
-        _days(january_31)
+        _days("2024-01-31T00:00:00+00:00")
     )
-
 
 
 def test_month_labels_remain_categories_but_month_year_is_a_date():
@@ -81,7 +81,6 @@ def test_month_labels_remain_categories_but_month_year_is_a_date():
     assert not column_detection.is_date_like(month_labels, "month")
     assert np.isnan(dates.date_value_to_epoch_days("Jan"))
     assert np.isfinite(dates.date_value_to_epoch_days("Jan 2024"))
-
 
 
 def test_numeric_looking_text_columns_are_not_inferred_as_dates():
@@ -112,11 +111,11 @@ def test_date_to_days_handles_mixed_values_without_datetime64_assignment():
 
     assert result.index.tolist() == index
     assert result.dtype == float
-    assert result.iloc[0] == pytest.approx(_days(datetime(2024, 1, 31, tzinfo=timezone.utc)))
-    assert result.iloc[1] == pytest.approx(_days(datetime(1, 8, 1, tzinfo=timezone.utc)))
+    assert result.iloc[0] == pytest.approx(_days("2024-01-31T00:00:00+00:00"))
+    assert result.iloc[1] == pytest.approx(_days("0001-08-01T00:00:00+00:00"))
     assert np.isnan(result.iloc[2])
     assert np.isnan(result.iloc[3])
-    assert result.iloc[4] == pytest.approx(_days(EPOCH + timedelta(seconds=1_700_000_000)))
+    assert result.iloc[4] == pytest.approx(_days("2023-11-14T22:13:20+00:00"))
 
 
 def test_date_to_days_accepts_numeric_yyyymmdd_and_mixed_epoch_units():
@@ -125,9 +124,9 @@ def test_date_to_days_accepts_numeric_yyyymmdd_and_mixed_epoch_units():
     values = pd.Series([20240131, 45200, 1_700_000_000, 42], dtype="int64")
     result = preprocessing._date_to_days(values)
 
-    assert result.iloc[0] == pytest.approx(_days(datetime(2024, 1, 31, tzinfo=timezone.utc)))
-    assert result.iloc[1] == pytest.approx(_days(datetime(2023, 10, 1, tzinfo=timezone.utc)))
-    assert result.iloc[2] == pytest.approx(_days(EPOCH + timedelta(seconds=1_700_000_000)))
+    assert result.iloc[0] == pytest.approx(_days("2024-01-31T00:00:00+00:00"))
+    assert result.iloc[1] == pytest.approx(_days("2023-10-01T00:00:00+00:00"))
+    assert result.iloc[2] == pytest.approx(_days("2023-11-14T22:13:20+00:00"))
     assert np.isnan(result.iloc[3])
 
 
@@ -213,7 +212,9 @@ def test_dataset_profile_reports_invalid_date_values_without_sample_values():
 def test_datetime_parser_rejects_timezone_conversion_overflow():
     from bankpropensity.data import dates
 
-    extreme_offset = timezone(timedelta(hours=14))
-    value = datetime(1, 1, 1, tzinfo=extreme_offset)
+    import datetime as dt
+
+    extreme_offset = dt.timezone(dt.timedelta(hours=14))
+    value = dt.datetime(1, 1, 1, tzinfo=extreme_offset)
 
     assert np.isnan(dates.datetime_to_epoch_days(value))
