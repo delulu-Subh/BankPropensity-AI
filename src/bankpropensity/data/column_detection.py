@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 
 _SENSITIVE_NAME_PATTERN = re.compile(
-    r"(?:^|[_\W])(account_age|age|gender|sex|race|ethnicity|religion|caste|disability|"
+    r"(?:^|[_\W])(?<!account_)(age|gender|sex|race|ethnicity|religion|caste|disability|"
     r"nationality|marital|pregnancy|health)(?:$|[_\W])",
     re.IGNORECASE,
 )
