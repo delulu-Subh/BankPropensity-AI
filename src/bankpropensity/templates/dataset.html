@@ -194,8 +194,9 @@
         </select>
         <small id="target-hint">A suggestion is preselected when the dataset contains a plausible supported outcome. Verify it before training.</small>
       </label>
-      <label for="positive-label" id="positive-label-field">Positive class
-        <select name="positive_label" id="positive-label" data-initial-value="{{ form_values.get('positive_label', '') }}" aria-describedby="pos-hint" required>
+      {% set chosen_option = training_options|selectattr('name', 'equalto', chosen_target)|first %}
+      <label for="positive-label" id="positive-label-field" {% if chosen_option and chosen_option.task_type != 'binary_classification' %}hidden{% endif %}>Positive class
+        <select name="positive_label" id="positive-label" data-initial-value="{{ form_values.get('positive_label', '') }}" aria-describedby="pos-hint" {% if not chosen_option or chosen_option.task_type == 'binary_classification' %}required{% else %}disabled{% endif %}>
           <option value="">Select positive class</option>
         </select>
         <small id="pos-hint">Required only for binary classification. Multiclass and regression use all classes or numeric values.</small>
