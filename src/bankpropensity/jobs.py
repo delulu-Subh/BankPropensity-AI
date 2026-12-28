@@ -1041,6 +1041,189 @@ def execute_job(db: Database, store: Storage, job: dict[str, Any]) -> dict[str, 
         heartbeat.join(timeout=2.0)
 
 
+
+def _exports_from_job_rows(rows: list[dict[str, Any]]) -> set[tuple[str, str]]:
+    """Return only validated export object references from persisted job results."""
+    exports: set[tuple[str, str]] = set()
+    for row in rows:
+        result = json_loads(row.get("result"), {})
+        if not isinstance(result, dict):
+            continue
+        export_id = result.get("export_id")
+        extension = result.get("extension")
+        if not isinstance(export_id, str) or extension not in {".csv", ".pdf", ".xlsx"}:
+            continue
+        try:
+            exports.add((validate_id(export_id), str(extension)))
+        except ValueError:
+            logger.warning("Ignoring invalid export reference during deletion reconciliation.")
+    return exports
+
+
+def _reconcile_postgres_deleting_resources(
+    db: Database,
+    store: Storage,
+    *,
+    limit: int,
+) -> int:
+    """Claim Postgres deletion candidates through narrow definer functions, then clean by tenant."""
+    worker_id = f"cleanup:{uuid.uuid4().hex}"
+    safe_limit = max(1, min(int(limit), 500))
+    with db.transaction() as session:
+        deleting_datasets = session.fetchall(
+            "SELECT resource_id, organization_id "
+            "FROM claim_deleting_datasets(?, ?, ?)",
+            (worker_id, safe_limit, 300),
+        )
+        deleting_models = session.fetchall(
+            "SELECT resource_id, organization_id "
+            "FROM claim_deleting_models(?, ?, ?)",
+            (worker_id, safe_limit, 300),
+        )
+
+    reconciled = 0
+    for candidate in deleting_datasets:
+        dataset_id = str(candidate["resource_id"])
+        org_id = str(candidate["organization_id"])
+        try:
+            with db.transaction(org_id=org_id) as session:
+                active_jobs = int(
+                    session.scalar(
+                        "SELECT COUNT(*) FROM jobs WHERE organization_id = ? "
+                        "AND status IN ('queued', 'running') AND (dataset_id = ? "
+                        "OR model_run_id IN (SELECT id FROM model_runs "
+                        "WHERE organization_id = ? AND dataset_id = ?))",
+                        (org_id, dataset_id, org_id, dataset_id),
+                    ) or 0
+                )
+                models = session.fetchall(
+                    "SELECT id FROM model_runs WHERE organization_id = ? AND dataset_id = ?",
+                    (org_id, dataset_id),
+                )
+                export_rows = session.fetchall(
+                    "SELECT result FROM jobs WHERE organization_id = ? "
+                    "AND status = 'succeeded' AND (dataset_id = ? OR model_run_id IN "
+                    "(SELECT id FROM model_runs WHERE organization_id = ? AND dataset_id = ?))",
+                    (org_id, dataset_id, org_id, dataset_id),
+                )
+            if active_jobs:
+                with db.transaction(org_id=org_id, immediate=True) as session:
+                    session.execute(
+                        "UPDATE datasets SET cleanup_claimed_at = NULL, cleanup_claimed_by = NULL "
+                        "WHERE organization_id = ? AND id = ? AND cleanup_claimed_by = ?",
+                        (org_id, dataset_id, worker_id),
+                    )
+                continue
+
+            exports = _exports_from_job_rows(export_rows)
+            store.delete_dataset_files(dataset_id)
+            for model in models:
+                store.delete_model_files(str(model["id"]))
+            for export_id, extension in exports:
+                store.delete_export_file(export_id, extension)
+
+            with db.transaction(org_id=org_id, immediate=True) as session:
+                session.execute(
+                    "UPDATE model_runs SET status = 'deleted', "
+                    "deleted_at = COALESCE(deleted_at, ?), is_promoted = false, "
+                    "promoted_at = NULL, promoted_by = NULL, cleanup_claimed_at = NULL, "
+                    "cleanup_claimed_by = NULL WHERE organization_id = ? AND dataset_id = ? "
+                    "AND status = 'deleting'",
+                    (utcnow_iso(), org_id, dataset_id),
+                )
+                session.execute(
+                    "UPDATE datasets SET status = 'deleted', "
+                    "deleted_at = COALESCE(deleted_at, ?), cleanup_claimed_at = NULL, "
+                    "cleanup_claimed_by = NULL WHERE organization_id = ? AND id = ? "
+                    "AND status = 'deleting' AND cleanup_claimed_by = ?",
+                    (utcnow_iso(), org_id, dataset_id, worker_id),
+                )
+            reconciled += 1
+        except Exception:
+            logger.exception(
+                "PostgreSQL dataset deletion reconciliation failed dataset_id=%s org_id=%s",
+                dataset_id,
+                org_id,
+            )
+            try:
+                with db.transaction(org_id=org_id, immediate=True) as session:
+                    session.execute(
+                        "UPDATE datasets SET cleanup_claimed_at = NULL, cleanup_claimed_by = NULL "
+                        "WHERE organization_id = ? AND id = ? AND cleanup_claimed_by = ?",
+                        (org_id, dataset_id, worker_id),
+                    )
+            except Exception:
+                logger.exception(
+                    "Could not release PostgreSQL dataset cleanup lease dataset_id=%s",
+                    dataset_id,
+                )
+
+    for candidate in deleting_models:
+        run_id = str(candidate["resource_id"])
+        org_id = str(candidate["organization_id"])
+        try:
+            with db.transaction(org_id=org_id) as session:
+                active_jobs = int(
+                    session.scalar(
+                        "SELECT COUNT(*) FROM jobs WHERE organization_id = ? "
+                        "AND model_run_id = ? AND status IN ('queued', 'running')",
+                        (org_id, run_id),
+                    ) or 0
+                )
+                export_rows = session.fetchall(
+                    "SELECT result FROM jobs WHERE organization_id = ? "
+                    "AND model_run_id = ? AND status = 'succeeded'",
+                    (org_id, run_id),
+                )
+            if active_jobs:
+                with db.transaction(org_id=org_id, immediate=True) as session:
+                    session.execute(
+                        "UPDATE model_runs SET cleanup_claimed_at = NULL, "
+                        "cleanup_claimed_by = NULL WHERE organization_id = ? AND id = ? "
+                        "AND cleanup_claimed_by = ?",
+                        (org_id, run_id, worker_id),
+                    )
+                continue
+
+            exports = _exports_from_job_rows(export_rows)
+            store.delete_model_files(run_id)
+            for export_id, extension in exports:
+                store.delete_export_file(export_id, extension)
+
+            with db.transaction(org_id=org_id, immediate=True) as session:
+                session.execute(
+                    "UPDATE model_runs SET status = 'deleted', "
+                    "deleted_at = COALESCE(deleted_at, ?), is_promoted = false, "
+                    "promoted_at = NULL, promoted_by = NULL, cleanup_claimed_at = NULL, "
+                    "cleanup_claimed_by = NULL WHERE organization_id = ? AND id = ? "
+                    "AND status = 'deleting' AND cleanup_claimed_by = ?",
+                    (utcnow_iso(), org_id, run_id, worker_id),
+                )
+            reconciled += 1
+        except Exception:
+            logger.exception(
+                "PostgreSQL model deletion reconciliation failed model_run_id=%s org_id=%s",
+                run_id,
+                org_id,
+            )
+            try:
+                with db.transaction(org_id=org_id, immediate=True) as session:
+                    session.execute(
+                        "UPDATE model_runs SET cleanup_claimed_at = NULL, "
+                        "cleanup_claimed_by = NULL WHERE organization_id = ? AND id = ? "
+                        "AND cleanup_claimed_by = ?",
+                        (org_id, run_id, worker_id),
+                    )
+            except Exception:
+                logger.exception(
+                    "Could not release PostgreSQL model cleanup lease model_run_id=%s",
+                    run_id,
+                )
+    if reconciled:
+        metrics.inc("bankpropensity_resources_reconciled_total", reconciled, labels={"backend":"postgres"})
+    return reconciled
+
+
 def reconcile_deleting_resources(
     db: Database,
     store: Storage,
@@ -1053,6 +1236,8 @@ def reconcile_deleting_resources(
     backend. PostgreSQL deployments require an explicitly privileged maintenance
     process rather than weakening runtime RLS roles.
     """
+    if db.backend == "postgres":
+        return _reconcile_postgres_deleting_resources(db, store, limit=limit)
     if db.backend != "sqlite":
         return 0
     safe_limit = max(1, min(int(limit), 500))
