@@ -13,6 +13,7 @@ from bankpropensity.data.automl import build_automl_assessment
 from bankpropensity.data.column_detection import (
     infer_date_columns,
     infer_identifier_columns,
+    is_sensitive_like,
 )
 
 SENSITIVE_PATTERN = re.compile(
@@ -203,7 +204,7 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
         }
 
         lowered = column_name.lower()
-        sensitive_field = bool(SENSITIVE_PATTERN.search(column_name))
+        sensitive_field = is_sensitive_like(column_name)
         identifier_field = column_name in identifier_columns
         date_field = column_name in date_columns
 
