@@ -18,12 +18,12 @@ from bankpropensity.data.column_detection import (
     is_sensitive_like,
 )
 from bankpropensity.data.validation import validate_binary_target
-from bankpropensity.modeling.monitoring import build_feature_reference
 from bankpropensity.modeling.metrics import (
     classification_metrics,
     select_cost_threshold,
     select_f1_threshold,
 )
+from bankpropensity.modeling.monitoring import build_feature_reference
 from bankpropensity.modeling.preprocessing import (
     build_preprocessor,
     normalize_input_features,
@@ -412,9 +412,13 @@ def train_models(
         column for column in sensitive_columns
         if column not in included_sensitive_columns
     ]
-    if included_sensitive_columns and len((sensitive_feature_justification or "").strip()) < 30:
+    if (
+        included_sensitive_columns
+        and len((sensitive_feature_justification or "").strip()) < 30
+    ):
         raise ValueError(
-            "Including sensitive features requires a documented justification of at least 30 characters."
+            "Including sensitive features requires a documented justification "
+            "of at least 30 characters."
         )
     excluded_outcome_columns = [
         str(column)
