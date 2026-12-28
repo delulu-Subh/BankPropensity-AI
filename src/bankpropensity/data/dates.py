@@ -7,8 +7,7 @@ import re
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
-from dateutil.parser import ParserError
-from dateutil.parser import parse as parse_datetime
+from dateutil.parser import ParserError, parse as parse_datetime
 
 UTC = timezone.utc
 UNIX_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
