@@ -224,3 +224,130 @@ def test_interrupted_legacy_model_encryption_migration_resumes_on_next_load(
     assert not marker.exists()
     # The re-signed manifest must validate on all later loads.
     assert resumed.load_model(run_id, organization_id="tenant-test") == expected
+
+
+def test_s3_object_storage_encrypts_and_rehydrates_complete_resources(
+    tmp_path, monkeypatch
+):
+    import io
+    import shutil
+    import sys
+    import types
+
+    objects = {}
+
+    class FakePaginator:
+        def paginate(self, *, Bucket, Prefix):
+            contents = [
+                {"Key": key}
+                for key in sorted(objects)
+                if key.startswith(Prefix)
+            ]
+            yield {"Contents": contents}
+
+    class FakeS3:
+        def put_object(self, *, Bucket, Key, Body, **kwargs):
+            objects[Key] = bytes(Body)
+            self.last_put = kwargs
+            return {"ETag": "test-etag"}
+
+        def get_object(self, *, Bucket, Key):
+            if Key not in objects:
+                raise FileNotFoundError(Key)
+            return {"Body": io.BytesIO(objects[Key])}
+
+        def get_paginator(self, operation):
+            assert operation == "list_objects_v2"
+            return FakePaginator()
+
+        def delete_objects(self, *, Bucket, Delete):
+            for item in Delete["Objects"]:
+                objects.pop(item["Key"], None)
+
+        def delete_object(self, *, Bucket, Key):
+            objects.pop(Key, None)
+
+        def head_bucket(self, *, Bucket):
+            return {"ResponseMetadata": {"HTTPStatusCode": 200}}
+
+    client = FakeS3()
+    boto3_module = types.ModuleType("boto3")
+    boto3_module.client = lambda **kwargs: client
+    botocore_module = types.ModuleType("botocore")
+    config_module = types.ModuleType("botocore.config")
+
+    class FakeConfig:
+        def __init__(self, **kwargs):
+            self.options = kwargs
+
+    config_module.Config = FakeConfig
+    monkeypatch.setitem(sys.modules, "boto3", boto3_module)
+    monkeypatch.setitem(sys.modules, "botocore", botocore_module)
+    monkeypatch.setitem(sys.modules, "botocore.config", config_module)
+    monkeypatch.setenv("BANKPROPENSITY_ENV", "development")
+    monkeypatch.setenv("BANKPROPENSITY_OBJECT_STORAGE_BUCKET", "bp-test-bucket")
+    monkeypatch.setenv("BANKPROPENSITY_OBJECT_STORAGE_PREFIX", "unit-tests/bankpropensity")
+    monkeypatch.setenv("BANKPROPENSITY_OBJECT_STORAGE_SSE", "AES256")
+    monkeypatch.delenv("BANKPROPENSITY_OBJECT_STORAGE_ACCESS_KEY_ID", raising=False)
+    monkeypatch.delenv("BANKPROPENSITY_OBJECT_STORAGE_SECRET_ACCESS_KEY", raising=False)
+
+    signing_key = "s3-test-model-signing-key-0123456789"
+    encryption_key = "s3-test-storage-encryption-key-0123456789"
+    store = Storage(
+        tmp_path,
+        signing_key=signing_key,
+        encryption_key=encryption_key,
+    )
+    assert store.check_object_storage() is True
+
+    private_marker = "REMOTE-CUSTOMER-DATA-DO-NOT-LEAK"
+    frame = pd.DataFrame(
+        {"customer_note": [private_marker, "second row"], "subscribed": ["yes", "no"]}
+    )
+    dataset_id = store.save_dataset(frame, {"filename": "remote.csv"})
+    run_id = new_id()
+    store.save_model(
+        run_id,
+        {"private_marker": private_marker},
+        {"filename": "remote.csv", "private_marker": private_marker},
+        organization_id="tenant-remote-test",
+    )
+    export_id = new_id()
+    export_bytes = f"customer_note\\n{private_marker}\\n".encode()
+    store.save_export(export_id, ".csv", export_bytes)
+
+    encrypted_objects = list(objects.values())
+    assert encrypted_objects
+    assert all(value.startswith(b"BPSTOR1:") for value in encrypted_objects)
+    assert all(private_marker.encode() not in value for value in encrypted_objects)
+    assert client.last_put["ServerSideEncryption"] == "AES256"
+
+    # Simulate another container: no local cache, but the same configured bucket/prefix.
+    shutil.rmtree(store.dataset_dir(dataset_id))
+    shutil.rmtree(store.model_dir(run_id))
+    store.export_path(export_id, ".csv").unlink()
+
+    assert store.load_dataset(dataset_id).equals(frame)
+    assert store.dataset_metadata(dataset_id)["filename"] == "remote.csv"
+    assert store.load_model(run_id, organization_id="tenant-remote-test") == {
+        "private_marker": private_marker
+    }
+    assert store.model_metadata(run_id)["private_marker"] == private_marker
+    assert store.load_export(export_id, ".csv") == export_bytes
+
+    store.delete_dataset_files(dataset_id)
+    store.delete_model_files(run_id)
+    store.delete_export_file(export_id, ".csv")
+    assert not objects
+
+
+def test_production_storage_requires_durable_object_bucket(tmp_path, monkeypatch):
+    monkeypatch.setenv("BANKPROPENSITY_ENV", "development")
+    monkeypatch.delenv("BANKPROPENSITY_OBJECT_STORAGE_BUCKET", raising=False)
+
+    with pytest.raises(ArtifactIntegrityError, match="OBJECT_STORAGE_BUCKET"):
+        Storage(
+            tmp_path,
+            encryption_key="required-storage-encryption-key-0123456789",
+            object_storage_required=True,
+        )
