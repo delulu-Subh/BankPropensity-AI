@@ -101,7 +101,9 @@ def test_upload_train_predict_batch_and_exports(tmp_path):
     html = page.get_data(as_text=True)
     assert 'data-recommended-target="subscribed"' in html
     assert 'value="subscribed"' in html
-    assert "Recommended prediction target: subscribed" in html
+    assert "Suggested prediction target: subscribed" in html
+    assert "AUTOMATED ML ASSESSMENT" in html
+    assert "Binary classification" in html
     # Regression assertion: column profile table MUST render all 5 column rows.
     assert html.count("<td><b>") == 5
 
