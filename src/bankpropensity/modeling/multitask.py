@@ -39,6 +39,7 @@ from bankpropensity.data.column_detection import (
     infer_identifier_columns,
     is_sensitive_like,
 )
+from bankpropensity.modeling.monitoring import build_feature_reference
 from bankpropensity.modeling.preprocessing import (
     build_preprocessor,
     normalize_input_features,
@@ -650,6 +651,9 @@ def train_multitask_models(
     y_train = y.iloc[train_idx]
     y_val = y.iloc[validation_idx]
     y_test = y.iloc[test_idx]
+    feature_reference = build_feature_reference(
+        X_train, numeric_columns, categorical_columns
+    )
     report = progress_callback or (lambda _value: None)
     report(15)
 
@@ -868,6 +872,7 @@ def train_multitask_models(
         "target_classes": class_labels,
         "target_counts": target_counts,
         "reference_values": reference_values(X_train, date_columns=date_columns),
+        "feature_reference": feature_reference,
         "training_sample": {
             "sampled": sampled,
             "fit_rows": int(len(X_fit)),
