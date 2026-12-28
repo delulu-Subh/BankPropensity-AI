@@ -1006,7 +1006,7 @@ def _heartbeat_loop(
                     "WHERE organization_id = ? AND id = ? AND worker_id = ? AND status = 'running'",
                     (utcnow_iso(), organization_id, job_id, worker_id),
                 )
-            write_worker_heartbeat()
+            write_worker_heartbeat(db, worker_id)
         except Exception:
             logger.exception(
                 "Background job heartbeat update failed job_id=%s org_id=%s",
