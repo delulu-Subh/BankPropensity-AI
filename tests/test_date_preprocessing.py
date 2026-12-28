@@ -7,9 +7,9 @@ import pytest
 from bankpropensity.data.column_detection import infer_date_columns, is_date_like
 from bankpropensity.data.dates import date_value_to_epoch_days, epoch_days_to_iso
 from bankpropensity.modeling.preprocessing import (
-    _date_to_days,
     normalize_input_features,
     reference_values,
+    _date_to_days,
 )
 
 
