@@ -14,6 +14,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
 
+import pandas as pd
+
 from flask import (
     Blueprint,
     Flask,
@@ -31,7 +33,6 @@ from flask import (
     session,
     url_for,
 )
-import pandas as pd
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 from werkzeug.middleware.proxy_fix import ProxyFix
