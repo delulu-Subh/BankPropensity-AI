@@ -18,8 +18,8 @@ from errno import (
     ECONNRESET,
     EHOSTUNREACH,
     ENETUNREACH,
-    ETIMEDOUT,
     EPIPE,
+    ETIMEDOUT,
 )
 from pathlib import Path
 from typing import Any
@@ -1077,7 +1077,9 @@ def reconcile_deleting_resources(
                     try:
                         exports.add((validate_id(export_id), extension))
                     except ValueError:
-                        logger.warning("Ignoring invalid export reference during deletion reconciliation.")
+                        logger.warning(
+                            "Ignoring invalid export reference during deletion reconciliation."
+                        )
         try:
             store.delete_dataset_files(dataset_id)
             for model in models:
@@ -1131,7 +1133,9 @@ def reconcile_deleting_resources(
                     try:
                         exports.add((validate_id(export_id), extension))
                     except ValueError:
-                        logger.warning("Ignoring invalid export reference during model reconciliation.")
+                        logger.warning(
+                            "Ignoring invalid export reference during model reconciliation."
+                        )
         try:
             store.delete_model_files(run_id)
             for export_id, extension in exports:
