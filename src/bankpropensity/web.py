@@ -54,6 +54,7 @@ from bankpropensity.auth import (
     role_has_permission,
 )
 from bankpropensity.connection_security import secure_postgres_url, secure_redis_url
+from bankpropensity.data.automl import _leakage_suspects
 from bankpropensity.data.io import (
     MAX_COLUMNS,
     MAX_ROWS,
@@ -1160,6 +1161,19 @@ def train_dataset(dataset_id: str):
         if selected_target_assessment
         else []
     )
+    if (
+        task_type == "binary_classification"
+        and selected_target_assessment is not None
+        and "auto_excluded_columns" not in selected_target_assessment
+    ):
+        # Ambiguous profiles defer the expensive full leakage scan until the user
+        # chooses one target. This keeps upload/profile latency bounded without
+        # weakening the selected target's training-time leakage exclusions.
+        selected_frame = _storage().load_dataset(str(dataset_row["id"]))
+        selected_suspects = _leakage_suspects(selected_frame, target_column)
+        automatic_leakage_exclusions = [
+            item["column"] for item in selected_suspects if item.get("auto_exclude")
+        ]
     exclude_columns = list(
         dict.fromkeys(exclude_columns + [str(column) for column in automatic_leakage_exclusions])
     )
