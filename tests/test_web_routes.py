@@ -3,6 +3,7 @@
 import json
 import re
 import time
+import uuid
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
 
@@ -807,6 +808,50 @@ def test_transient_training_failure_is_requeued_then_succeeds(tmp_path, monkeypa
     assert completed["status"] == "succeeded"
     assert completed["attempt_count"] == 2
     assert calls["count"] == 2
+
+
+def test_batch_export_retry_reuses_same_export_key(tmp_path, monkeypatch):
+    app, _org, _user = _make_app_and_user(tmp_path, csrf_enabled=False)
+    client = _login(app.test_client())
+    store = Storage(tmp_path, signing_key=app.config["ARTIFACT_SIGNING_KEY"])
+    _dataset_id, model_id = _upload_and_train_for_deletion(
+        app, client, store, "batch-export-retry-train.csv"
+    )
+
+    queued = client.post(
+        f"/models/{model_id}/batch-score",
+        data={"file": (BytesIO(sample_csv(18)), "batch-export-retry.csv")},
+        content_type="multipart/form-data",
+    )
+    assert queued.status_code == 302
+    job_id = queued.headers["Location"].rstrip("/").split("/")[-1]
+    stable_export_id = uuid.UUID(job_id).hex
+    original_audit = jobs_module.record_audit_event
+    failed_once = {"value": False}
+
+    def fail_after_export(session, **kwargs):
+        if (
+            kwargs.get("action") == "job.succeeded.batch_score"
+            and not failed_once["value"]
+        ):
+            failed_once["value"] = True
+            raise TimeoutError("temporary failure committing job completion")
+        return original_audit(session, **kwargs)
+
+    monkeypatch.setattr(jobs_module, "record_audit_event", fail_after_export)
+
+    assert run_worker_loop(app.extensions["db"], store, once=True) == 1
+    retrying = client.get(f"/api/v1/jobs/{job_id}").get_json()
+    assert retrying["status"] == "queued"
+    assert retrying["error_code"] == "transient_error"
+    assert store.export_path(stable_export_id, ".csv").is_file()
+
+    assert run_worker_loop(app.extensions["db"], store, once=True) == 1
+    completed = client.get(f"/api/v1/jobs/{job_id}").get_json()
+    assert completed["status"] == "succeeded"
+    assert completed["result"]["export_id"] == stable_export_id
+    export_files = list(store.exports.glob("*.csv"))
+    assert export_files == [store.export_path(stable_export_id, ".csv")]
 
 
 def test_deleting_dataset_is_reconciled_after_interrupted_storage_cleanup(tmp_path):
