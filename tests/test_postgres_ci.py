@@ -160,6 +160,9 @@ def test_postgres_tenant_rls_and_worker_role_separation():
                 web.execute(
                     "SELECT * FROM claim_deleting_datasets('web-must-not-clean', 10, 300)"
                 ).fetchone()
+            with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                web.execute("SELECT record_worker_heartbeat('web-must-not-write')").fetchone()
+            assert web.execute("SELECT worker_heartbeat_is_fresh(90)").fetchone()[0] is False
 
         # The isolated worker login can reclaim a stale job and claim it, without BYPASSRLS.
         worker_db = Database(WORKER_DSN)
@@ -198,6 +201,12 @@ def test_postgres_tenant_rls_and_worker_role_separation():
             assert (model_id, org_a) in claimed_models
             with pytest.raises(psycopg.errors.InsufficientPrivilege):
                 worker.execute("SELECT purge_expired_idempotency_keys(10)").fetchone()
+            worker.execute("SELECT record_worker_heartbeat(%s)", ("ci-worker-heartbeat",))
+            with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                worker.execute("SELECT worker_heartbeat_is_fresh(90)").fetchone()
+
+        with psycopg.connect(WEB_DSN, autocommit=True) as web:
+            assert web.execute("SELECT worker_heartbeat_is_fresh(90)").fetchone()[0] is True
     finally:
         with psycopg.connect(ADMIN_DSN) as admin:
             admin.execute(
