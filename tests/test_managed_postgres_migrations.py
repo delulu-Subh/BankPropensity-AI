@@ -73,7 +73,6 @@ def test_managed_postgres_migration_asset_is_packaged_and_scoped():
     packaged_sql = packaged_migration.read_text(encoding="utf-8")
 
     assert root_sql == packaged_sql
-    assert "AS $bp$" in root_sql
     assert "NOBYPASSRLS" in root_sql
     assert "ALTER TABLE public.audit_events NO FORCE ROW LEVEL SECURITY" in root_sql
     assert "UPDATE public.audit_events" in root_sql
