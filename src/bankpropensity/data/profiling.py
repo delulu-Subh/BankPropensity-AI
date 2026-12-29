@@ -14,6 +14,7 @@ from bankpropensity.data.automl import (
     build_automl_assessment,
     is_explicit_target_field_name,
     is_post_call_duration,
+    is_secondary_outcome_candidate,
 )
 from bankpropensity.data.column_detection import (
     infer_boolean_columns,
@@ -22,6 +23,7 @@ from bankpropensity.data.column_detection import (
     infer_numeric_columns,
     is_sensitive_column_name,
     is_text_like,
+    normalize_boolean_series,
 )
 from bankpropensity.data.dates import (
     date_value_to_epoch_days,
@@ -1009,6 +1011,7 @@ def _build_workflow_recommendations(
             or name in date_columns
             or name in target_names
             or is_explicit_target_field_name(name)
+            or is_secondary_outcome_candidate(frame, name)
             or bool(by_name.get(name, {}).get("sensitive"))
             or any(term in lowered for term in POST_OUTCOME_TERMS)
             or is_post_call_duration(frame, name)
@@ -1228,20 +1231,30 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
             else "categorical"
         )
         constant_field = unique_count <= 1
+        secondary_outcome_field = is_secondary_outcome_candidate(frame, column_name)
         feature_role = (
             "constant" if constant_field
             else "identifier" if identifier_field
+            else "outcome_candidate" if secondary_outcome_field
             else "sensitive" if sensitive_field
             else "feature"
         )
         training_action = (
-            "excluded" if constant_field or identifier_field else "included"
+            "excluded"
+            if constant_field or identifier_field or secondary_outcome_field
+            else "included"
         )
         training_reason = (
             "No observed variation; this field cannot distinguish records."
             if constant_field
             else "Identifier-like field; excluded by default to reduce memorization."
             if identifier_field
+            else (
+                "Possible separate classification outcome or label; excluded by default "
+                "because it may not exist when new records are scored. Select it explicitly "
+                "only after confirming prediction-time availability."
+            )
+            if secondary_outcome_field
             else (
                 "Potentially sensitive field; included but flagged for fairness "
                 "and privacy review."
@@ -1313,8 +1326,8 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
                 None
                 if sensitive_field or identifier_field
                 else {
-                    "true_count": int((series == True).sum()),  # noqa: E712
-                    "false_count": int((series == False).sum()),  # noqa: E712
+                    "true_count": int(normalize_boolean_series(series).eq(True).fillna(False).sum()),
+                    "false_count": int(normalize_boolean_series(series).eq(False).fillna(False).sum()),
                 }
             )
         elif is_numeric:
