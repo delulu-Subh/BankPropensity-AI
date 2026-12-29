@@ -67,7 +67,10 @@ def test_postgres_backup_dsn_requires_verify_full_and_readable_ca(tmp_path, monk
 def test_postgres_backup_dsn_rejects_non_verifying_tls(tmp_path):
     ca = tmp_path / "ca.crt"
     ca.write_text("synthetic CA", encoding="ascii")
-    dsn = f"postgresql://backup_admin@db.example.test/bankpropensity?sslmode=require&sslrootcert={ca}"
+    dsn = (
+        "postgresql://backup_admin@db.example.test/bankpropensity"
+        f"?sslmode=require&sslrootcert={ca}"
+    )
     with pytest.raises(BackupError, match="verify-full"):
         postgres_environment(dsn)
 
