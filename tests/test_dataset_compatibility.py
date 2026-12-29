@@ -7,10 +7,10 @@ from importlib import import_module
 import numpy as np
 import pandas as pd
 import pytest
+
 from bankpropensity.data.column_detection import is_date_like
 from bankpropensity.modeling.preprocessing import _date_to_days
 from bankpropensity.modeling.trainer import score_frame, train_models
-
 
 MONTHS = np.array(
     ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
