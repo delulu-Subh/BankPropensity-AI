@@ -205,7 +205,11 @@ def _aggregate_trials(trials: list[dict[str, Any]], task: str) -> dict[str, Any]
     primary = "roc_auc" if task == "binary_classification" else (
         "balanced_accuracy" if task == "multiclass_classification" else "rmse"
     )
-    direction = -1.0 if primary == "rmse" else 1.0
+    selection_rank = (
+        metrics[primary]["mean"]
+        if primary == "rmse"
+        else -metrics[primary]["mean"]
+    )
     return {
         "outer_fold_count": len(trials),
         "primary_metric": primary,
@@ -213,9 +217,7 @@ def _aggregate_trials(trials: list[dict[str, Any]], task: str) -> dict[str, Any]
         "mean_fit_and_search_seconds": round(
             statistics.mean(float(trial["search_seconds"]) for trial in trials), 4
         ),
-        "selection_rank_value": (
-            round(direction * metrics[primary]["mean"], 6) if primary in metrics else None
-        ),
+        "selection_rank_value": round(selection_rank, 6) if primary in metrics else None,
     }
 
 
