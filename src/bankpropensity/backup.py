@@ -404,6 +404,51 @@ def _extract_artifacts(archive_path: Path, destination: Path) -> None:
         raise BackupError("Backup archive does not contain an instance artifact directory.")
 
 
+
+def _apply_runtime_ownership(root: Path, runtime_uid: int | None, runtime_gid: int | None) -> None:
+    """Give the restored private tree to the non-root application process."""
+    if os.name != "posix" or not hasattr(os, "chown"):
+        raise BackupError(
+            "Restore ownership requires a POSIX host. Run restore from Linux or the "
+            "application container with the intended runtime UID/GID."
+        )
+    uid = os.getuid() if runtime_uid is None else runtime_uid
+    gid = os.getgid() if runtime_gid is None else runtime_gid
+    if (
+        isinstance(uid, bool)
+        or not isinstance(uid, int)
+        or uid < 0
+        or isinstance(gid, bool)
+        or not isinstance(gid, int)
+        or gid < 0
+    ):
+        raise BackupError("Runtime artifact UID and GID must be non-negative integers.")
+
+    paths = [root]
+    for parent, directories, files in os.walk(root, topdown=True, followlinks=False):
+        for name in directories:
+            candidate = Path(parent) / name
+            if candidate.is_symlink() or not candidate.is_dir():
+                raise BackupError("Restored artifacts contain a symlink or unsupported object.")
+            paths.append(candidate)
+        for name in files:
+            candidate = Path(parent) / name
+            if candidate.is_symlink() or not candidate.is_file():
+                raise BackupError("Restored artifacts contain a symlink or unsupported object.")
+            paths.append(candidate)
+
+    try:
+        for path in paths:
+            os.chown(path, uid, gid, follow_symlinks=False)
+            os.chmod(path, 0o700 if path.is_dir() else 0o600)
+    except OSError as exc:
+        raise BackupError(
+            "Could not assign restored artifacts to runtime UID "
+            f"{uid} and GID {gid}. Run the restore with sufficient ownership privileges "
+            "or specify the exact application container UID/GID."
+        ) from exc
+
+
 def _validate_restore_target(target_instance: Path) -> Path:
     """Validate a new restore path without creating or following parent symlinks."""
     target = target_instance.expanduser().absolute()
@@ -429,6 +474,8 @@ def _restore_artifacts_and_database(
     source_instance: Path,
     target_instance: Path,
     restore_database: Callable[[], None],
+    runtime_uid: int | None = None,
+    runtime_gid: int | None = None,
 ) -> None:
     """Stage artifacts beside the target and publish only after the DB commits."""
     target = _validate_restore_target(target_instance)
@@ -448,6 +495,7 @@ def _restore_artifacts_and_database(
         # A unique sibling makes cross-filesystem rename impossible and prevents a
         # destination race from overwriting or deleting an operator-owned directory.
         shutil.copytree(source_instance, staging)
+        _apply_runtime_ownership(staging, runtime_uid, runtime_gid)
         restore_database()
         database_restored = True
         try:
@@ -469,6 +517,8 @@ def restore_encrypted_backup(
     target_instance: Path,
     confirmed_database: str,
     encryption_secret: str,
+    runtime_uid: int | None = None,
+    runtime_gid: int | None = None,
 ) -> dict[str, Any]:
     """Verify/decrypt a backup and restore into a new instance directory and named DB."""
     key = derive_backup_key(encryption_secret)
@@ -518,6 +568,8 @@ def restore_encrypted_backup(
         _restore_artifacts_and_database(
             source_instance=staging / "instance",
             target_instance=target,
+            runtime_uid=runtime_uid,
+            runtime_gid=runtime_gid,
             restore_database=lambda: _run_pg_restore(
                 dsn, extracted["database.dump"], confirmed_database
             ),
