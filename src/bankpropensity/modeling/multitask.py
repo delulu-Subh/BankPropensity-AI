@@ -513,7 +513,14 @@ def train_multitask_models(
                 "train/validation/test evaluation."
             )
     else:
-        y = pd.to_numeric(target, errors="coerce").astype(float)
+        numeric_target = (
+            target.astype("string")
+            .str.strip()
+            .str.replace(r"^[£$€₹]\s*", "", regex=True)
+            .str.replace(",", "", regex=False)
+            .str.replace("%", "", regex=False)
+        )
+        y = pd.to_numeric(numeric_target, errors="coerce").astype(float)
         if y.isna().any() or not np.isfinite(y.to_numpy()).all():
             raise ValueError("Regression target must contain finite numeric values only.")
         if len(y) < MIN_REGRESSION_ROWS or int(y.nunique()) < 10:
