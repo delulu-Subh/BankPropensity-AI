@@ -140,9 +140,10 @@ jobs:
           test "$ready" -eq 1
       - name: Install production and test dependencies
         run: python -m pip install --upgrade pip && python -m pip install -e ".[prod,dev]"
-      - name: Apply migrations as a PostgreSQL superuser with verified TLS
+      - name: Apply managed PostgreSQL migrations with verified TLS
         env:
           BANKPROPENSITY_ENV: production
+          BANKPROPENSITY_POSTGRES_MIGRATION_PROFILE: managed-no-superuser
           BANKPROPENSITY_POSTGRES_CA_FILE: ${{ runner.temp }}/bankpropensity-postgres-tls/ca.crt
           BANKPROPENSITY_ADMIN_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/bankpropensity?sslmode=verify-full&sslrootcert=${{ runner.temp }}/bankpropensity-postgres-tls/ca.crt
         run: python -m bankpropensity.cli migrate
