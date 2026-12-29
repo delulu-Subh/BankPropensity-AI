@@ -305,9 +305,43 @@ def main() -> int:
         model_url = urljoin(base_url, model_href)
         model_id = model_url.rstrip("/").split("/")[-1]
 
-        # Single-record prediction runs through the authenticated browser form.
+        # The model card is a tenant-authorized JSON export with lineage and fingerprints.
+        model_card_response = page.context.request.get(
+            f"{base_url}/models/{model_id}/card.json"
+        )
+        if model_card_response.status != 200:
+            raise AssertionError(
+                f"Model card export failed: HTTP {model_card_response.status}."
+            )
+        model_card = model_card_response.json()
+        if (
+            model_card.get("model", {}).get("model_run_id") != model_id
+            or not model_card.get("reproducibility", {}).get("dataset_fingerprint_sha256")
+            or not model_card.get("lineage", {}).get("source_dataset_id")
+        ):
+            raise AssertionError("Model card omitted its run identity, fingerprint or source lineage.")
+
+        # The model page and the feature-drift report are checked by axe-core.
         page.goto(f"{base_url}/models/{model_id}", wait_until="networkidle")
         assert_axe_clean(page, "Model evaluation page")
+        drift_file = page.locator("#drift-file")
+        if not drift_file.count():
+            raise AssertionError("Model page does not expose the drift comparison form.")
+        drift_file.set_input_files({
+            "name": "browser-drift-comparison.csv",
+            "mimeType": "text/csv",
+            "buffer": _scoring_csv(),
+        })
+        page.get_by_role("button", name=re.compile("Run drift comparison")).click()
+        page.get_by_role("heading", name="Drift comparison").wait_for()
+        assert_axe_clean(page, "Unlabelled model drift report")
+        drift_text = page.locator("body").inner_text()
+        if "Performance not measurable" not in drift_text:
+            raise AssertionError(
+                "Unlabelled drift input was incorrectly treated as a labelled performance evaluation."
+            )
+
+        # Single-record prediction runs through the authenticated browser form.
         page.goto(f"{base_url}/models/{model_id}/predict", wait_until="networkidle")
         assert_axe_clean(page, "Single-record prediction page")
         _assert_form_accessibility(page, "#predict-form", "Single-record prediction form")

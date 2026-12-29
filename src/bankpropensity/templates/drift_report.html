@@ -28,7 +28,8 @@
   <div class="panel-heading"><div><p class="eyebrow">FEATURE-LEVEL DIAGNOSTICS</p><h2>Population stability by feature</h2></div></div>
   <div class="table-wrap">
     <table class="metrics-table">
-      <thead><tr><th>Feature</th><th>Type</th><th>Training missing</th><th>Current missing</th><th>PSI</th><th>Signal</th><th>Outside top-50 train levels</th></tr></thead>
+      <caption>Feature-level distribution drift compared with the training reference</caption>
+      <thead><tr><th scope="col">Feature</th><th scope="col">Type</th><th scope="col">Training missing</th><th scope="col">Current missing</th><th scope="col">PSI</th><th scope="col">Signal</th><th scope="col">Outside top-50 train levels</th></tr></thead>
       <tbody>
       {% for item in report.drift.features %}
         <tr>
@@ -55,7 +56,9 @@
       <div class="metric-pair"><span>Positive-rate change</span><b>{{ report.performance.target_rate_change_pp }} pp</b></div>
     {% endif %}
     <div class="table-wrap">
-      <table class="metrics-table"><thead><tr><th>Metric</th><th>Current</th><th>Original held-out</th><th>Delta</th></tr></thead><tbody>
+      <table class="metrics-table">
+        <caption>Labelled comparison metrics versus the original held-out evaluation</caption>
+        <thead><tr><th scope="col">Metric</th><th scope="col">Current</th><th scope="col">Original held-out</th><th scope="col">Delta</th></tr></thead><tbody>
       {% for key, delta in report.performance.metric_deltas_vs_original_holdout.items() %}
         <tr><td>{{ key|replace('_', ' ')|title }}</td>
           <td>{{ '%.4f'|format(report.performance.current_metrics[key]) if report.performance.current_metrics.get(key) is not none else 'N/A' }}</td>
