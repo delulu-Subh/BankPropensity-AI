@@ -61,6 +61,15 @@ CREATE POLICY idempotency_definer_expiry_cleanup ON idempotency_keys
 
 -- A NOLOGIN role can be an object owner without bypassing table RLS. Grant it
 -- transient membership to the migration executor only for ownership transfer.
+ALTER FUNCTION lookup_user_for_login(citext)
+    SET search_path = pg_catalog, public, pg_temp;
+ALTER FUNCTION purge_expired_idempotency_keys(integer)
+    SET search_path = pg_catalog, public, pg_temp;
+ALTER FUNCTION claim_next_queued_job(text)
+    SET search_path = pg_catalog, public, pg_temp;
+ALTER FUNCTION reclaim_stale_jobs(integer)
+    SET search_path = pg_catalog, public, pg_temp;
+
 GRANT bankpropensity_definer TO CURRENT_USER;
 GRANT CREATE ON SCHEMA public TO bankpropensity_definer;
 ALTER FUNCTION lookup_user_for_login(citext) OWNER TO bankpropensity_definer;
@@ -101,11 +110,3 @@ REVOKE ALL ON FUNCTION purge_expired_idempotency_keys(integer)
     FROM PUBLIC, bankpropensity_runtime, bankpropensity_web_runtime,
          bankpropensity_worker_runtime;
 
-ALTER FUNCTION lookup_user_for_login(citext)
-    SET search_path = pg_catalog, public, pg_temp;
-ALTER FUNCTION purge_expired_idempotency_keys(integer)
-    SET search_path = pg_catalog, public, pg_temp;
-ALTER FUNCTION claim_next_queued_job(text)
-    SET search_path = pg_catalog, public, pg_temp;
-ALTER FUNCTION reclaim_stale_jobs(integer)
-    SET search_path = pg_catalog, public, pg_temp;
