@@ -58,6 +58,7 @@ def test_profile_exposes_type_and_training_treatment_for_every_original_column()
                 f"Student {index} enjoys software development and applied mathematics"
                 for index in range(40)
             ],
+            "gender": ["female", "male"] * 20,
         }
     )
 
@@ -72,6 +73,8 @@ def test_profile_exposes_type_and_training_treatment_for_every_original_column()
     assert columns["student_id"]["training_action"] == "excluded"
     assert columns["constant_note"]["training_action"] == "excluded"
     assert columns["department"]["training_action"] == "included"
+    assert columns["gender"]["feature_role"] == "sensitive"
+    assert columns["gender"]["training_action"] == "excluded"
     assert columns["student_bio"]["processing"]
 
 
