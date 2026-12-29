@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 import os
+import pathlib
 import time
-from pathlib import Path
 
 
 DEFAULT_MAX_AGE_SECONDS = 90
 
 
-def heartbeat_path() -> Path:
+def heartbeat_path() -> pathlib.Path:
     """Return the heartbeat file path shared by web and worker processes.
 
     Production web and worker processes must mount the same private instance volume.
@@ -18,21 +18,21 @@ def heartbeat_path() -> Path:
     """
     configured = os.environ.get("BANKPROPENSITY_WORKER_HEARTBEAT_FILE", "").strip()
     if configured:
-        return Path(configured).expanduser()
-    instance = Path(
+        return pathlib.Path(configured).expanduser()
+    instance = pathlib.Path(
         os.environ.get("BANKPROPENSITY_INSTANCE", Path.cwd() / "instance")
     ).expanduser()
     return instance / ".worker-heartbeat"
 
 
 def worker_heartbeat_status(
-    path: str | Path | None = None,
+    path: str | pathlib.Path | None = None,
     *,
     max_age_seconds: int = DEFAULT_MAX_AGE_SECONDS,
     now: float | None = None,
 ) -> str:
     """Return only a small health state; never disclose filesystem paths to callers."""
-    target = Path(path) if path is not None else heartbeat_path()
+    target = pathlib.Path(path) if path is not None else heartbeat_path()
     if not 1 <= int(max_age_seconds) <= 3600:
         raise ValueError("Worker heartbeat age must be between 1 and 3600 seconds.")
     try:
