@@ -288,7 +288,7 @@
                 value="{{ column.name }}"
                 {% if selected_features is not none %}
                   {% if column.name in selected_features %}checked{% endif %}
-                {% elif not column.identifier_like and column.get('feature_role') != 'sensitive' and column.unique > 1 %}
+                {% elif not column.identifier_like and column.unique > 1 %}
                   checked
                 {% endif %}
               >
