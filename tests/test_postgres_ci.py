@@ -29,6 +29,65 @@ from bankpropensity.auth import record_audit_event  # noqa: E402
 from bankpropensity.db import Database, validate_postgres_runtime_role  # noqa: E402
 
 
+def _postgres_worker_child_claim_and_block(notify_pipe, worker_dsn: str) -> None:
+    """Claim one real PostgreSQL job, enter report execution, and remain killable."""
+    import os
+    import time
+    import traceback
+
+    import bankpropensity.jobs as jobs_module
+    from bankpropensity.db import Database
+    from bankpropensity.jobs import claim_next_job, execute_job
+
+    class FakeStore:
+        def load_model(self, *_args, **_kwargs):
+            return {"model": "postgres-worker-process-test"}
+
+        def model_metadata(self, *_args, **_kwargs):
+            return {"report": "postgres-worker-process-test"}
+
+        def save_export(self, *_args, **_kwargs):
+            raise AssertionError("The blocked report must never reach export persistence.")
+
+        def delete_export_file(self, *_args, **_kwargs):
+            return None
+
+    db = None
+    try:
+        db = Database(worker_dsn)
+        job = claim_next_job(db, worker_id="ci-killed-worker-A")
+        if job is None:
+            notify_pipe.send(("child_error", "No queued job was claimable."))
+            return
+        notify_pipe.send(
+            ("claimed", str(job["id"]), int(job["attempt_count"]), job["worker_id"])
+        )
+
+        def block_report(*_args, **_kwargs):
+            notify_pipe.send(("report_started", os.getpid()))
+            while True:
+                time.sleep(1)
+
+        jobs_module.build_decision_report = block_report
+        execute_job(db, FakeStore(), job)
+        notify_pipe.send(("unexpected_completion", str(job["id"])))
+    except BaseException:
+        try:
+            notify_pipe.send(("child_error", traceback.format_exc()))
+        except Exception:
+            pass
+    finally:
+        if db is not None:
+            try:
+                db.close()
+            except Exception:
+                pass
+        try:
+            notify_pipe.close()
+        except Exception:
+            pass
+
+
 def _postgres_upload_child_crash_after_commit(
     notify_pipe,
     database_url: str,
@@ -1211,6 +1270,198 @@ def test_postgres_upload_reconciles_after_process_crash_post_commit(tmp_path, mo
             )
             admin.execute("DELETE FROM users WHERE id = %s", (user_id,))
             admin.execute("DELETE FROM organizations WHERE id = %s", (organization_id,))
+
+def test_postgres_worker_process_crash_reclaims_and_retries_claimed_job(
+    tmp_path,
+):
+    """A killed worker process leaves a stale lease that a replacement can reclaim."""
+    import multiprocessing
+
+    from bankpropensity.db import Database
+    from bankpropensity.jobs import claim_next_job, reclaim_stale_jobs
+
+    organization_id = uuid.uuid4()
+    user_id = uuid.uuid4()
+    dataset_id = uuid.uuid4().hex
+    model_run_id = uuid.uuid4().hex
+    job_id = uuid.uuid4()
+    suffix = uuid.uuid4().hex[:10]
+    process = None
+    parent_pipe = None
+    child_pipe = None
+    worker_db = None
+
+    with psycopg.connect(ADMIN_DSN) as admin:
+        admin.execute(
+            "INSERT INTO organizations (id, name, slug) VALUES (%s, %s, %s)",
+            (organization_id, "PostgreSQL Worker Process Crash", f"worker-crash-{suffix}"),
+        )
+        admin.execute(
+            "INSERT INTO users (id, email, password_hash, display_name) "
+            "VALUES (%s, %s, %s, %s)",
+            (
+                user_id,
+                f"worker-crash-{suffix}@example.test",
+                "x" * 64,
+                "Worker Process Crash Test",
+            ),
+        )
+        admin.execute(
+            "INSERT INTO memberships (organization_id, user_id, role) "
+            "VALUES (%s, %s, 'owner')",
+            (organization_id, user_id),
+        )
+        admin.execute(
+            "INSERT INTO datasets "
+            "(id, organization_id, created_by, filename, extension, object_key, "
+            "row_count, column_count, status) "
+            "VALUES (%s, %s, %s, 'worker-crash.csv', '.csv', "
+            "'datasets/worker-crash.csv', 1, 1, 'ready')",
+            (dataset_id, organization_id, user_id),
+        )
+        admin.execute(
+            "INSERT INTO model_runs "
+            "(id, organization_id, dataset_id, created_by, metadata, "
+            "metadata_schema_version, status, created_at) "
+            "VALUES (%s, %s, %s, %s, '{}', 2, 'succeeded', now())",
+            (model_run_id, organization_id, dataset_id, user_id),
+        )
+        admin.execute(
+            "INSERT INTO jobs "
+            "(id, organization_id, requested_by, kind, model_run_id, status, "
+            "progress, payload, result, attempt_count, max_attempts, "
+            "cancel_requested, created_at) "
+            "VALUES (%s, %s, %s, 'report_pdf', %s, 'queued', 0, '{}', '{}', "
+            "0, 3, false, now())",
+            (job_id, organization_id, user_id, model_run_id),
+        )
+        admin.execute(
+            "INSERT INTO job_outbox "
+            "(organization_id, job_id, event_type, status) "
+            "VALUES (%s, %s, 'job_enqueued', 'pending')",
+            (organization_id, job_id),
+        )
+
+    context = multiprocessing.get_context("spawn")
+    parent_pipe, child_pipe = context.Pipe(duplex=True)
+    process = context.Process(
+        target=_postgres_worker_child_claim_and_block,
+        args=(child_pipe, WORKER_DSN),
+    )
+    try:
+        process.start()
+        child_pipe.close()
+        child_pipe = None
+
+        assert parent_pipe.poll(60), "Worker child did not claim the PostgreSQL job."
+        claimed = parent_pipe.recv()
+        assert claimed == ("claimed", str(job_id), 1, "ci-killed-worker-A")
+
+        assert parent_pipe.poll(60), "Worker did not enter report execution."
+        executing = parent_pipe.recv()
+        assert executing[0] == "report_started"
+
+        with psycopg.connect(ADMIN_DSN) as admin:
+            running = admin.execute(
+                "SELECT status, progress, attempt_count, worker_id, heartbeat_at "
+                "FROM jobs WHERE organization_id = %s AND id = %s",
+                (organization_id, job_id),
+            ).fetchone()
+        assert running is not None
+        assert running[0] == "running"
+        assert running[1] == 20
+        assert running[2] == 1
+        assert running[3] == "ci-killed-worker-A"
+        assert running[4] is not None
+
+        # Kill the actual worker process while it is inside report generation.
+        process.kill()
+        process.join(timeout=15)
+        assert not process.is_alive()
+        assert process.exitcode is not None
+
+        # Model an elapsed lease timeout after the process death. The reclaim
+        # function itself and subsequent claim both run through the real worker role.
+        with psycopg.connect(ADMIN_DSN) as admin:
+            admin.execute(
+                "UPDATE jobs SET heartbeat_at = now() - interval '1 hour', "
+                "error_code = 'worker_timeout', "
+                "error_message = 'Worker stopped responding; retrying.' "
+                "WHERE organization_id = %s AND id = %s",
+                (organization_id, job_id),
+            )
+
+        worker_db = Database(WORKER_DSN)
+        validate_postgres_runtime_role(worker_db, worker=True)
+        assert reclaim_stale_jobs(worker_db, stale_seconds=1) == 1
+
+        replacement = claim_next_job(
+            worker_db,
+            worker_id="ci-replacement-worker-B",
+        )
+        assert replacement is not None
+        assert replacement["id"] == str(job_id)
+        assert replacement["status"] == "running"
+        assert replacement["attempt_count"] == 2
+        assert replacement["worker_id"] == "ci-replacement-worker-B"
+
+        with worker_db.transaction(
+            org_id=str(organization_id), user_id=str(user_id)
+        ) as session:
+            current = session.fetchone(
+                "SELECT status, progress, attempt_count, worker_id, "
+                "error_code, error_message FROM jobs "
+                "WHERE organization_id = ? AND id = ?",
+                (str(organization_id), str(job_id)),
+            )
+            outbox = session.fetchone(
+                "SELECT status FROM job_outbox "
+                "WHERE organization_id = ? AND job_id = ?",
+                (str(organization_id), str(job_id)),
+            )
+        assert current == (
+            "running",
+            0,
+            2,
+            "ci-replacement-worker-B",
+            None,
+            None,
+        )
+        assert outbox is not None and outbox["status"] == "dispatched"
+    finally:
+        if process is not None and process.is_alive():
+            process.kill()
+            process.join(timeout=15)
+        if child_pipe is not None:
+            child_pipe.close()
+        if parent_pipe is not None:
+            parent_pipe.close()
+        if worker_db is not None:
+            worker_db.close()
+        with psycopg.connect(ADMIN_DSN) as admin:
+            admin.execute(
+                "DELETE FROM job_outbox WHERE organization_id = %s",
+                (organization_id,),
+            )
+            admin.execute(
+                "DELETE FROM jobs WHERE organization_id = %s",
+                (organization_id,),
+            )
+            admin.execute(
+                "DELETE FROM model_runs WHERE organization_id = %s",
+                (organization_id,),
+            )
+            admin.execute(
+                "DELETE FROM datasets WHERE organization_id = %s",
+                (organization_id,),
+            )
+            admin.execute(
+                "DELETE FROM memberships WHERE organization_id = %s",
+                (organization_id,),
+            )
+            admin.execute("DELETE FROM users WHERE id = %s", (user_id,))
+            admin.execute("DELETE FROM organizations WHERE id = %s", (organization_id,))
+
 
 def test_postgres_concurrent_uploads_with_same_token_create_one_dataset(
     tmp_path, monkeypatch
