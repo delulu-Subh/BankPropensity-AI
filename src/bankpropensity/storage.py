@@ -1121,7 +1121,9 @@ class S3Storage(Storage):
                 raise ArtifactIntegrityError("S3 backup contains an unsafe object key.")
             normalized = relative.as_posix()
             if normalized in seen:
-                raise ArtifactIntegrityError("S3 backup contains duplicate normalized object paths.")
+                raise ArtifactIntegrityError(
+                    "S3 backup contains duplicate normalized object paths."
+                )
             seen.add(normalized)
 
             local_path = _assert_no_symlink_ancestors(target.joinpath(*relative.parts))
