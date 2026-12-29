@@ -357,7 +357,9 @@ def test_csrf_rejects_missing_token_when_enabled(tmp_path):
     assert ok_upload.status_code == 302
 
 
-def test_alternative_target_requires_confirmation_and_excludes_secondary_outcome_by_default(tmp_path):
+def test_alternative_target_requires_confirmation_and_excludes_secondary_outcome_by_default(
+    tmp_path,
+):
     app, org, _user = _make_app_and_user(tmp_path, csrf_enabled=False)
     client = _login(app.test_client())
     store = Storage(tmp_path, signing_key=app.config["ARTIFACT_SIGNING_KEY"])
