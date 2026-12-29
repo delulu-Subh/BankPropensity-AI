@@ -11,6 +11,8 @@ from sklearn.impute import SimpleImputer
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
+from bankpropensity.data.column_detection import _MONTH_CATEGORY_LABELS
+
 
 def build_preprocessor(frame: pd.DataFrame) -> tuple[ColumnTransformer, list[str], list[str]]:
     numeric = frame.select_dtypes(include=[np.number, "bool"]).columns.astype(str).tolist()
@@ -144,7 +146,8 @@ def _date_to_days(series: pd.Series) -> pd.Series:
                 text.loc[ymd_mask], format="%Y%m%d", errors="coerce", utc=True
             )
 
-        remaining = text.notna() & ~ymd_mask
+        month_label_mask = text.str.casefold().isin(_MONTH_CATEGORY_LABELS)
+        remaining = text.notna() & ~ymd_mask & ~month_label_mask
         if bool(remaining.any()):
             remaining_values = text.loc[remaining]
             numeric_values = pd.to_numeric(remaining_values, errors="coerce")
