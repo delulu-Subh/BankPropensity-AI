@@ -66,7 +66,7 @@
 </section>
 {% endif %}
 
-{% if metadata.profile.get('association_rules') %}
+{% if metadata.profile.get('association_rules') is not none %}
 <section class="panel">
   <div class="panel-heading">
     <div>
