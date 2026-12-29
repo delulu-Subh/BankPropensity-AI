@@ -62,8 +62,19 @@ CREATE POLICY idempotency_definer_expiry_cleanup ON idempotency_keys
     WITH CHECK (true);
 
 DROP POLICY IF EXISTS audit_events_definer_privacy_backfill ON audit_events;
+DROP POLICY IF EXISTS audit_events_definer_privacy_backfill_select ON audit_events;
+
+-- UPDATE statements evaluate both the legacy-row visibility policy and this
+-- narrowly constrained transition policy. The UPDATE policy is PUBLIC because
+-- PostgreSQL role membership checks inside SECURITY DEFINER calls can differ
+-- across managed providers; the column ACL below is the actual write boundary.
+-- The ordinary runtime role has no UPDATE privilege on audit_events.
+CREATE POLICY audit_events_definer_privacy_backfill_select ON audit_events
+    FOR SELECT TO bankpropensity_definer
+    USING (source_ip IS NOT NULL);
+
 CREATE POLICY audit_events_definer_privacy_backfill ON audit_events
-    FOR ALL TO bankpropensity_definer
+    FOR UPDATE TO PUBLIC
     USING (source_ip IS NOT NULL)
     WITH CHECK (source_ip IS NULL AND source_ip_hash IS NOT NULL);
 
