@@ -150,7 +150,7 @@ def test_isolation_forest_marks_outliers_and_exports_scores():
     assert "bp_anomaly_flag" in header
     assert "bp_anomaly_score" in header
     assert "bp_anomaly_percentile" in header
-    assert records.max_row == len(frame) + 1
+    assert sum(1 for _ in records.iter_rows(values_only=True)) == len(frame) + 1
 
 
 def test_analysis_excludes_sensitive_identifier_and_target_columns():
