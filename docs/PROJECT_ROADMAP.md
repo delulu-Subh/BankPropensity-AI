@@ -6,9 +6,9 @@ Build a dependable, general-purpose **structured tabular data intelligence and A
 
 The product contract is: upload a supported dataset, understand its structure and quality, recommend suitable analysis paths, run the selected workflow, validate the output, explain the result, and export it. It must state unsupported formats, ambiguous targets, data-quality problems, and resource limits explicitly. It must never claim to support every possible file or ML problem.
 
-This roadmap describes the candidate implementation in PR #25 and the remaining product work. These changes are not part of the live production application until the pull request is reviewed, merged, and safely deployed.
+PR #25 was merged to `main` and its dataset-intelligence and reporting capabilities are part of the current codebase. The public Render demo's latest live deployment serves commit `20117f3` from PR #25; the current `main` branch and the 2.3.30 hardening candidate are newer. The demo remains Free-tier, ephemeral and synthetic-data-only. PR #27 carries additional release/security hardening; durable production infrastructure and a real backup/restore exercise remain separate operational release gates.
 
-## Candidate capabilities in PR #25 — pending review, merge, and safe deployment
+## Implemented capabilities merged from PR #25
 
 - [x] Bounded CSV and XLSX ingestion with schema, row, column, cell-size, and archive-expansion safeguards. Current data-reader limits include 50,000 rows and 200 columns.
 - [x] Dataset profiling for types, missingness, duplicates, cardinality, identifiers, sensitive fields, leakage candidates, and date fields.
@@ -22,11 +22,11 @@ This roadmap describes the candidate implementation in PR #25 and the remaining 
 - [x] Tenant-scoped background jobs, progress/result tracking, audit integration, and organization-scoped report downloads for the supported workflows.
 - [x] Regression tests for target handling, month/date parsing, diverse tabular datasets, unsupervised jobs, forecasting, and tenant boundaries.
 
-**Release state:** these capabilities remain a candidate until the combined pull request passes all required CI gates, is reviewed, and is deliberately merged and deployed. Passing tests do not by themselves establish production capacity or suitability for consequential decisions.
+**Release state:** these capabilities are merged to `main` and covered by regression/CI tests. The live Free demo is still not a production deployment, and passing tests do not establish production capacity or suitability for consequential decisions.
 
 ## Remaining product work
 
-### Implemented in the PR #25 candidate — automatic analysis planner
+### Automatic analysis planner — implemented on `main`
 
 - [x] Profile supported uploads immediately and retain a complete original-column inventory.
 - [x] Recommend/queue binary or multiclass classification and regression when a target and task are defensible.
@@ -38,9 +38,9 @@ This roadmap describes the candidate implementation in PR #25 and the remaining 
 
 **Acceptance evidence:** automated tests cover CSV upload, the upload-to-worker path, binary and other supervised-target selection, feature selection, numeric-text handling, clustering, anomaly detection, forecasting, and tenant-scoped result downloads. The planner remains bounded by supported formats, the 50,000-row/200-column reader limits, worker resource limits, and conservative semantic heuristics.
 
-Categorical pairwise association is summarized with bias-corrected Cramer's V; frequent-itemset mining and association-rule discovery (for example, support/confidence/lift rule generation) remain a separate future capability.
+Categorical pairwise association is summarized with bias-corrected Cramer's V. Bounded pairwise association rules with support, confidence and lift have also been implemented using anonymized category levels; multi-item frequent-itemset mining remains future work.
 
-### Implemented in this PR #25 candidate — recent intelligence/reporting additions
+### Recent intelligence/reporting additions — implemented on `main`
 
 - [x] Mine bounded pairwise association rules and report support, confidence, and lift using anonymized category levels.
 - [x] Profile free-text fields using aggregate-only length, token, repetition, placeholder, and contact-like-content diagnostics; do not persist words, phrases, or examples.
@@ -48,7 +48,7 @@ Categorical pairwise association is summarized with bias-corrected Cramer's V; f
 - [x] Audit report downloads and enforce organization scope, export permission, and a request rate limit.
 - [x] Preserve SQLite export lookup performance when the unsupervised-job migration rebuilds the jobs table; accept the `Sept` date abbreviation.
 
-**Still not implemented:** semantic sentiment/topic/entity extraction, multi-item frequent-itemset mining, ongoing production drift monitoring, model retirement/rollback automation, durable shared object storage, automated off-site backups, restore drills, and production-scale capacity validation.
+**Still not operationally complete:** semantic sentiment/topic/entity extraction, multi-item frequent-itemset mining, ongoing production drift monitoring, model retirement/rollback automation, provisioning and validating a durable shared object store, executing an off-site backup/restore drill, and production-scale capacity validation. The 2.3.30 hardening candidate contains S3 storage and encrypted backup/restore code, but no live S3 bucket/KMS/IAM setup or isolated restore has been performed.
 
 ### Phase 2 — Broader ingestion and larger datasets
 
