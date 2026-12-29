@@ -81,10 +81,10 @@ _TARGET_WORDS = {
     "demand",
 }
 _POST_EVENT_FIELDS = {
-    "duration",
     "callduration",
     "resultaftercall",
-    "subscriptionstatus",
+    "durationaftercall",
+    "timeoncall",
 }
 _POST_EVENT_PATTERN = re.compile(
     r"(?:aftercall|postcontact|postcampaign|resultafter|outcomeafter|"
@@ -135,7 +135,10 @@ def _leakage_suspects(frame: pd.DataFrame, target_column: str) -> list[dict[str,
                 {
                     "column": name,
                     "severity": "warning",
-                    "reason": "This field may only be available after a campaign interaction.",
+                    "reason": (
+                        "This field strongly suggests information recorded after an event "
+                        "or interaction."
+                    ),
                     "auto_exclude": True,
                     "agreement_pct": None,
                 }
@@ -186,6 +189,16 @@ def _leakage_suspects(frame: pd.DataFrame, target_column: str) -> list[dict[str,
             )
 
     return suspects[:12]
+
+
+def detect_target_leakage(
+    frame: pd.DataFrame,
+    target_column: str,
+) -> list[dict[str, Any]]:
+    """Expose the shared, target-specific leakage assessment to model trainers."""
+    if target_column not in frame.columns:
+        raise ValueError("The selected target column is not present in the dataset.")
+    return _leakage_suspects(frame, target_column)
 
 
 def build_automl_assessment(
