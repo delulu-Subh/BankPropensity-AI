@@ -2155,14 +2155,15 @@ body.app-shell {
 }
 
 .app-shell .app-topbar a.button.secondary {
-  border-color: var(--bp-line-strong);
-  background: rgba(157, 205, 247, .08);
-  color: #d6e8f7;
+  border-color: #31516a;
+  background: #16364d;
+  color: #f2f7fb;
 }
 
 .app-shell .app-topbar a.button.secondary:hover:not(:disabled) {
-  background: rgba(157, 205, 247, .15);
-  color: #f4f9fd;
+  border-color: #476d88;
+  background: #1d4b68;
+  color: #ffffff;
 }
 .app-content .success {
   color: var(--bp-success);
