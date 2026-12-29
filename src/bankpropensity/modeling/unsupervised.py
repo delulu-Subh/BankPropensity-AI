@@ -95,9 +95,6 @@ def _feature_schema(
         column_profile = column_profiles.get(name, {})
         lowered = name.strip().lower()
 
-        if bool(column_profile.get("sensitive")):
-            excluded[name] = "sensitive or protected attribute"
-            continue
         if name in identifier_names or bool(column_profile.get("identifier_like")):
             excluded[name] = "identifier-like field"
             continue
@@ -410,6 +407,11 @@ def run_unsupervised_analysis(
         "rows_analyzed": int(len(frame)),
         "feature_count": int(len(selected)),
         "features_used": selected,
+        "sensitive_features_used": [
+            name
+            for name in selected
+            if bool(column_profiles.get(name, {}).get("sensitive"))
+        ],
         "excluded_feature_count": int(len(excluded)),
         "features_excluded": [
             {"column": name, "reason": reason}
