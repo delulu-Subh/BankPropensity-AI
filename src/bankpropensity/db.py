@@ -50,6 +50,33 @@ class MigrationError(RuntimeError):
     """Raised when applying or verifying database migrations fails."""
 
 
+class DatabaseUnavailableError(RuntimeError):
+    """Raised when PostgreSQL connectivity or the bounded connection pool is unavailable."""
+
+
+def _bounded_pool_sizes(pool_min_size: int, pool_max_size: int) -> tuple[int, int]:
+    """Clamp PostgreSQL connection-pool sizing to a conservative hard ceiling."""
+    minimum = max(1, min(int(pool_min_size), 64))
+    maximum = max(minimum, min(max(1, int(pool_max_size)), 64))
+    return minimum, maximum
+
+
+def _is_database_unavailable(error: Exception) -> bool:
+    error_type = type(error)
+    if error_type.__module__.startswith("psycopg_pool") and error_type.__name__ in {
+        "PoolTimeout",
+        "PoolClosed",
+    }:
+        return True
+    if error_type.__module__.startswith("psycopg"):
+        try:
+            import psycopg
+        except ImportError:
+            return False
+        return isinstance(error, (psycopg.OperationalError, psycopg.InterfaceError))
+    return False
+
+
 class DbSession:
     """Thin parameterized query wrapper shared by SQLite and PostgreSQL backends."""
 
@@ -144,8 +171,7 @@ class Database:
                 # production app startup explicitly requires the pool extra.
                 self._postgres_pool = None
             else:
-                minimum = max(1, int(pool_min_size))
-                maximum = max(minimum, min(int(pool_max_size), 64))
+                minimum, maximum = _bounded_pool_sizes(pool_min_size, pool_max_size)
                 self._postgres_pool = ConnectionPool(
                     conninfo=url,
                     min_size=minimum,
@@ -230,21 +256,28 @@ class Database:
             finally:
                 conn.close()
         else:
-            if self._postgres_pool is not None:
-                with self._postgres_pool.connection(timeout=5.0) as conn:
-                    with self._run_postgres_transaction(
-                        conn, org_id=org_id, user_id=user_id
-                    ) as session:
-                        yield session
-            else:
-                conn = self._connect_postgres()
-                try:
-                    with self._run_postgres_transaction(
-                        conn, org_id=org_id, user_id=user_id
-                    ) as session:
-                        yield session
-                finally:
-                    conn.close()
+            try:
+                if self._postgres_pool is not None:
+                    with self._postgres_pool.connection(timeout=5.0) as conn:
+                        with self._run_postgres_transaction(
+                            conn, org_id=org_id, user_id=user_id
+                        ) as session:
+                            yield session
+                else:
+                    conn = self._connect_postgres()
+                    try:
+                        with self._run_postgres_transaction(
+                            conn, org_id=org_id, user_id=user_id
+                        ) as session:
+                            yield session
+                    finally:
+                        conn.close()
+            except Exception as exc:
+                if _is_database_unavailable(exc):
+                    raise DatabaseUnavailableError(
+                        "The database is temporarily unavailable."
+                    ) from exc
+                raise
 
     @staticmethod
     @contextmanager
