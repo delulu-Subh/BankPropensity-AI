@@ -66,6 +66,24 @@ def _require_safe_group(connection: Any, group_name: str) -> None:
 
 
 def _ensure_login_role(connection: Any, sql: Any, spec: RuntimeRole) -> None:
+    memberships = {
+        item[0]
+        for item in connection.execute(
+            "SELECT parent.rolname "
+            "FROM pg_auth_members membership "
+            "JOIN pg_roles parent ON parent.oid = membership.roleid "
+            "JOIN pg_roles member ON member.oid = membership.member "
+            "WHERE member.rolname = %s",
+            (spec.login_name,),
+        ).fetchall()
+    }
+    unexpected = memberships - {spec.group_name}
+    if unexpected:
+        raise RuntimeError(
+            f"Login {spec.login_name} has unexpected privilege-group memberships: "
+            + ", ".join(sorted(unexpected))
+        )
+
     row = connection.execute(
         "SELECT rolcanlogin, rolsuper, rolcreatedb, rolcreaterole, "
         "rolinherit, rolbypassrls, rolreplication FROM pg_roles WHERE rolname = %s",
@@ -106,22 +124,6 @@ def _ensure_login_role(connection: Any, sql: Any, spec: RuntimeRole) -> None:
         )
         connection.execute(statement)
 
-    memberships = {
-        item[0]
-        for item in connection.execute(
-            "SELECT parent.rolname "
-            "FROM pg_auth_members membership "
-            "JOIN pg_roles parent ON parent.oid = membership.roleid "
-            "JOIN pg_roles member ON member.oid = membership.member "
-            "WHERE member.rolname = %s",
-            (spec.login_name,),
-        ).fetchall()
-    }
-    if memberships - {spec.group_name}:
-        raise RuntimeError(
-            f"Login {spec.login_name} has unexpected privilege-group memberships: "
-            + ", ".join(sorted(memberships - {spec.group_name}))
-        )
     if spec.group_name not in memberships:
         connection.execute(
             sql.SQL("GRANT {} TO {}").format(
