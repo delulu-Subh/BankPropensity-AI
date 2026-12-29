@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from bankpropensity.auth import record_audit_event
-from bankpropensity.data.io import read_dataset
+from bankpropensity.data.io import DatasetReadError, read_dataset
 from bankpropensity.db import Database, json_dumps, json_loads, utcnow_iso
 from bankpropensity.metrics_obs import metrics
 from bankpropensity.modeling.exports import csv_bytes, metrics_xlsx_bytes
@@ -360,6 +360,15 @@ def _update_job_progress(db: Database, *, organization_id: str, job_id: str, pro
             "UPDATE jobs SET progress = ?, heartbeat_at = ? WHERE organization_id = ? AND id = ?",
             (max(0, min(100, int(progress))), utcnow_iso(), organization_id, job_id),
         )
+
+
+def _safe_job_error_message(error: Exception) -> str:
+    """Expose only bounded dataset-parser validation messages to tenant users."""
+    if isinstance(error, DatasetReadError):
+        return str(error)[:400]
+    # In particular, FileNotFoundError and arbitrary ValueError/RuntimeError strings
+    # may contain absolute paths, host details, or other internal deployment metadata.
+    return "Job could not be completed due to an internal error."
 
 
 def _execute_job_inner(
@@ -718,11 +727,7 @@ def _execute_job_inner(
             extra={"job_id": job_id, "org_id": org_id},
         )
         error_code = exc.__class__.__name__[:80]
-        # Only expose safe validation errors; mask internal/filesystem failures.
-        if isinstance(exc, (ValueError, FileNotFoundError)):
-            safe_message = str(exc)[:400]
-        else:
-            safe_message = "Job could not be completed due to an internal error."
+        safe_message = _safe_job_error_message(exc)
         with db.transaction(org_id=org_id, immediate=True) as s:
             s.execute(
                 "UPDATE jobs SET status = 'failed', completed_at = ?, error_code = ?, "
