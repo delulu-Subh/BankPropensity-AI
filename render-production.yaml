@@ -62,11 +62,10 @@ services:
         value: /etc/ssl/certs/ca-certificates.crt
       - key: BANKPROPENSITY_DATABASE_URL
         sync: false
+      # Supply the Key Value external TLS URL (rediss://) from Render's Connect panel.
+      # Keep the datastore external IP allowlist restricted to the web/worker egress ranges.
       - key: BANKPROPENSITY_RATE_LIMIT_STORAGE_URI
-        fromService:
-          type: keyvalue
-          name: bankpropensity-production-redis
-          property: connectionString
+        sync: false
       - key: BANKPROPENSITY_WORKER_HEARTBEAT_BACKEND
         value: redis
       - key: BANKPROPENSITY_STORAGE_BACKEND
@@ -104,11 +103,10 @@ services:
         value: /etc/ssl/certs/ca-certificates.crt
       - key: BANKPROPENSITY_WORKER_DATABASE_URL
         sync: false
+      # Supply the Key Value external TLS URL (rediss://) from Render's Connect panel.
+      # Keep the datastore external IP allowlist restricted to the web/worker egress ranges.
       - key: BANKPROPENSITY_RATE_LIMIT_STORAGE_URI
-        fromService:
-          type: keyvalue
-          name: bankpropensity-production-redis
-          property: connectionString
+        sync: false
       - key: BANKPROPENSITY_WORKER_HEARTBEAT_BACKEND
         value: redis
       - key: BANKPROPENSITY_STORAGE_BACKEND
