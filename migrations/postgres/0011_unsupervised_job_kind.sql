@@ -10,7 +10,8 @@ ALTER TABLE jobs
             'batch_score',
             'report_pdf',
             'metrics_xlsx',
-            'unsupervised_analysis'
+            'unsupervised_analysis',
+            'time_series_forecast'
         )
     );
 
@@ -25,6 +26,6 @@ ALTER TABLE jobs
 ALTER TABLE jobs
     ADD CONSTRAINT jobs_target_resource_check
     CHECK (
-        (kind IN ('train', 'unsupervised_analysis') AND dataset_id IS NOT NULL)
+        (kind IN ('train', 'unsupervised_analysis', 'time_series_forecast') AND dataset_id IS NOT NULL)
         OR (kind IN ('batch_score', 'report_pdf', 'metrics_xlsx') AND model_run_id IS NOT NULL)
     );
