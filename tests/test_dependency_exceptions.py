@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-from runpy import run_path
+import pathlib
+import runpy
 
 import pytest
 
 
-ROOT = Path(__file__).resolve().parents[1]
-GUARD = run_path(str(ROOT / "scripts" / "check_dependency_exceptions.py"))
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+GUARD = runpy.run_path(str(ROOT / "scripts" / "check_dependency_exceptions.py"))
 source_uses_pillow = GUARD["_source_uses_pillow_imagemath"]
 allowed_upload_extensions = GUARD["_allowed_upload_extensions"]
 
