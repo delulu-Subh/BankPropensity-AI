@@ -958,11 +958,11 @@ def _queue_automatic_dataset_analyses(
                 payload={**payload, "auto_triggered": True},
                 idempotency_key=hashlib.sha256(
                     (
-                        "bankpropensity-auto-analysis-v1\\0"
+                        "bankpropensity-auto-analysis-v1\0"
                         + dataset_id
-                        + "\\0"
+                        + "\0"
                         + kind
-                        + "\\0"
+                        + "\0"
                         + json.dumps(payload, sort_keys=True, separators=(",", ":"))
                     ).encode("utf-8")
                 ).hexdigest(),
