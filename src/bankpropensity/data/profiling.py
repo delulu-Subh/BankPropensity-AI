@@ -60,7 +60,7 @@ def _finite_numeric(series: pd.Series) -> pd.Series:
     cleaned = (
         series.astype("string")
         .str.strip()
-        .str.replace(r"^[£$€₹]\\s*", "", regex=True)
+        .str.replace(r"^[£$€₹]\s*", "", regex=True)
         .str.replace(",", "", regex=False)
         .str.replace("%", "", regex=False)
     )
@@ -1156,8 +1156,16 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
                 None
                 if sensitive_field or identifier_field
                 else {
-                    "true_count": int((series == True).sum()),  # noqa: E712
-                    "false_count": int((series == False).sum()),  # noqa: E712
+                    "true_count": int(
+                        series.astype("string").str.strip().str.casefold().isin(
+                            {"true", "yes", "y", "t", "1"}
+                        ).sum()
+                    ),
+                    "false_count": int(
+                        series.astype("string").str.strip().str.casefold().isin(
+                            {"false", "no", "n", "f", "0"}
+                        ).sum()
+                    ),
                 }
             )
         elif is_numeric:
