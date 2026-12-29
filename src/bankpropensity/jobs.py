@@ -550,7 +550,7 @@ def _execute_job_inner(
                 false_negative_cost=float(payload.get("false_negative_cost", 5.0)),
                 subgroup_column=payload.get("subgroup_column"),
                 progress_callback=lambda pct: _update_job_progress(
-                    db, organization_id=org_id, job_id=job_id, progress=pct
+                    db, organization_id=org_id, job_id=job_id, worker_id=worker_id, progress=pct
                 ),
             )
             run_id = new_id()
@@ -648,13 +648,25 @@ def _execute_job_inner(
             run_id = str(job["model_run_id"])
             input_path = Path(str(payload["input_path"]))
             display_name = str(payload.get("filename", "batch.csv"))
-            _update_job_progress(db, organization_id=org_id, job_id=job_id, progress=15)
+            _update_job_progress(
+                db,
+                organization_id=org_id,
+                job_id=job_id,
+                worker_id=worker_id,
+                progress=15,
+            )
             bundle = store.load_model(run_id, organization_id=org_id, require_signature=True)
             frame = read_dataset(
                 io.BytesIO(store.read_secure_file(input_path, migrate_legacy=True)),
                 display_name,
             )
-            _update_job_progress(db, organization_id=org_id, job_id=job_id, progress=55)
+            _update_job_progress(
+                db,
+                organization_id=org_id,
+                job_id=job_id,
+                worker_id=worker_id,
+                progress=55,
+            )
             scored = score_frame(
                 bundle,
                 frame,
@@ -662,6 +674,7 @@ def _execute_job_inner(
                     db,
                     organization_id=org_id,
                     job_id=job_id,
+                    worker_id=worker_id,
                     progress=min(90, 55 + int(percent * 0.35)),
                 ),
             )
@@ -691,7 +704,13 @@ def _execute_job_inner(
                 raise FileNotFoundError("Dataset was not found for this organization.")
             frame = store.load_dataset(dataset_id)
             dataset_metadata = store.dataset_metadata(dataset_id)
-            _update_job_progress(db, organization_id=org_id, job_id=job_id, progress=10)
+            _update_job_progress(
+                db,
+                organization_id=org_id,
+                job_id=job_id,
+                worker_id=worker_id,
+                progress=10,
+            )
             analysis_summary, workbook_bytes = run_unsupervised_analysis(
                 frame,
                 method=str(payload.get("method", "")),
@@ -702,6 +721,7 @@ def _execute_job_inner(
                     db,
                     organization_id=org_id,
                     job_id=job_id,
+                    worker_id=worker_id,
                     progress=min(95, 10 + int(percent * 0.85)),
                 ),
             )
@@ -738,7 +758,13 @@ def _execute_job_inner(
             if not ds or ds.get("deleted_at"):
                 raise FileNotFoundError("Dataset was not found for this organization.")
             frame = store.load_dataset(dataset_id)
-            _update_job_progress(db, organization_id=org_id, job_id=job_id, progress=10)
+            _update_job_progress(
+                db,
+                organization_id=org_id,
+                job_id=job_id,
+                worker_id=worker_id,
+                progress=10,
+            )
             forecast_summary, workbook_bytes = run_time_series_forecast(
                 frame,
                 date_column=str(payload.get("date_column", "")),
@@ -750,6 +776,7 @@ def _execute_job_inner(
                     db,
                     organization_id=org_id,
                     job_id=job_id,
+                    worker_id=worker_id,
                     progress=min(95, 10 + int(percent * 0.85)),
                 ),
             )
@@ -781,7 +808,13 @@ def _execute_job_inner(
 
         elif kind == "report_pdf":
             run_id = str(job["model_run_id"])
-            _update_job_progress(db, organization_id=org_id, job_id=job_id, progress=20)
+            _update_job_progress(
+                db,
+                organization_id=org_id,
+                job_id=job_id,
+                worker_id=worker_id,
+                progress=20,
+            )
             bundle = store.load_model(run_id, organization_id=org_id, require_signature=True)
             metadata = store.model_metadata(run_id)
             data = build_decision_report(metadata, bundle)
@@ -795,7 +828,13 @@ def _execute_job_inner(
 
         elif kind == "metrics_xlsx":
             run_id = str(job["model_run_id"])
-            _update_job_progress(db, organization_id=org_id, job_id=job_id, progress=20)
+            _update_job_progress(
+                db,
+                organization_id=org_id,
+                job_id=job_id,
+                worker_id=worker_id,
+                progress=20,
+            )
             bundle = store.load_model(run_id, organization_id=org_id, require_signature=True)
             metadata = store.model_metadata(run_id)
             data = metrics_xlsx_bytes(bundle, metadata)
