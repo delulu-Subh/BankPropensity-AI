@@ -1231,11 +1231,11 @@ def test_postgres_concurrent_uploads_with_same_token_create_one_dataset(
     password = "PostgresConcurrentUpload!2026"
     request_key = uuid.uuid4().hex
     csv_payload = (
-        b"age,segment,subscribed\\n"
-        b"24,retail,yes\\n"
-        b"28,small_business,no\\n"
-        b"31,retail,yes\\n"
-        b"35,small_business,no\\n"
+        b"age,segment,subscribed\n"
+        b"24,retail,yes\n"
+        b"28,small_business,no\n"
+        b"31,retail,yes\n"
+        b"35,small_business,no\n"
     )
     data_root = tmp_path / "postgres-concurrent-upload"
     app = None
@@ -1347,7 +1347,13 @@ def test_postgres_concurrent_uploads_with_same_token_create_one_dataset(
         with ThreadPoolExecutor(max_workers=2) as pool:
             responses = list(pool.map(submit, (client_a, client_b)))
 
-        assert [response.status_code for response in responses] == [302, 302]
+        assert [response.status_code for response in responses] == [302, 302], [
+            (
+                response.status_code,
+                response.get_data(as_text=True)[:500],
+            )
+            for response in responses
+        ]
         destinations = {
             response.headers["Location"].rstrip("/").split("/")[-1]
             for response in responses
