@@ -892,7 +892,7 @@ class S3Storage(Storage):
         keys = self._list_object_keys(self._object_prefix(relative_prefix))
         if not keys:
             raise FileNotFoundError("Stored artifact was not found.")
-        _assert_no_symlink(directory)
+        _assert_not_symlink(directory)
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         prefix = self._object_prefix(relative_prefix)
         safe_root = _assert_no_symlink_ancestors(directory)
