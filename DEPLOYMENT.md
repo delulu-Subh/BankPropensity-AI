@@ -107,6 +107,42 @@ The Dockerfile builds a non-root Gunicorn image. Docker Compose is a single-node
 
 Run migrations and user provisioning separately with the admin DSN before starting web traffic. Web and worker must share the same persistent `BANKPROPENSITY_INSTANCE` volume and the same external `BANKPROPENSITY_ARTIFACT_SIGNING_KEY`.
 
+
+## Encrypted production backup and restore
+
+The backup commands capture the PostgreSQL database and the complete private artifact instance directory (datasets, model artifacts, exports and staged batch files). The resulting archive is checksummed and encrypted with AES-256-GCM using a separate `BANKPROPENSITY_BACKUP_ENCRYPTION_KEY`. PostgreSQL credentials are passed to `pg_dump` / `pg_restore` through libpq environment variables, not command-line arguments. PostgreSQL TLS must use `sslmode=verify-full` and a trusted CA.
+
+**Backup procedure**
+
+1. Stop public ingress, the web service and every worker. Confirm no upload, training, scoring, export, deletion or migration is in progress. The command cannot independently prove the system is quiesced.
+2. Set the admin database DSN and backup key from a secret manager. Do not use a web/worker runtime DSN.
+
+```powershell
+$env:BANKPROPENSITY_ADMIN_DATABASE_URL = "<verified-TLS backup admin DSN>"
+$env:BANKPROPENSITY_POSTGRES_CA_FILE = "C:\secure\postgres-ca.crt"
+$env:BANKPROPENSITY_BACKUP_ENCRYPTION_KEY = "<separate secret-manager backup key>"
+python scripts/backup_production.py --confirm-quiesced --instance "D:\BankPropensity\instance" --output-dir "D:\EncryptedBackups" --s3-uri "s3://YOUR-BACKUP-BUCKET/bankpropensity"
+```
+
+The S3 upload uses server-side KMS encryption in addition to the client-side AES-GCM envelope. Configure bucket versioning, restricted IAM access, lifecycle retention and (where required) S3 Object Lock separately. Keep the client-side backup key outside the bucket and outside the application database.
+
+**Restore procedure**
+
+1. Download the encrypted backup from S3 to a restricted host (for example, `aws s3 cp s3://YOUR-BACKUP-BUCKET/bankpropensity/<backup-file> .`).
+2. Prepare a new, empty PostgreSQL database with the required extensions and runtime roles, and a new instance path that does not already exist.
+3. Set the same backup key and a verified-TLS admin DSN. The explicit database confirmation is mandatory because `pg_restore --clean` replaces objects in the named database.
+
+```powershell
+$env:BANKPROPENSITY_ADMIN_DATABASE_URL = "<verified-TLS restore admin DSN>"
+$env:BANKPROPENSITY_POSTGRES_CA_FILE = "C:\secure\postgres-ca.crt"
+$env:BANKPROPENSITY_BACKUP_ENCRYPTION_KEY = "<same separate backup key>"
+python scripts/restore_production.py --backup-file ".\bankpropensity-<timestamp>.bpbackup" --target-instance "D:\BankPropensity\restored-instance" --confirm-database-name "bankpropensity"
+```
+
+The restore tool verifies AES-GCM authenticity and archive SHA-256 checksums, rejects unsafe archive paths and links, restores PostgreSQL in a single transaction, and writes artifacts to a new instance directory. After restoration, verify database migration checksums, runtime role memberships, the original application signing/encryption keys, dataset/model counts and model artifact loading before enabling ingress or workers.
+
+The scripts are recovery tooling, not proof of a completed backup or restore drill. A production release still requires an actual encrypted off-site backup, object-retention configuration, a successful restore in an isolated environment, and recorded RPO/RTO results. Install PostgreSQL client tools (`pg_dump`, `pg_restore`) and AWS CLI on the operator host when using S3.
+
 ## Release verification
 
 The CI workflow builds the production Docker image, exercises upload/profile/delete in Chromium, checks SQLite and PostgreSQL migrations, verifies repository/package migration copies, and audits the full production dependency extra. The Render demo is configured to deploy from main after successful GitHub checks and uses /health/ready; this does not make the free ephemeral filesystem suitable for durable production data.
