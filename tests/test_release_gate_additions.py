@@ -603,8 +603,9 @@ def test_dataset_upload_reconciles_when_commit_acknowledgement_is_lost(
                 immediate=immediate,
             ) as session:
                 yield session
-            if call_number == 2:
-                # The INSERT and audit row are already committed. This models the
+            if call_number == 3:
+                # Authentication and the idempotency lookup are the first two
+                # transactions; the INSERT and audit row are committed in the third.
                 # application losing the transaction acknowledgement after COMMIT.
                 lost_acknowledgements += 1
                 raise RuntimeError("simulated post-commit acknowledgement loss")
