@@ -2238,6 +2238,71 @@ def model_detail(run_id: str):
     )
 
 
+@bp.get("/models/<run_id>/registry")
+@login_required
+@require_permission("read")
+@limiter.limit("60 per minute")
+def get_model_registry(run_id: str):
+    _get_org_model(run_id)
+    snapshot = registry_snapshot(
+        _db(), organization_id=g.user["organization_id"], model_run_id=run_id
+    )
+    return jsonify(snapshot)
+
+
+@bp.post("/models/<run_id>/registry")
+@login_required
+@require_permission("manage_models")
+@limiter.limit("20 per hour")
+def update_model_registry(run_id: str):
+    _load_verified_bundle(run_id)
+    payload = request.get_json(silent=True) or request.form
+    action = str(payload.get("action", "")).strip().lower()
+    target_model_run_id = str(payload.get("target_model_run_id", "")).strip() or None
+    if action == "rollback" and target_model_run_id:
+        _load_verified_bundle(target_model_run_id)
+    try:
+        snapshot = transition_model_registry(
+            _db(),
+            organization_id=g.user["organization_id"],
+            actor_user_id=g.user["user_id"],
+            model_run_id=run_id,
+            action=action,
+            note=str(payload.get("note", "")),
+            target_model_run_id=target_model_run_id,
+        )
+    except ModelRegistryError as exc:
+        if request.is_json or _wants_json():
+            return jsonify({"error": str(exc)}), 409
+        flash(str(exc), "error")
+        return redirect(url_for("main.model_detail", run_id=run_id))
+
+    entry = snapshot.get("entry") or {}
+    with _db().transaction(
+        org_id=g.user["organization_id"], user_id=g.user["user_id"]
+    ) as session:
+        record_audit_event(
+            session,
+            organization_id=g.user["organization_id"],
+            actor_user_id=g.user["user_id"],
+            action=f"model.registry.{action}",
+            resource_type="model_registry",
+            resource_id=str(entry.get("id") or run_id),
+            outcome="success",
+            request_id=g.request_id,
+            source_ip=request.remote_addr,
+            details={
+                "model_run_id": str(entry.get("model_run_id") or run_id),
+                "version": entry.get("version"),
+                "lifecycle_state": entry.get("lifecycle_state"),
+                "target_model_run_id": target_model_run_id,
+            },
+        )
+    if request.is_json or _wants_json():
+        return jsonify(snapshot)
+    flash("Model registry transition recorded.", "success")
+    return redirect(url_for("main.model_detail", run_id=run_id))
+
 @bp.post("/models/<run_id>/delete")
 @login_required
 @require_permission("delete")
