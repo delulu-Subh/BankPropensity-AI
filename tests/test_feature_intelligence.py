@@ -74,7 +74,7 @@ def test_profile_exposes_type_and_training_treatment_for_every_original_column()
     assert columns["constant_note"]["training_action"] == "excluded"
     assert columns["department"]["training_action"] == "included"
     assert columns["gender"]["feature_role"] == "sensitive"
-    assert columns["gender"]["training_action"] == "excluded"
+    assert columns["gender"]["training_action"] == "included"
     assert columns["student_bio"]["processing"]
 
 
@@ -153,7 +153,7 @@ def test_user_can_override_identifier_exclusion_and_keep_domain_named_features()
     assert bundle["excluded_user_columns"] == []
 
 
-def test_sensitive_attributes_are_excluded_by_default_but_can_be_explicitly_selected():
+def test_sensitive_attributes_are_flagged_and_user_can_exclude_them():
     rows = 180
     rng = np.random.default_rng(41)
     frame = pd.DataFrame(
@@ -173,9 +173,9 @@ def test_sensitive_attributes_are_excluded_by_default_but_can_be_explicitly_sele
         scratch_epochs=200,
         rf_estimators=25,
     )
-    assert "age" not in default_bundle["input_columns"]
-    assert "gender" not in default_bundle["input_columns"]
-    assert set(default_bundle["excluded_sensitive_columns"]) == {"age", "gender"}
+    assert "age" in default_bundle["input_columns"]
+    assert "gender" in default_bundle["input_columns"]
+    assert set(default_bundle["included_sensitive_columns"]) == {"age", "gender"}
 
     selected_bundle = train_models(
         frame,
@@ -183,8 +183,8 @@ def test_sensitive_attributes_are_excluded_by_default_but_can_be_explicitly_sele
         "yes",
         scratch_epochs=200,
         rf_estimators=25,
-        include_columns=["age", "gender", "attendance", "department"],
+        include_columns=["attendance", "department"],
     )
-    assert "age" in selected_bundle["input_columns"]
-    assert "gender" in selected_bundle["input_columns"]
-    assert set(selected_bundle["included_sensitive_columns"]) == {"age", "gender"}
+    assert "age" not in selected_bundle["input_columns"]
+    assert "gender" not in selected_bundle["input_columns"]
+    assert set(selected_bundle["excluded_sensitive_columns"]) == {"age", "gender"}
