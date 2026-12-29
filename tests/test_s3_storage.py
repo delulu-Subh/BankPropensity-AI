@@ -32,6 +32,8 @@ class FakeS3Client:
         self.upload_options[(bucket, key)] = dict(ExtraArgs)
 
     def download_file(self, bucket, key, filename):
+        if self.fail_download:
+            raise OSError("simulated object-store read failure")
         try:
             payload = self.objects[(bucket, key)]
         except KeyError as exc:
@@ -346,3 +348,35 @@ def test_s3_backup_snapshot_accepts_empty_artifact_prefix(tmp_path):
     assert store.materialize_backup_snapshot(snapshot) == 0
     assert snapshot.is_dir()
     assert list(snapshot.iterdir()) == []
+
+
+def test_s3_backup_rejects_single_backslash_windows_traversal(tmp_path):
+    client = FakeS3Client()
+    unsafe_key = (
+        "integration-tests/bankpropensity/"
+        "..\\..\\outside.txt"
+    )
+    client.objects[("bankpropensity-test", unsafe_key)] = b"must-not-escape"
+    store = build_store(tmp_path / "cache", client)
+    snapshot = tmp_path / "snapshot"
+
+    with pytest.raises(ArtifactIntegrityError, match="unsafe object key"):
+        store.materialize_backup_snapshot(snapshot)
+    assert not (tmp_path / "outside.txt").exists()
+    assert not (tmp_path.parent / "outside.txt").exists()
+
+
+def test_s3_model_refresh_failure_preserves_existing_reader_cache(tmp_path):
+    client = FakeS3Client()
+    store = build_store(tmp_path / "cache", client)
+    model_id = new_id()
+    model_directory = store.model_dir(model_id)
+    model_directory.mkdir(parents=True)
+    cached_model = model_directory / "model.joblib"
+    cached_model.write_bytes(b"old-reader-still-has-this-file")
+
+    client.fail_download = True
+    with pytest.raises(ArtifactIntegrityError, match="Could not retrieve"):
+        store._download_directory(model_directory)
+
+    assert cached_model.read_bytes() == b"old-reader-still-has-this-file"
