@@ -12,7 +12,17 @@ from sklearn.ensemble import RandomForestClassifier
 from sklearn.linear_model import LogisticRegression
 from sklearn.model_selection import GroupShuffleSplit, train_test_split
 
-from bankpropensity.data.column_detection import infer_date_columns, infer_identifier_columns
+from bankpropensity.data.automl import (
+    detect_target_leakage,
+    is_secondary_outcome_candidate,
+)
+from bankpropensity.data.column_detection import (
+    infer_boolean_columns,
+    infer_date_columns,
+    infer_identifier_columns,
+    infer_numeric_columns,
+    is_sensitive_column_name,
+)
 from bankpropensity.data.validation import validate_binary_target
 from bankpropensity.modeling.metrics import (
     classification_metrics,
@@ -20,43 +30,16 @@ from bankpropensity.modeling.metrics import (
     select_f1_threshold,
 )
 from bankpropensity.modeling.preprocessing import (
+    align_scoring_features,
     build_preprocessor,
     normalize_input_features,
     reference_values,
+    resolve_scoring_chunk_rows,
+    scoring_missing_columns,
 )
 from bankpropensity.models.logistic_regression import LogisticRegressionScratch
 
-# Avoid using a second outcome/label field to predict a different outcome.
-POTENTIAL_OUTCOME_FIELDS = {
-    "subscribed",
-    "subscription_status",
-    "churn",
-    "churned",
-    "is_churned",
-    "churn_status",
-    "churn_flag",
-    "attrition",
-    "attrited",
-    "converted",
-    "conversion",
-    "response",
-    "response_status",
-    "campaign_outcome",
-    "outcome",
-    "target",
-    "deposit",
-    "y",
-}
-
-# Fields that are only known after contact and must not enter a pre-contact model.
-# Keep this conservative: campaign teams must still review every feature's availability.
-POST_OUTCOME_LEAKAGE_FIELDS = {
-    "duration",
-    "call_duration",
-    "result_after_call",
-    "subscription_status",
-}
-
+# Feature exclusions are based on user choices and dataset evidence, not industry names.
 
 def _make_feature_map(
     feature_names: list[str], numeric: list[str], categorical: list[str]
@@ -287,6 +270,7 @@ def train_models(
     rf_estimators: int = 25,
     max_fit_rows: int | None = None,
     exclude_columns: list[str] | None = None,
+    include_columns: list[str] | None = None,
     progress_callback: Any = None,
     split_strategy: str = "random",
     time_column: str | None = None,
@@ -315,6 +299,7 @@ def train_models(
             rf_estimators=rf_estimators,
             max_fit_rows=max_fit_rows,
             exclude_columns=exclude_columns,
+            include_columns=include_columns,
             progress_callback=progress_callback,
             split_strategy=split_strategy,
             time_column=time_column,
@@ -337,6 +322,8 @@ def train_models(
     if not positive_label:
         raise ValueError("Select the positive class for binary classification.")
     X, y, negative_label = validate_binary_target(frame, target_column, str(positive_label))
+    target_rows_dropped = int(X.attrs.get("target_rows_dropped", 0))
+    target_rows_used = int(X.attrs.get("target_rows_used", len(y)))
 
     if split_strategy not in {"random", "time", "group"}:
         raise ValueError("Choose random, chronological, or customer-group validation.")
@@ -370,30 +357,96 @@ def train_models(
             )
         subgroup_values = X[subgroup_column].copy()
 
-    # Exclude secondary outcomes, explicit exclusions, identifiers, customer-group IDs,
-    # and the user-selected subgroup field from model predictors.
+    explicit_included = (
+        {
+            str(column).strip()
+            for column in include_columns
+            if str(column).strip() and str(column).strip() != target_column
+        }
+        if include_columns is not None
+        else None
+    )
+    original_predictors = X.columns.astype(str).tolist()
+    if explicit_included is not None:
+        unknown = explicit_included - set(original_predictors)
+        if unknown:
+            raise ValueError(
+                "Selected predictor fields are not present in this dataset: "
+                + ", ".join(sorted(unknown))
+            )
+        if not explicit_included:
+            raise ValueError("Select at least one predictor feature for training.")
+        excluded_user_columns = [
+            column for column in original_predictors if column not in explicit_included
+        ]
+        excluded_time_columns = (
+            [str(time_column)]
+            if split_strategy == "time"
+            and time_column
+            and time_column not in explicit_included
+            else []
+        )
+        selected_for_pipeline = explicit_included | set(excluded_time_columns)
+        X = X[
+            [column for column in original_predictors if column in selected_for_pipeline]
+        ].copy()
+    else:
+        excluded_user_columns = []
+        excluded_time_columns = []
+
     explicit_excluded = {col.strip() for col in (exclude_columns or []) if col.strip()}
-    excluded_outcome_columns = [
-        str(column)
-        for column in X.columns
-        if str(column).strip().lower() in POTENTIAL_OUTCOME_FIELDS
-        or str(column).strip() in explicit_excluded
+    leakage_assessment = detect_target_leakage(frame, target_column)
+    excluded_target_proxy_columns = [
+        str(item["column"])
+        for item in leakage_assessment
+        if item.get("severity") == "critical" and item.get("auto_exclude")
     ]
-    excluded_identifier_columns = infer_identifier_columns(X)
+    excluded_post_outcome_columns = [
+        str(item["column"])
+        for item in leakage_assessment
+        if item.get("severity") == "warning"
+        and item.get("category") != "secondary_outcome"
+        and item.get("auto_exclude")
+    ]
+    secondary_outcome_columns = [
+        str(column)
+        for column in frame.columns
+        if is_secondary_outcome_candidate(frame, str(column), target_column)
+    ]
+    excluded_secondary_outcome_columns = [
+        column
+        for column in secondary_outcome_columns
+        if explicit_included is None or column not in explicit_included
+    ]
+    explicitly_included_secondary_outcome_columns = [
+        column
+        for column in secondary_outcome_columns
+        if explicit_included is not None and column in explicit_included
+    ]
+    excluded_outcome_columns = [
+        str(column) for column in X.columns if str(column).strip() in explicit_excluded
+    ]
+    detected_identifier_columns = infer_identifier_columns(frame.drop(columns=[target_column]))
+    included_identifier_columns = [
+        column for column in detected_identifier_columns
+        if explicit_included is not None and column in explicit_included
+    ]
+    excluded_identifier_columns = [
+        column for column in detected_identifier_columns
+        if column not in included_identifier_columns
+    ]
+    excluded_constant_columns = [
+        str(column) for column in X.columns if int(X[column].nunique(dropna=True)) <= 1
+    ]
     excluded_group_columns = [group_column] if split_strategy == "group" and group_column else []
     excluded_subgroup_columns = [subgroup_column] if subgroup_column else []
-    # Capture post-contact fields before identifier inference drops near-unique
-    # numeric columns such as call duration. Report the actual exclusion reason.
-    excluded_post_outcome_columns = [
-        str(column)
-        for column in X.columns
-        if str(column).strip().lower() in POST_OUTCOME_LEAKAGE_FIELDS
-        and str(column) not in excluded_outcome_columns
-    ]
     columns_to_drop = list(
         dict.fromkeys(
             excluded_outcome_columns
+            + excluded_target_proxy_columns
             + excluded_identifier_columns
+            + excluded_constant_columns
+            + excluded_secondary_outcome_columns
             + excluded_group_columns
             + excluded_subgroup_columns
             + excluded_post_outcome_columns
@@ -402,27 +455,37 @@ def train_models(
     if columns_to_drop:
         X = X.drop(columns=[column for column in columns_to_drop if column in X.columns])
 
-    # Retain the warning field for older UI consumers; known post-contact fields
-    # are now excluded, so the warning list should be empty for new model bundles.
     leakage_warnings = [
+        str(item["column"])
+        for item in leakage_assessment
+        if not item.get("auto_exclude")
+    ]
+
+    detected_sensitive_columns = [
         str(column)
-        for column in X.columns
-        if str(column).strip().lower() in POST_OUTCOME_LEAKAGE_FIELDS
+        for column in frame.columns
+        if str(column) != target_column and is_sensitive_column_name(str(column))
+    ]
+    included_sensitive_columns = [
+        column for column in detected_sensitive_columns if column in X.columns
+    ]
+    excluded_sensitive_columns = [
+        column for column in detected_sensitive_columns if column not in included_sensitive_columns
     ]
 
     if X.shape[1] == 0:
         raise ValueError(
-            "No predictor columns remain after excluding outcome, identifier, group, and "
-            "subgroup fields. Provide genuine customer attributes available at prediction time."
+            "No predictor columns remain after excluding the selected target, confirmed leakage, "
+            "identifiers, constants, and validation-only fields. Review the feature inventory."
         )
 
     # Normalise the raw schema once; scoring applies the exact same coercion rules.
     date_columns = infer_date_columns(X)
     if split_strategy == "time" and time_column not in date_columns:
         date_columns.append(str(time_column))
-    boolean_columns = X.select_dtypes(include=["bool"]).columns.astype(str).tolist()
-    raw_numeric = X.select_dtypes(include=[np.number, "bool"]).columns.astype(str).tolist()
-    numeric_columns = list(dict.fromkeys(raw_numeric + date_columns))
+    boolean_columns = infer_boolean_columns(X)
+    raw_numeric = infer_numeric_columns(X)
+    numeric_columns = list(dict.fromkeys(raw_numeric + boolean_columns + date_columns))
     categorical_columns = [
         str(column) for column in X.columns if str(column) not in numeric_columns
     ]
@@ -433,6 +496,7 @@ def train_models(
         boolean_columns=boolean_columns,
         date_columns=date_columns,
     )
+    date_parse_diagnostics = X.attrs.get("date_parse_diagnostics", [])
 
     train_idx, validation_idx, test_idx = _split_indices(
         X,
@@ -444,6 +508,20 @@ def train_models(
         group_column=group_column,
         group_values=group_values,
     )
+    if excluded_time_columns:
+        X = X.drop(columns=excluded_time_columns, errors="ignore")
+        numeric_columns = [
+            column for column in numeric_columns if column not in excluded_time_columns
+        ]
+        categorical_columns = [
+            column for column in categorical_columns if column not in excluded_time_columns
+        ]
+        boolean_columns = [
+            column for column in boolean_columns if column not in excluded_time_columns
+        ]
+        date_columns = [
+            column for column in date_columns if column not in excluded_time_columns
+        ]
     X_train, X_val, X_test = X.iloc[train_idx], X.iloc[validation_idx], X.iloc[test_idx]
     y_train, y_val, y_test = y.iloc[train_idx], y.iloc[validation_idx], y.iloc[test_idx]
     _report(15)
@@ -583,7 +661,7 @@ def train_models(
             if signed is not None:
                 grouped_signed[raw_name] = grouped_signed.get(raw_name, 0.0) + float(signed[idx])
         total_all_features = sum(grouped_abs.values()) or 1.0
-        ranked = sorted(grouped_abs.items(), key=lambda pair: pair[1], reverse=True)[:25]
+        ranked = sorted(grouped_abs.items(), key=lambda pair: pair[1], reverse=True)
         importance_by_model[name] = []
         for key, value in ranked:
             feature_kind = (
@@ -717,16 +795,30 @@ def train_models(
         "feature_schema": feature_schema,
         "input_columns": [str(column) for column in X.columns],
         "excluded_outcome_columns": excluded_outcome_columns,
+        "excluded_user_columns": excluded_user_columns,
+        "excluded_time_columns": excluded_time_columns,
+        "included_identifier_columns": included_identifier_columns,
         "excluded_identifier_columns": excluded_identifier_columns,
+        "excluded_constant_columns": excluded_constant_columns,
+        "excluded_target_proxy_columns": excluded_target_proxy_columns,
+        "excluded_secondary_outcome_columns": excluded_secondary_outcome_columns,
+        "explicitly_included_secondary_outcome_columns": (
+            explicitly_included_secondary_outcome_columns
+        ),
+        "included_sensitive_columns": included_sensitive_columns,
+        "excluded_sensitive_columns": excluded_sensitive_columns,
         "excluded_post_outcome_columns": excluded_post_outcome_columns,
         "leakage_warning_columns": leakage_warnings,
         "numeric_columns": numeric_columns,
         "categorical_columns": categorical_columns,
         "boolean_columns": boolean_columns,
         "date_columns": date_columns,
+        "date_parse_diagnostics": date_parse_diagnostics,
         "target_column": target_column,
-        "positive_label": str(positive_label),
+        "positive_label": str(positive_label).strip(),
         "negative_label": str(negative_label),
+        "target_rows_used": target_rows_used,
+        "target_rows_dropped": target_rows_dropped,
         "reference_values": reference_values(X_train, date_columns=date_columns),
         "training_sample": {
             "sampled": sampled_training,
@@ -761,8 +853,8 @@ def train_models(
         "excluded_subgroup_columns": excluded_subgroup_columns,
         "row_count": int(len(frame)),
         "target_counts": {
-            str(key): int(value)
-            for key, value in frame[target_column].astype(str).str.strip().value_counts().items()
+            str(positive_label).strip(): int(y.sum()),
+            str(negative_label): int(len(y) - int(y.sum())),
         },
         "champion_validation_metrics": validation_results[champion_name],
         "champion_test_metrics": test_results[champion_name],
@@ -770,27 +862,49 @@ def train_models(
     }
 
 
-def score_frame(bundle: dict[str, Any], frame: pd.DataFrame) -> pd.DataFrame:
-    """Score rows using the fitted champion pipeline and return a copy with task outputs."""
+def score_frame(
+    bundle: dict[str, Any],
+    frame: pd.DataFrame,
+    *,
+    chunk_rows: int | None = None,
+    progress_callback: Any = None,
+) -> pd.DataFrame:
+    """Score rows in bounded chunks using the exact training preprocessing schema."""
     if bundle.get("task_type", "binary_classification") != "binary_classification":
         from bankpropensity.modeling.multitask import score_multitask_frame
 
-        return score_multitask_frame(bundle, frame)
-    missing = [column for column in bundle["input_columns"] if column not in frame.columns]
-    if missing:
-        raise ValueError("Scoring data is missing required feature columns: " + ", ".join(missing))
-    features = normalize_input_features(
-        frame[bundle["input_columns"]],
-        bundle["numeric_columns"],
-        bundle["categorical_columns"],
-        bundle.get("boolean_columns"),
-        bundle.get("date_columns"),
-    )
-    transformed = bundle["preprocessor"].transform(features)
+        return score_multitask_frame(
+            bundle,
+            frame,
+            chunk_rows=chunk_rows,
+            progress_callback=progress_callback,
+        )
+
+    input_columns = list(bundle["input_columns"])
+    missing = scoring_missing_columns(frame, input_columns)
+    size = resolve_scoring_chunk_rows(chunk_rows)
     estimator = bundle["estimators"][bundle["champion_name"]]
-    probabilities = estimator.predict_proba(transformed)[:, 1]
+    probabilities = np.empty(len(frame), dtype=float)
+
+    for start in range(0, len(frame), size):
+        end = min(len(frame), start + size)
+        raw_features, _ = align_scoring_features(frame.iloc[start:end], input_columns)
+        features = normalize_input_features(
+            raw_features,
+            bundle["numeric_columns"],
+            bundle["categorical_columns"],
+            bundle.get("boolean_columns"),
+            bundle.get("date_columns"),
+        )
+        transformed = np.asarray(bundle["preprocessor"].transform(features), dtype=float)
+        probabilities[start:end] = estimator.predict_proba(transformed)[:, 1]
+        if progress_callback is not None:
+            progress_callback(int(100 * end / len(frame)))
+
     threshold = float(bundle["thresholds"][bundle["champion_name"]])
     output = frame.copy()
+    for column in missing:
+        output[column] = np.nan
     output["propensity_probability"] = probabilities
     output["propensity_percent"] = np.round(probabilities * 100.0, 2)
     output["predicted_class"] = np.where(
@@ -800,4 +914,5 @@ def score_frame(bundle: dict[str, Any], frame: pd.DataFrame) -> pd.DataFrame:
     )
     output["decision_threshold"] = threshold
     output["model_used"] = bundle["champion_name"]
+    output.attrs["missing_input_columns"] = missing
     return output

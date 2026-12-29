@@ -29,15 +29,34 @@ Flask web application
 Separate worker process
   |-- Polls and atomically claims queued database jobs
   |-- Maintains job heartbeats and recovers abandoned jobs
-  |-- Performs training, batch scoring, PDF and XLSX generation
+  |-- Runs binary/multiclass/regression training and scoring
+  |-- Runs Mini-batch K-Means and Isolation Forest analysis
+  |-- Runs chronological forecasting and batch scoring
+  |-- Generates task-specific PDF/XLSX/CSV outputs
   +-- Writes job result and audit state transactionally
 ```
 
-## Model training contract
+## Data and analysis contract
 
-Raw tabular data is validated and profiled, then split using stratified-random, chronological, or customer/group-disjoint training, validation, and test partitions. Preprocessing is fitted only on training rows. The application compares the from-scratch NumPy logistic regression, scikit-learn logistic regression, and random forest. Decision thresholds and champion selection use validation data; test metrics are held out for final evaluation.
+The upload layer accepts bounded CSV and XLSX files, validates workbook expansion and field/row limits, preserves the source dataset, and builds a deterministic profile. Value-based detection identifies likely numeric, Boolean, date, categorical, free-text, identifier, constant, and potentially sensitive fields. Profiling computes bounded statistical observations; it does not claim to understand arbitrary semantic meaning.
 
-The result bundle includes the fitted preprocessor and estimators so inference applies the same transformations as training. Decision thresholds can be selected by validation F1 or operator-supplied expected error cost. Optional subgroup metrics are descriptive and exclude the selected subgroup field from predictors. Linear-model explanations are additive log-odds contributions. Random-forest explanations use one-feature-at-a-time sensitivity against a reference row. Neither explanation establishes causation.
+The upload planner queues compatible workflows independently: binary classification, multiclass classification, regression, clustering, anomaly detection, and forecasting. Ambiguous targets, positive classes, time axes, and aggregation semantics become pending user decisions rather than silent guesses. Every original column remains visible in the feature inventory.
+
+## Supervised model training contract
+
+Supervised data is split using stratified-random, chronological/out-of-time, or customer/group-disjoint training, validation, and test partitions. Preprocessing is fitted only on training rows. Missing/blank/invalid target rows are excluded and counted. The binary trainer compares NumPy logistic regression, scikit-learn logistic regression, and random forest. The multiclass trainer compares multinomial logistic regression, random forest, and histogram gradient boosting. The regression trainer compares Ridge, random forest, and histogram gradient boosting.
+
+The model bundle persists the fitted preprocessing pipeline and task-specific estimators so inference applies the same transformations. Validation data selects the model and binary decision threshold; the final test partition is held out for evaluation. Training sample, encoded-feature and memory bounds protect the worker from unbounded dense fits. Secondary outcome fields, target proxies, known post-event fields, identifiers, constants, and user-selected exclusions are disclosed in model metadata; selected columns can be overridden where the UI permits.
+
+## Target-free analysis and forecasting
+
+Clustering uses Mini-batch K-Means with bounded feature representations and silhouette diagnostics. Anomaly detection uses Isolation Forest; anomaly scores are relative to the fitted dataset and are not fraud labels. Both workflows exclude identifiers, sensitive fields, constants, and recognized target/outcome fields by default.
+
+Forecasting aggregates one selected numeric measure over a date axis at daily, weekly, or monthly frequency. It compares a last-value baseline, Ridge autoregression, and seasonal-naive baseline when enough history is available, using expanding-window chronological backtests. Forecast residual ranges are exploratory and are not guaranteed prediction intervals.
+
+## Explanations and reports
+
+Model pages show metrics appropriate to binary classification, multiclass classification, or regression. Explanations and feature importance describe model association/reliance, not causation. Subgroup diagnostics are descriptive and do not certify fairness. Each supported workflow creates its own result/export; this release does not generate one consolidated report containing every analysis for an upload.
 
 ## Security and persistence contract
 

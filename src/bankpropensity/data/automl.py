@@ -55,6 +55,8 @@ _REGRESSION_TARGET_NAMES = {
     "price",
     "demand",
     "amount",
+    "transactionamount",
+    "salesamount",
     "value",
     "targetvalue",
 }
@@ -79,10 +81,10 @@ _TARGET_WORDS = {
     "demand",
 }
 _POST_EVENT_FIELDS = {
-    "duration",
     "callduration",
     "resultaftercall",
-    "subscriptionstatus",
+    "durationaftercall",
+    "timeoncall",
 }
 _POST_EVENT_PATTERN = re.compile(
     r"(?:aftercall|postcontact|postcampaign|resultafter|outcomeafter|"
@@ -117,7 +119,7 @@ def _target_name_score(name: str, task_type: str) -> int:
 
 
 def _leakage_suspects(frame: pd.DataFrame, target_column: str) -> list[dict[str, Any]]:
-    """Find high-confidence target copies and common post-event fields without storing values."""
+    """Find target copies, secondary labels, and common post-event fields."""
     target = frame[target_column]
     minimum_pairs = max(20, int(np.ceil(len(frame) * 0.5)))
     suspects: list[dict[str, Any]] = []
@@ -128,18 +130,27 @@ def _leakage_suspects(frame: pd.DataFrame, target_column: str) -> list[dict[str,
             continue
 
         normalized = _normalise_name(name)
-        if normalized in _POST_EVENT_FIELDS or _POST_EVENT_PATTERN.search(normalized):
+        if (
+            normalized in _POST_EVENT_FIELDS
+            or _POST_EVENT_PATTERN.search(normalized)
+            or is_post_call_duration(frame, name)
+        ):
             suspects.append(
                 {
                     "column": name,
                     "severity": "warning",
-                    "reason": "This field may only be available after a campaign interaction.",
+                    "category": "post_outcome",
+                    "reason": (
+                        "This field strongly suggests information recorded after an event "
+                        "or interaction."
+                    ),
                     "auto_exclude": True,
                     "agreement_pct": None,
                 }
             )
             continue
 
+        secondary_outcome = is_secondary_outcome_candidate(frame, name, target_column)
         paired = pd.DataFrame(
             {
                 "target": target.astype("string"),
@@ -147,6 +158,21 @@ def _leakage_suspects(frame: pd.DataFrame, target_column: str) -> list[dict[str,
             }
         ).dropna()
         if len(paired) < minimum_pairs:
+            if secondary_outcome:
+                suspects.append(
+                    {
+                        "column": name,
+                        "severity": "warning",
+                        "category": "secondary_outcome",
+                        "reason": (
+                            "This field looks like a separate classification outcome or label. "
+                            "It is excluded by default because it may not be available when new "
+                            "records are scored; select it explicitly only after checking "
+                            "prediction-time availability."
+                        ),
+                        "auto_exclude": True,
+                    }
+                )
             continue
 
         agreement = float(
@@ -174,6 +200,7 @@ def _leakage_suspects(frame: pd.DataFrame, target_column: str) -> list[dict[str,
                 {
                     "column": name,
                     "severity": "critical",
+                    "category": "target_copy",
                     "reason": (
                         "This field matches the selected target on at least 99.5% of "
                         "comparable rows and may be a copied outcome or target proxy."
@@ -182,8 +209,123 @@ def _leakage_suspects(frame: pd.DataFrame, target_column: str) -> list[dict[str,
                     "agreement_pct": round(agreement * 100.0, 2),
                 }
             )
+        elif secondary_outcome:
+            suspects.append(
+                {
+                    "column": name,
+                    "severity": "warning",
+                    "category": "secondary_outcome",
+                    "reason": (
+                        "This field looks like a separate classification outcome or label. "
+                        "It is excluded by default because it may not be available when new "
+                        "records are scored; select it explicitly only after checking "
+                        "prediction-time availability."
+                    ),
+                    "auto_exclude": True,
+                }
+            )
 
-    return suspects[:12]
+    return suspects
+
+
+def is_secondary_outcome_candidate(
+    frame: pd.DataFrame,
+    column_name: str,
+    target_column: str | None = None,
+) -> bool:
+    """Identify a separate, plausible label field that should not default to a predictor.
+
+    Names are only a conservative first gate. The observed values must also form a
+    reasonably supported classification target. Continuous business measures such as
+    revenue and sales are not classified as secondary labels by this helper.
+    """
+    name = str(column_name)
+    if name not in frame.columns or name == target_column:
+        return False
+
+    binary_name_score = _target_name_score(name, "binary_classification")
+    multiclass_name_score = _target_name_score(name, "multiclass_classification")
+    if (
+        binary_name_score <= 0
+        and multiclass_name_score <= 0
+        and not is_explicit_target_field_name(name)
+    ):
+        return False
+
+    labels = frame[name].astype("string").str.strip()
+    labels = labels.loc[frame[name].notna() & labels.notna() & labels.ne("")]
+    counts = labels.value_counts()
+    class_count = len(counts)
+    if class_count == 2:
+        return int(counts.min()) >= 10
+    if multiclass_name_score > 0 and 3 <= class_count <= 12:
+        return int(counts.min()) >= 10
+    if is_explicit_target_field_name(name) and 2 <= class_count <= 12:
+        return int(counts.min()) >= 10
+    return False
+
+
+def _numeric_values(series: pd.Series) -> pd.Series:
+    """Parse numbers stored as ordinary text, including currency and percentages."""
+    source = (
+        series.astype("string")
+        .str.strip()
+        .str.replace(r"^[£$€₹]\s*", "", regex=True)
+        .str.replace(",", "", regex=False)
+        .str.replace("%", "", regex=False)
+    )
+    return pd.to_numeric(source, errors="coerce").replace([np.inf, -np.inf], np.nan)
+
+
+
+def is_post_call_duration(frame: pd.DataFrame, column_name: str) -> bool:
+    """Treat a generic duration field as post-contact only with call/campaign evidence."""
+    normalized = _normalise_name(column_name)
+    if normalized not in {"duration", "durationseconds", "durationsec"}:
+        return False
+    names = {_normalise_name(column) for column in frame.columns}
+    explicit_call_context = bool(
+        names
+        & {
+            "callduration",
+            "timeoncall",
+            "durationaftercall",
+            "resultaftercall",
+        }
+    )
+    campaign_context = (
+        "contact" in names
+        and len(names & {"campaign", "pdays", "previous", "poutcome"}) >= 2
+    )
+    return explicit_call_context or campaign_context
+
+
+
+def is_explicit_target_field_name(column_name: str) -> bool:
+    """Recognize unambiguous label/target field names, not domain-specific outcomes."""
+    normalized = _normalise_name(column_name)
+    return (
+        normalized in {
+            "target",
+            "outcome",
+            "label",
+            "class",
+            "response",
+            "dependentvariable",
+            "dependent",
+        }
+        or normalized.endswith(("outcome", "target", "label"))
+    )
+
+
+def detect_target_leakage(
+    frame: pd.DataFrame,
+    target_column: str,
+) -> list[dict[str, Any]]:
+    """Expose the shared, target-specific leakage assessment to model trainers."""
+    if target_column not in frame.columns:
+        raise ValueError("The selected target column is not present in the dataset.")
+    return _leakage_suspects(frame, target_column)
 
 
 def build_automl_assessment(
@@ -199,13 +341,17 @@ def build_automl_assessment(
     for item in binary_targets:
         name = str(item["name"])
         minority_pct = float(item.get("minority_pct", 0.0))
+        target_rows = int(item.get("rows_with_target", len(frame)))
+        missing_target_rows = int(item.get("rows_without_target", len(frame) - target_rows))
         name_score = _target_name_score(name, "binary_classification")
         balance_score = 8 if 1.0 <= minority_pct <= 40.0 else 0
-        sample_score = 5 if len(frame) >= 500 else 0
+        sample_score = 5 if target_rows >= 500 else 0
         score = min(99, 45 + name_score + balance_score + sample_score)
         candidate = {
             "name": name,
             "task_type": "binary_classification",
+            "manual_only": bool(item.get("manual_only")),
+            "manual_only_reasons": list(item.get("manual_only_reasons") or []),
             "task_label": "Binary classification",
             "supported": True,
             "score": score,
@@ -215,9 +361,19 @@ def build_automl_assessment(
             "class_count": 2,
             "classes": [str(label) for label in item.get("classes", [])],
             "minority_pct": minority_pct,
+            "rows_with_target": target_rows,
+            "rows_without_target": missing_target_rows,
+            "target_coverage_pct": float(
+                item.get("target_coverage_pct", 100.0)
+            ),
             "reason": (
-                f"Two complete classes detected; the smaller class represents "
-                f"{minority_pct:.2f}% of records."
+                f"Two classes detected across {target_rows:,} labelled rows; "
+                f"the smaller class represents {minority_pct:.2f}% of labelled records."
+                + (
+                    f" {missing_target_rows:,} rows with missing/blank targets will be omitted."
+                    if missing_target_rows
+                    else ""
+                )
             ),
         }
         candidates.append(candidate)
@@ -229,19 +385,22 @@ def build_automl_assessment(
         if name not in frame.columns:
             continue
         series = frame[name]
-        if (
-            item.get("sensitive")
-            or item.get("identifier_like")
-            or item.get("date_like")
-            or float(item.get("missing_pct", 100.0)) > 5.0
-        ):
+        if item.get("sensitive") or item.get("date_like"):
             continue
 
-        counts = series.value_counts(dropna=True)
+        labels = series.astype("string").str.strip()
+        valid_labels = labels.loc[series.notna() & labels.notna() & labels.ne("")]
+        counts = valid_labels.value_counts()
         unique_count = int(len(counts))
-        if 3 <= unique_count <= 12 and int(counts.min()) >= 10:
+        target_rows = int(len(valid_labels))
+        missing_target_rows = int(len(frame) - target_rows)
+        if (
+            not item.get("identifier_like")
+            and 3 <= unique_count <= 12
+            and int(counts.min()) >= 10
+        ):
             name_score = _target_name_score(name, "multiclass_classification")
-            score = 35 + name_score + (5 if len(frame) >= 500 else 0)
+            score = 35 + name_score + (5 if target_rows >= 500 else 0)
             candidate = {
                 "name": name,
                 "task_type": "multiclass_classification",
@@ -253,39 +412,84 @@ def build_automl_assessment(
                 ),
                 "class_count": unique_count,
                 "classes": sorted(str(label) for label in counts.index.tolist()),
-                "minority_pct": round(100.0 * int(counts.min()) / len(series), 2),
+                "minority_pct": round(100.0 * int(counts.min()) / target_rows, 2),
+                "rows_with_target": target_rows,
+                "rows_without_target": missing_target_rows,
+                "target_coverage_pct": round(
+                    100.0 * target_rows / max(1, len(frame)), 2
+                ),
                 "reason": (
-                    f"{unique_count} complete classes detected with at least "
-                    f"{int(counts.min())} records in the smallest class."
+                    f"{unique_count} classes detected across {target_rows:,} labelled rows; "
+                    f"the smallest class has {int(counts.min())} records."
+                    + (
+                        f" {missing_target_rows:,} rows with missing/blank targets will be omitted."
+                        if missing_target_rows
+                        else ""
+                    )
                 ),
             }
             candidates.append(candidate)
             multiclass_candidates.append(candidate)
 
-        if pd.api.types.is_numeric_dtype(series.dtype) and unique_count >= 10:
+        # Numeric outcomes can arrive as XLSX/CSV strings. Permit them when at least
+        # 95% of non-empty values parse as finite numbers and enough observations remain.
+        raw_present = series.notna()
+        if pd.api.types.is_string_dtype(series.dtype) or pd.api.types.is_object_dtype(
+            series.dtype
+        ):
+            raw_text = series.astype("string").str.strip()
+            raw_present = raw_present & raw_text.notna() & raw_text.ne("")
+        numeric = _numeric_values(series)
+        valid_numeric = numeric.loc[numeric.notna()]
+        numeric_share = (
+            float(len(valid_numeric) / max(1, int(raw_present.sum())))
+            if int(raw_present.sum())
+            else 0.0
+        )
+        numeric_target = pd.api.types.is_numeric_dtype(series.dtype) or numeric_share >= 0.95
+        unique_numeric = int(valid_numeric.nunique(dropna=True))
+        if numeric_target and len(valid_numeric) >= 30 and unique_numeric >= 10:
             name_score = _target_name_score(name, "regression")
+            # A business-outcome name can legitimately be a continuous measure even
+            # when its values look sequential; generic numeric IDs remain suppressed.
+            if item.get("identifier_like") and not name_score:
+                continue
+            score = (
+                min(99, 35 + name_score + (5 if len(valid_numeric) >= 500 else 0))
+                if name_score
+                else 20
+            )
             candidate = {
                 "name": name,
                 "task_type": "regression",
                 "task_label": "Regression",
                 "supported": True,
-                "score": (
-                    min(99, 35 + name_score + (5 if len(frame) >= 500 else 0))
-                    if name_score
-                    else 20
-                ),
+                "score": score,
                 "confidence": "medium" if name_score >= 22 else "low",
                 "manual_only": not bool(name_score),
                 "class_count": None,
                 "classes": [],
                 "minority_pct": None,
+                "rows_with_target": int(len(valid_numeric)),
+                "rows_without_target": int(len(frame) - len(valid_numeric)),
+                "target_coverage_pct": round(
+                    100.0 * len(valid_numeric) / max(1, len(frame)), 2
+                ),
+                "numeric_parse_pct": round(numeric_share * 100.0, 2),
                 "reason": (
-                    f"Numeric field with {unique_count:,} distinct values; "
+                    f"Numeric outcome with {unique_numeric:,} distinct finite values across "
+                    f"{len(valid_numeric):,} usable rows; "
                     + (
                         "its name suggests a continuous outcome."
                         if name_score
-                        else "it may be a continuous outcome, but its name is ambiguous. "
-                        "Select it only when it is the value you intend to predict."
+                        else "its name is ambiguous, so select it only if it is the value "
+                        "you intend to predict."
+                    )
+                    + (
+                        f" {len(frame) - len(valid_numeric):,} missing or non-numeric target "
+                        "rows will be omitted."
+                        if len(valid_numeric) < len(frame)
+                        else ""
                     )
                 ),
             }
@@ -329,13 +533,16 @@ def build_automl_assessment(
             if item.get("auto_exclude")
         ]
 
-    plausible_targets: list[dict[str, Any]] = []
-    if binary_candidates and int(binary_candidates[0]["score"]) >= 80:
-        plausible_targets.append(binary_candidates[0])
-    if named_multiclass:
-        plausible_targets.append(named_multiclass[0])
-    if named_regression:
-        plausible_targets.append(named_regression[0])
+    # Every high-confidence supervised target participates in ambiguity checks.
+    # Considering only the top binary candidate can silently choose churn over
+    # subscription (or another outcome) when a dataset contains multiple labels.
+    plausible_targets: list[dict[str, Any]] = [
+        item
+        for item in binary_candidates
+        if int(item["score"]) >= 80 and not item.get("manual_only")
+    ]
+    plausible_targets.extend(named_multiclass)
+    plausible_targets.extend(named_regression)
 
     if len(plausible_targets) > 1:
         problem_type = "undetermined"
@@ -361,7 +568,7 @@ def build_automl_assessment(
             f"'{recommended['name']}' is the strongest outcome candidate. "
             f"The {problem_label.lower()} training workflow supports this task."
         )
-    elif len(binary_candidates) == 1:
+    elif len(binary_candidates) == 1 and not binary_candidates[0].get("manual_only"):
         recommended = binary_candidates[0]
         problem_type = "binary_classification"
         problem_label = "Binary classification"
@@ -370,6 +577,18 @@ def build_automl_assessment(
         rationale = (
             f"'{recommended['name']}' is the only eligible two-class column. "
             "Confirm that it is the outcome you intend to predict."
+        )
+    elif len(binary_candidates) == 1 and binary_candidates[0].get("manual_only"):
+        candidate = binary_candidates[0]
+        problem_type = "undetermined"
+        problem_label = "Manual target confirmation required"
+        confidence = "low"
+        supported = False
+        reasons = ", ".join(candidate.get("manual_only_reasons") or [])
+        rationale = (
+            f"'{candidate['name']}' is a two-class field but is flagged as {reasons}. "
+            "It will not be auto-selected. Choose it explicitly only if it is genuinely "
+            "the outcome you intend to model."
         )
 
     if recommended and recommended["task_type"] in {

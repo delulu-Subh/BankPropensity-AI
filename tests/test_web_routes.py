@@ -1,5 +1,6 @@
 """Authenticated route and async background-job workflow tests."""
 
+import json
 import re
 import time
 from datetime import datetime, timedelta, timezone
@@ -39,6 +40,20 @@ def sample_csv(rows=240):
         )
         .to_csv(index=False)
         .encode()
+    )
+
+
+def _run_until_job_terminal(app, client, store, job_id, *, max_steps=12):
+    """Process queued jobs until the requested job reaches a terminal state."""
+    status = None
+    for _ in range(max_steps):
+        run_worker_loop(app.extensions["db"], store, once=True)
+        payload = client.get(f"/api/v1/jobs/{job_id}").get_json()
+        status = payload["status"]
+        if status in {"succeeded", "failed", "cancelled"}:
+            return payload
+    raise AssertionError(
+        f"Job {job_id} did not finish after {max_steps} worker steps; status={status!r}"
     )
 
 
@@ -82,6 +97,132 @@ def _csrf_token(client, path="/"):
     page = client.get(path)
     match = re.search(r'name="csrf_token" value="([^"]+)"', page.get_data(as_text=True))
     return match.group(1) if match else ""
+
+
+def test_upload_automatically_queues_and_executes_supported_analyses(tmp_path):
+    app, org, _user = _make_app_and_user(tmp_path, csrf_enabled=False)
+    client = _login(app.test_client())
+    store = Storage(tmp_path, signing_key=app.config["ARTIFACT_SIGNING_KEY"])
+
+    uploaded = client.post(
+        "/datasets/upload",
+        data={"file": (BytesIO(sample_csv()), "autonomous-analysis.csv")},
+        content_type="multipart/form-data",
+    )
+    assert uploaded.status_code == 302
+    dataset_url = uploaded.headers["Location"]
+    dataset_id = dataset_url.rstrip("/").split("/")[-1]
+
+    page = client.get(dataset_url)
+    assert page.status_code == 200
+    html = page.get_data(as_text=True)
+    assert "Analyses started automatically" in html
+    assert "Automatic binary classification" in html
+
+    with app.extensions["db"].transaction(org_id=org["id"]) as session:
+        rows = session.fetchall(
+            "SELECT id, kind, status, dataset_id, payload FROM jobs "
+            "WHERE organization_id = ? AND dataset_id = ? ORDER BY created_at, id",
+            (org["id"], dataset_id),
+        )
+    kinds = [row["kind"] for row in rows]
+    assert "train" in kinds
+    assert "unsupervised_analysis" in kinds
+    assert kinds.count("unsupervised_analysis") == 2
+    assert all(row["dataset_id"] == dataset_id for row in rows)
+    assert all(json.loads(row["payload"]).get("auto_triggered") is True for row in rows)
+
+    completed = {}
+    for row in rows:
+        completed[row["id"]] = _run_until_job_terminal(
+            app, client, store, row["id"], max_steps=8
+        )
+        assert completed[row["id"]]["status"] == "succeeded"
+
+    refreshed = client.get(dataset_url)
+    assert refreshed.status_code == 200
+    refreshed_html = refreshed.get_data(as_text=True)
+    assert "Succeeded" in refreshed_html
+    assert "Automatic record segmentation" in refreshed_html
+    assert "Automatic anomaly detection" in refreshed_html
+
+
+def test_dataset_feature_selector_controls_the_fitted_model(tmp_path):
+    app, org, _user = _make_app_and_user(tmp_path, csrf_enabled=False)
+    client = _login(app.test_client())
+    store = Storage(tmp_path, signing_key=app.config["ARTIFACT_SIGNING_KEY"])
+    uploaded = client.post(
+        "/datasets/upload",
+        data={"file": (BytesIO(sample_csv()), "feature-selection.csv")},
+        content_type="multipart/form-data",
+    )
+    dataset_url = uploaded.headers["Location"]
+    dataset_id = dataset_url.rstrip("/").split("/")[-1]
+    page = client.get(dataset_url)
+    assert page.status_code == 200
+    html = page.get_data(as_text=True)
+    assert 'name="include_columns_present" value="yes"' in html
+    assert 'name="include_columns"' in html and 'value="age"' in html
+
+    response = client.post(
+        f"/datasets/{dataset_id}/train",
+        data={
+            "target_column": "subscribed",
+            "positive_label": "yes",
+            "test_size": "0.2",
+            "scratch_epochs": "200",
+            "rf_estimators": "25",
+            "include_columns_present": "yes",
+            "include_columns": ["age", "job", "balance"],
+        },
+    )
+    assert response.status_code == 302
+    job_id = response.headers["Location"].rstrip("/").split("/")[-1]
+    completed = _run_until_job_terminal(app, client, store, job_id, max_steps=12)
+    assert completed["status"] == "succeeded"
+    bundle = store.load_model(
+        completed["result"]["model_run_id"],
+        organization_id=org["id"],
+        require_signature=True,
+    )
+    assert set(bundle["input_columns"]) == {"age", "job", "balance"}
+    assert "contact" not in bundle["input_columns"]
+
+
+def test_upload_automatically_detects_and_queues_time_series_forecasts(tmp_path):
+    app, org, _user = _make_app_and_user(tmp_path, csrf_enabled=False)
+    client = _login(app.test_client())
+    rows = ["transaction_date,sales_revenue,region"]
+    start = datetime(2024, 1, 1)
+    for index in range(90):
+        date_value = (start + timedelta(days=index)).date().isoformat()
+        revenue = 1200 + (index * 17) % 230 + index * 3
+        region = ("north", "south", "west")[index % 3]
+        rows.append(f"{date_value},{revenue},{region}")
+    upload_bytes = BytesIO("\n".join(rows).encode("utf-8"))
+
+    uploaded = client.post(
+        "/datasets/upload",
+        data={"file": (upload_bytes, "university-daily-revenue.csv")},
+        content_type="multipart/form-data",
+    )
+    assert uploaded.status_code == 302
+    dataset_url = uploaded.headers["Location"]
+    dataset_id = dataset_url.rstrip("/").split("/")[-1]
+
+    with app.extensions["db"].transaction(org_id=org["id"]) as session:
+        forecasts = session.fetchall(
+            "SELECT id, payload, dataset_id FROM jobs "
+            "WHERE organization_id = ? AND dataset_id = ? AND kind = 'time_series_forecast'",
+            (org["id"], dataset_id),
+        )
+    assert forecasts
+    payload = json.loads(forecasts[0]["payload"])
+    assert payload["date_column"] == "transaction_date"
+    assert payload["target_column"] == "sales_revenue"
+    assert payload["frequency"] == "D"
+    assert payload["aggregation"] == "sum"
+    assert forecasts[0]["dataset_id"] == dataset_id
 
 
 def test_upload_train_predict_batch_and_exports(tmp_path):
@@ -131,8 +272,7 @@ def test_upload_train_predict_batch_and_exports(tmp_path):
     job_id = job_url.rstrip("/").split("/")[-1]
 
     # Run the real background worker to process the queued training job.
-    assert run_worker_loop(app.extensions["db"], store, once=True) == 1
-    job_json = client.get(f"/api/v1/jobs/{job_id}").get_json()
+    job_json = _run_until_job_terminal(app, client, store, job_id)
     assert job_json["status"] == "succeeded"
     assert job_json["attempt_count"] == 1
     assert job_json["max_attempts"] == 3
@@ -217,8 +357,10 @@ def test_csrf_rejects_missing_token_when_enabled(tmp_path):
     assert ok_upload.status_code == 302
 
 
-def test_alternative_target_requires_explicit_confirmation_and_excludes_other_outcome(tmp_path):
-    app, _org, _user = _make_app_and_user(tmp_path, csrf_enabled=False)
+def test_alternative_target_requires_confirmation_and_excludes_secondary_outcome_by_default(
+    tmp_path,
+):
+    app, org, _user = _make_app_and_user(tmp_path, csrf_enabled=False)
     client = _login(app.test_client())
     store = Storage(tmp_path, signing_key=app.config["ARTIFACT_SIGNING_KEY"])
     uploaded = client.post(
@@ -258,11 +400,22 @@ def test_alternative_target_requires_explicit_confirmation_and_excludes_other_ou
     )
     assert accepted.status_code == 302
     job_id = accepted.headers["Location"].rstrip("/").split("/")[-1]
-    assert run_worker_loop(app.extensions["db"], store, once=True) == 1
-    run_id = client.get(f"/api/v1/jobs/{job_id}").get_json()["result"]["model_run_id"]
+    completed_job = _run_until_job_terminal(app, client, store, job_id)
+    assert completed_job["status"] == "succeeded"
+    run_id = completed_job["result"]["model_run_id"]
     model_page = client.get(f"/models/{run_id}")
     assert model_page.status_code == 200
-    assert b"subscribed were excluded" in model_page.data
+    bundle = store.load_model(
+        run_id,
+        organization_id=org["id"],
+        require_signature=True,
+    )
+    # The previous subscription outcome is not assumed to exist at scoring time.
+    # The ordinary customer features remain available; explicit inclusion is covered
+    # by the trainer-level override test.
+    assert {"age", "balance", "job"} <= set(bundle["input_columns"])
+    assert "subscribed" not in bundle["input_columns"]
+    assert "subscribed" in bundle["excluded_secondary_outcome_columns"]
 
 
 def test_privacy_and_terms_pages_are_public_without_creating_guest_workspaces(tmp_path):
@@ -402,8 +555,7 @@ def _upload_and_train_for_deletion(app, client, store, filename):
     )
     assert queued.status_code == 302
     job_id = queued.headers["Location"].rstrip("/").split("/")[-1]
-    assert run_worker_loop(app.extensions["db"], store, once=True) == 1
-    result = client.get(f"/api/v1/jobs/{job_id}").get_json()
+    result = _run_until_job_terminal(app, client, store, job_id)
     assert result["status"] == "succeeded"
     return dataset_id, result["result"]["model_run_id"]
 
@@ -630,3 +782,58 @@ def test_dataset_training_picker_supports_multiclass_and_regression_targets(tmp_
     assert 'data-recommended-target="revenue"' in regression_html
     assert 'id="positive-label-field" hidden' in regression_html
 
+
+
+def test_upload_and_train_succeeds_when_some_outcome_labels_are_missing(tmp_path):
+    import pandas as pd
+
+    app, _org, _user = _make_app_and_user(tmp_path, csrf_enabled=False)
+    client = _login(app.test_client())
+    store = Storage(tmp_path, signing_key=app.config["ARTIFACT_SIGNING_KEY"])
+    frame = pd.read_csv(BytesIO(sample_csv()))
+    missing_positions = list(range(0, len(frame), 20))
+    frame.loc[missing_positions, "subscribed"] = None
+
+    uploaded = client.post(
+        "/datasets/upload",
+        data={
+            "file": (
+                BytesIO(frame.to_csv(index=False).encode()),
+                "campaign-with-unlabelled-rows.csv",
+            )
+        },
+        content_type="multipart/form-data",
+    )
+    assert uploaded.status_code == 302
+    dataset_url = uploaded.headers["Location"]
+    dataset_page = client.get(dataset_url).get_data(as_text=True)
+    assert (
+        f"{len(missing_positions)} rows with missing/blank targets will be omitted"
+        in dataset_page
+    )
+
+    dataset_id = dataset_url.rstrip("/").split("/")[-1]
+    queued = client.post(
+        f"/datasets/{dataset_id}/train",
+        data={
+            "target_column": "subscribed",
+            "positive_label": "yes",
+            "test_size": "0.2",
+            "scratch_epochs": "200",
+            "rf_estimators": "25",
+        },
+    )
+    assert queued.status_code == 302
+    job_id = queued.headers["Location"].rstrip("/").split("/")[-1]
+
+    job = _run_until_job_terminal(app, client, store, job_id)
+
+    assert job["status"] == "succeeded"
+    assert job["result"]["target_rows_used"] == len(frame) - len(missing_positions)
+    assert job["result"]["target_rows_dropped"] == len(missing_positions)
+
+    model_id = job["result"]["model_run_id"]
+    model_page = client.get(f"/models/{model_id}")
+    assert model_page.status_code == 200
+    assert b"Rows without a usable target were excluded" in model_page.data
+    assert str(len(missing_positions)).encode() in model_page.data

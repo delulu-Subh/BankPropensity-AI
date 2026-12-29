@@ -1,13 +1,43 @@
 # Changelog
 
-## 2.3.22 — 2026-12-29 · Date preprocessing hotfix
+## 2.3.28 — 2026-12-29 · Advanced dataset intelligence and consolidated reporting
 
-- Keep month names and month-number labels as categorical campaign-calendar features.
-- Replace Pandas nanosecond datetime assignment with per-value Python datetime conversion.
-- Reject ambiguous short-year date strings rather than silently reinterpret them.
-- Preserve support for ISO dates, YYYYMMDD, Excel serials, Unix timestamp units, and ancient dates.
-- Verify model training and scoring across a 50,000-row Bank Marketing shape, Titanic-style mixed data, and bundled scikit-learn binary, multiclass, and regression datasets.
-- Declare python-dateutil directly in the production dependency set.
+- Add bounded association-rule mining with support, confidence, and lift; category values are mapped to anonymized frequency levels and never persisted.
+- Add aggregate-only free-text diagnostics for content length, token density/diversity, repetition, placeholders, and email/URL-like content; no words, phrases, or row examples are stored.
+- Add an authenticated, permission-checked, rate-limited consolidated dataset PDF covering profile findings, workflow recommendations, schema handling, association rules, text diagnostics, model summaries, and job history.
+- Record a tenant-scoped audit event for every consolidated dataset report export.
+- Accept the common `Sept` month abbreviation in date parsing and restore the SQLite export lookup index after the unsupervised-job migration rebuilds the jobs table.
+- Add regression tests for association rules, privacy-safe text diagnostics, date parsing, migration index preservation, PDF generation, and the report download route.
+
+## 2.3.27 — 2026-12-29 · Forecast planner ambiguity fix
+
+- Require explicit review when a measure name contains conflicting sum and mean semantics; do not select an aggregation just because one heuristic score is larger.
+- Add regression tests for ambiguous measure labels and fields with no defensible aggregation cue.
+
+
+## 2.3.26 — 2026-12-29 · Supervised training target coverage and robustness
+
+- Align target discovery with trainer requirements: binary, multiclass and regression candidates report usable labelled rows and rows that will be omitted.
+- Train binary and multiclass models using non-empty outcome labels, excluding null and blank target rows instead of failing the entire job.
+- Accept numeric regression targets stored as text when at least 95% of non-empty values parse as finite numbers; omit missing, blank and non-numeric target rows.
+- Align regression target discovery with the trainer's 30-row / 10-distinct-value minimum.
+- Persist target rows used and omitted in the model bundle, job result and model metadata; show the exclusion count on the job and model pages.
+- Explain that supervised training requires an outcome label and show target-free analysis choices when no supported target is detected.
+- Add profiler, direct trainer and authenticated upload-to-worker regression tests for incomplete binary/multiclass targets and numeric-text regression targets.
+
+## 2.3.25 — 2026-12-29 · Faster statistical and business-oriented dataset intelligence
+
+## 2.3.24 — 2026-12-29 · Chronological time-series forecasting
+
+## 2.3.23 — 2026-12-29 · Target-free customer segmentation and anomaly detection
+
+## 2.3.22 — 2026-12-29 · Dataset preprocessing and scoring hardening
+
+- Replace unsafe Pandas nanosecond datetime assignment with scalar-safe parsing for ISO dates, older dates, Excel serials, and Unix timestamp units.
+- Surface invalid and ambiguous date values in profiling and model metadata; allow validated date values in single-record scoring.
+- Require explicit target selection when multiple outcome-like columns exist and prevent sensitive/identifier-like candidates from automatic target recommendation.
+- Separate boolean fields in the profile schema and render their distributions using boolean-specific summaries.
+- Align batch scoring inputs to the trained schema, disclose absent features, and process binary, multiclass, and regression scoring in bounded chunks with progress updates.
 
 
 ## 2.3.21 — 2026-12-27 · Gunicorn startup hardening

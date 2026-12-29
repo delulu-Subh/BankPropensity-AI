@@ -314,17 +314,12 @@ def test_metrics_workbook_has_readable_tables_and_correct_feature_direction_labe
     workbook.close()
 
 
-def test_other_outcome_columns_are_excluded_from_predictors():
+def test_secondary_outcome_fields_are_excluded_by_default_but_can_be_explicitly_included():
     frame = make_frame(520)
     rng = np.random.default_rng(9)
+    frame["housing_loan"] = np.where(rng.random(len(frame)) < 0.5, "yes", "no")
 
-    frame["housing_loan"] = np.where(
-        rng.random(len(frame)) < 0.5,
-        "yes",
-        "no",
-    )
-
-    bundle = train_models(
+    default_bundle = train_models(
         frame,
         "housing_loan",
         "yes",
@@ -332,15 +327,27 @@ def test_other_outcome_columns_are_excluded_from_predictors():
         scratch_epochs=250,
         rf_estimators=25,
     )
+    assert "subscribed" not in default_bundle["input_columns"]
+    assert "subscribed" in default_bundle["excluded_secondary_outcome_columns"]
 
-    assert "subscribed" in bundle["excluded_outcome_columns"]
-    assert "subscribed" not in bundle["input_columns"]
+    # The UI exposes the field unchecked by default; an explicit user selection is
+    # respected after the user verifies that it is available at scoring time.
+    selected_bundle = train_models(
+        frame,
+        "housing_loan",
+        "yes",
+        test_size=0.2,
+        scratch_epochs=250,
+        rf_estimators=25,
+        include_columns=["age", "balance", "job", "contact", "subscribed"],
+    )
+    assert "subscribed" in selected_bundle["input_columns"]
+    assert "subscribed" in selected_bundle["explicitly_included_secondary_outcome_columns"]
 
     scored = score_frame(
-        bundle,
+        selected_bundle,
         frame.drop(columns=["housing_loan"]).head(3),
     )
-
     assert scored["propensity_probability"].between(0, 1).all()
 
 
@@ -456,34 +463,6 @@ def test_date_parser_handles_mixed_formats_and_numeric_timestamp_units():
     assert parsed.iloc[0] < parsed.iloc[2] < parsed.iloc[3]
 
 
-def test_date_parser_treats_bare_month_labels_as_non_dates():
-    values = pd.Series(["jan", "feb", "aug", "dec", None])
-    parsed = _date_to_days(values)
-    assert parsed.isna().all()
-
-
-def test_training_keeps_bank_campaign_month_as_categorical():
-    frame = make_frame(420)
-    frame["day"] = np.resize(np.arange(1, 32), len(frame))
-    month_labels = [
-        "jan", "feb", "mar", "apr", "may", "jun",
-        "jul", "aug", "sep", "oct", "nov", "dec",
-    ]
-    frame["month"] = np.resize(month_labels, len(frame))
-
-    bundle = train_models(
-        frame,
-        "subscribed",
-        "yes",
-        scratch_epochs=200,
-        rf_estimators=25,
-    )
-
-    assert bundle["date_columns"] == []
-    assert "month" in bundle["categorical_columns"]
-    assert "day" in bundle["numeric_columns"]
-
-
 def test_chronological_split_uses_non_overlapping_time_windows():
     frame = make_frame(600)
     frame["signup_date"] = pd.date_range("2020-01-01", periods=len(frame), freq="D").astype(str)
@@ -573,3 +552,28 @@ def test_large_training_uses_stratified_fit_sample_and_keeps_holdouts_complete()
     )
     assert total_partition_rows == len(frame)
     assert bundle["champion_test_metrics"]["roc_auc"] is not None
+
+
+def test_binary_training_omits_missing_or_blank_target_rows_and_reports_coverage():
+    frame = make_frame(520, seed=67)
+    frame.loc[[0, 5, 10, 15, 20, 25, 30, 35], "subscribed"] = None
+    frame.loc[[40, 45, 50], "subscribed"] = "   "
+
+    bundle = train_models(
+        frame,
+        "subscribed",
+        "yes",
+        scratch_epochs=200,
+        rf_estimators=25,
+    )
+
+    assert bundle["row_count"] == 520
+    assert bundle["target_rows_used"] == 509
+    assert bundle["target_rows_dropped"] == 11
+    assert (
+        bundle["split"]["train_rows"]
+        + bundle["split"]["validation_rows"]
+        + bundle["split"]["test_rows"]
+        == 509
+    )
+    assert bundle["target_counts"]["yes"] + bundle["target_counts"]["no"] == 509

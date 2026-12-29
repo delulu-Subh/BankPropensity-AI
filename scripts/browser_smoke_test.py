@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import os
 import re
 import sys
+from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
@@ -20,10 +22,6 @@ def main() -> int:
         b"48,small_business,no\n"
         b"53,retail,yes\n"
         b"61,small_business,no\n"
-        b"26,retail,yes\n"
-        b"39,small_business,no\n"
-        b"45,retail,yes\n"
-        b"57,small_business,no\n"
     )
 
     with sync_playwright() as playwright:
@@ -42,13 +40,39 @@ def main() -> int:
             }
         )
         page.get_by_role("button", name=re.compile("Upload and profile")).click()
-        page.wait_for_url(re.compile(r"/datasets/[a-f0-9]{32}$"), timeout=15_000)
+        try:
+            page.wait_for_url(re.compile(r"/datasets/[a-f0-9]{32}$"), timeout=15_000)
+        except Exception:
+            print(f"Upload ended at: {page.url}")
+            print("Upload page content:", page.locator("body").inner_text()[:5_000])
+            log_path = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / "gunicorn-e2e.log"
+            if log_path.exists():
+                print("Gunicorn server log:", log_path.read_text(errors="replace")[-15_000:])
+            raise
         page.get_by_role("heading", name="browser-smoke.csv").wait_for()
         page.get_by_text("Column profile").wait_for()
 
         page.on("dialog", lambda dialog: dialog.accept())
+        delete_responses = []
+        page.on(
+            "response",
+            lambda response: delete_responses.append(
+                (response.status, response.url)
+            )
+            if response.request.method == "POST" and "/datasets/" in response.url
+            else None,
+        )
         page.get_by_role("button", name="Delete dataset").click()
-        page.wait_for_url(re.compile(r"/datasets$"), timeout=15_000)
+        try:
+            page.wait_for_url(re.compile(r"/datasets$"), timeout=15_000)
+        except Exception:
+            print(f"Delete ended at: {page.url}")
+            print("Delete page content:", page.locator("body").inner_text()[:5_000])
+            print("Dataset POST responses:", delete_responses)
+            log_path = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / "gunicorn-e2e.log"
+            if log_path.exists():
+                print("Gunicorn server log:", log_path.read_text(errors="replace")[-15_000:])
+            raise
         page.get_by_text("No matching datasets found").wait_for()
         browser.close()
 

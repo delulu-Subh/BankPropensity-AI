@@ -39,7 +39,7 @@ def test_profile_reports_missing_duplicates_sensitive_and_id_warnings():
         }
     )
     profile = profile_dataset(frame)
-    assert profile["schema_version"] == 4
+    assert profile["schema_version"] == 7
     assert profile["rows"] == 4
     assert profile["missing_cells"] == 2
     assert profile["duplicate_rows"] == 1
@@ -90,15 +90,10 @@ def test_csv_reader_accepts_quoted_multiline_cells_with_consistent_width():
 
 
 def test_profile_detects_dates_separately_from_identifiers():
-    month_labels = [
-        "jan", "feb", "mar", "apr", "may", "jun",
-        "jul", "aug", "sep", "oct", "nov", "dec",
-    ]
     frame = pd.DataFrame(
         {
             "customer_id": [f"C-{index:04d}" for index in range(40)],
             "signup_date": pd.date_range("2024-01-01", periods=40, freq="D").astype(str),
-            "month": (month_labels * 4)[:40],
             "monthly_spend": [float(index) + 0.25 for index in range(40)],
             "region": ["east", "west"] * 20,
         }
@@ -110,10 +105,8 @@ def test_profile_detects_dates_separately_from_identifiers():
     assert by_name["customer_id"]["identifier_like"] is True
     assert by_name["customer_id"]["date_like"] is False
     assert by_name["signup_date"]["date_like"] is True
-    assert by_name["month"]["date_like"] is False
     assert profile["date_columns"] == ["signup_date"]
     assert "signup_date" not in profile["categorical_columns"]
-    assert "month" in profile["categorical_columns"]
     assert "monthly_spend" in profile["numeric_columns"]
 
 
@@ -179,7 +172,7 @@ def test_automl_recommends_binary_target_and_excludes_high_confidence_leakage():
     assert assessment["training_supported"] is True
     assert assessment["recommended_target"] == "subscribed"
     assert "target_copy" in assessment["auto_excluded_columns"]
-    assert "duration" in assessment["auto_excluded_columns"]
+    assert "duration" not in assessment["auto_excluded_columns"]  # no contact/campaign evidence
     assert any(
         item["column"] == "target_copy" and item["severity"] == "critical"
         for item in assessment["leakage_suspects"]

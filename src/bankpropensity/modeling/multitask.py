@@ -34,46 +34,27 @@ from sklearn.metrics import (
 )
 from sklearn.model_selection import GroupShuffleSplit, train_test_split
 
-from bankpropensity.data.column_detection import infer_date_columns, infer_identifier_columns
+from bankpropensity.data.automl import (
+    detect_target_leakage,
+    is_secondary_outcome_candidate,
+)
+from bankpropensity.data.column_detection import (
+    infer_boolean_columns,
+    infer_date_columns,
+    infer_identifier_columns,
+    infer_numeric_columns,
+    is_sensitive_column_name,
+)
 from bankpropensity.modeling.preprocessing import (
+    align_scoring_features,
     build_preprocessor,
     normalize_input_features,
     reference_values,
+    resolve_scoring_chunk_rows,
+    scoring_missing_columns,
 )
 
-POTENTIAL_OUTCOME_FIELDS = {
-    "subscribed",
-    "subscription_status",
-    "churn",
-    "churned",
-    "is_churned",
-    "churn_status",
-    "churn_flag",
-    "attrition",
-    "attrited",
-    "converted",
-    "conversion",
-    "response",
-    "response_status",
-    "campaign_outcome",
-    "outcome",
-    "target",
-    "deposit",
-    "y",
-    "revenue",
-    "sales",
-    "profit",
-    "loss",
-    "price",
-    "demand",
-    "amount",
-}
-POST_OUTCOME_LEAKAGE_FIELDS = {
-    "duration",
-    "call_duration",
-    "result_after_call",
-    "subscription_status",
-}
+# Predictor exclusions use the selected target and dataset evidence.
 MIN_CLASS_ROWS = 10
 MIN_REGRESSION_ROWS = 30
 
@@ -472,7 +453,7 @@ def _importance(
             grouped[field] = grouped.get(field, 0.0) + float(value)
         total = float(sum(grouped.values())) or 1.0
         result[name] = []
-        for feature, value in sorted(grouped.items(), key=lambda item: item[1], reverse=True)[:25]:
+        for feature, value in sorted(grouped.items(), key=lambda item: item[1], reverse=True):
             kind = (
                 "numeric"
                 if feature in numeric
@@ -501,6 +482,7 @@ def train_multitask_models(
     rf_estimators: int = 25,
     max_fit_rows: int | None = None,
     exclude_columns: list[str] | None = None,
+    include_columns: list[str] | None = None,
     progress_callback: Any = None,
     split_strategy: str = "random",
     time_column: str | None = None,
@@ -521,31 +503,53 @@ def train_multitask_models(
         raise ValueError("Select a target column that exists in the dataset.")
     if frame.columns.duplicated().any():
         raise ValueError("Dataset column names must be unique.")
+    input_row_count = int(len(frame))
     target = frame[target_column]
-    if target.isna().any():
-        raise ValueError(
-            "The selected target contains missing values. Resolve them before training."
-        )
 
     if task_type == "multiclass_classification":
-        y = target.astype(str).str.strip()
+        labels = target.astype("string").str.strip()
+        valid_target = target.notna() & labels.notna() & labels.ne("")
+        target_rows_dropped = int((~valid_target).sum())
+        labelled_frame = frame.loc[valid_target].copy()
+        y = labels.loc[valid_target].astype(str)
+        if len(y) < MIN_REGRESSION_ROWS:
+            raise ValueError(
+                f"Multiclass training requires at least {MIN_REGRESSION_ROWS} non-empty "
+                "labelled rows after missing/blank outcomes are removed."
+            )
         counts = y.value_counts()
         if not 3 <= len(counts) <= 12:
             raise ValueError("Multiclass training supports 3–12 target classes.")
         if int(counts.min()) < MIN_CLASS_ROWS:
             raise ValueError(
-                f"Each target class must contain at least {MIN_CLASS_ROWS} rows for "
-                "train/validation/test evaluation."
+                f"Each target class must contain at least {MIN_CLASS_ROWS} labelled rows "
+                "for train/validation/test evaluation."
             )
     else:
-        y = pd.to_numeric(target, errors="coerce").astype(float)
-        if y.isna().any() or not np.isfinite(y.to_numpy()).all():
-            raise ValueError("Regression target must contain finite numeric values only.")
+        numeric_source = (
+            target.astype("string")
+            .str.strip()
+            .str.replace(r"^[£$€₹]\s*", "", regex=True)
+            .str.replace(",", "", regex=False)
+            .str.replace("%", "", regex=False)
+        )
+        numeric_target = pd.to_numeric(numeric_source, errors="coerce").astype(float)
+        valid_target = pd.Series(
+            np.isfinite(numeric_target.to_numpy(dtype=float)),
+            index=numeric_target.index,
+        )
+        target_rows_dropped = int((~valid_target).sum())
+        labelled_frame = frame.loc[valid_target].copy()
+        y = numeric_target.loc[valid_target].astype(float)
         if len(y) < MIN_REGRESSION_ROWS or int(y.nunique()) < 10:
             raise ValueError(
-                f"Regression requires at least {MIN_REGRESSION_ROWS} rows and 10 distinct values."
+                f"Regression requires at least {MIN_REGRESSION_ROWS} finite numeric target "
+                "rows and 10 distinct values after missing or invalid targets are removed."
             )
 
+    frame = labelled_frame
+    if frame.empty:
+        raise ValueError("No labelled rows remain after removing missing or invalid targets.")
     X = frame.drop(columns=[target_column]).copy()
     if X.shape[1] == 0:
         raise ValueError(
@@ -559,49 +563,131 @@ def train_multitask_models(
         raise ValueError("Select a valid customer/group column for grouped validation.")
 
     group_values = X[group_column].copy() if split_strategy == "group" else None
+    explicit_included = (
+        {
+            str(column).strip()
+            for column in include_columns
+            if str(column).strip() and str(column).strip() != target_column
+        }
+        if include_columns is not None
+        else None
+    )
+    original_predictors = X.columns.astype(str).tolist()
+    if explicit_included is not None:
+        unknown = explicit_included - set(original_predictors)
+        if unknown:
+            raise ValueError(
+                "Selected predictor fields are not present in this dataset: "
+                + ", ".join(sorted(unknown))
+            )
+        if not explicit_included:
+            raise ValueError("Select at least one predictor feature for training.")
+        excluded_user_columns = [
+            column for column in original_predictors if column not in explicit_included
+        ]
+        excluded_time_columns = (
+            [str(time_column)]
+            if split_strategy == "time"
+            and time_column
+            and time_column not in explicit_included
+            else []
+        )
+        selected_for_pipeline = explicit_included | set(excluded_time_columns)
+        X = X[
+            [column for column in original_predictors if column in selected_for_pipeline]
+        ].copy()
+    else:
+        excluded_user_columns = []
+        excluded_time_columns = []
+
     explicit_excluded = {
         str(column).strip()
         for column in (exclude_columns or [])
         if str(column).strip()
     }
-    excluded_outcome_columns = [
-        str(column)
-        for column in X.columns
-        if str(column).strip().lower() in POTENTIAL_OUTCOME_FIELDS
-        or str(column).strip() in explicit_excluded
+    leakage_assessment = detect_target_leakage(frame, target_column)
+    excluded_target_proxy_columns = [
+        str(item["column"])
+        for item in leakage_assessment
+        if item.get("severity") == "critical" and item.get("auto_exclude")
     ]
-    excluded_target_proxy_columns = _target_copy_columns(frame, target_column)
-    excluded_identifier_columns = infer_identifier_columns(X)
+    excluded_post_outcome_columns = [
+        str(item["column"])
+        for item in leakage_assessment
+        if item.get("severity") == "warning"
+        and item.get("category") != "secondary_outcome"
+        and item.get("auto_exclude")
+    ]
+    secondary_outcome_columns = [
+        str(column)
+        for column in frame.columns
+        if is_secondary_outcome_candidate(frame, str(column), target_column)
+    ]
+    excluded_secondary_outcome_columns = [
+        column
+        for column in secondary_outcome_columns
+        if explicit_included is None or column not in explicit_included
+    ]
+    explicitly_included_secondary_outcome_columns = [
+        column
+        for column in secondary_outcome_columns
+        if explicit_included is not None and column in explicit_included
+    ]
+    excluded_outcome_columns = [
+        str(column) for column in X.columns if str(column).strip() in explicit_excluded
+    ]
+    detected_identifier_columns = infer_identifier_columns(
+        frame.drop(columns=[target_column])
+    )
+    included_identifier_columns = [
+        column for column in detected_identifier_columns
+        if explicit_included is not None and column in explicit_included
+    ]
+    excluded_identifier_columns = [
+        column for column in detected_identifier_columns
+        if column not in included_identifier_columns
+    ]
+    excluded_constant_columns = [
+        str(column) for column in X.columns if int(X[column].nunique(dropna=True)) <= 1
+    ]
     excluded_group_columns = (
         [str(group_column)]
         if split_strategy == "group" and group_column
         else []
     )
-    excluded_post_outcome_columns = [
-        str(column)
-        for column in X.columns
-        if str(column).strip().lower() in POST_OUTCOME_LEAKAGE_FIELDS
-        and str(column) not in excluded_outcome_columns
-    ]
     columns_to_drop = list(
         dict.fromkeys(
             excluded_outcome_columns
             + excluded_target_proxy_columns
             + excluded_identifier_columns
+            + excluded_constant_columns
+            + excluded_secondary_outcome_columns
             + excluded_group_columns
             + excluded_post_outcome_columns
         )
     )
     X = X.drop(columns=[column for column in columns_to_drop if column in X.columns])
+    detected_sensitive_columns = [
+        str(column)
+        for column in frame.columns
+        if str(column) != target_column and is_sensitive_column_name(str(column))
+    ]
+    included_sensitive_columns = [
+        column for column in detected_sensitive_columns if column in X.columns
+    ]
+    excluded_sensitive_columns = [
+        column for column in detected_sensitive_columns if column not in included_sensitive_columns
+    ]
+
     if X.shape[1] == 0:
         raise ValueError("No predictor columns remain after leakage and identifier exclusions.")
 
     date_columns = infer_date_columns(X)
     if split_strategy == "time" and time_column not in date_columns:
         date_columns.append(str(time_column))
-    boolean_columns = X.select_dtypes(include=["bool"]).columns.astype(str).tolist()
-    raw_numeric = X.select_dtypes(include=[np.number, "bool"]).columns.astype(str).tolist()
-    numeric_columns = list(dict.fromkeys(raw_numeric + date_columns))
+    boolean_columns = infer_boolean_columns(X)
+    raw_numeric = infer_numeric_columns(X)
+    numeric_columns = list(dict.fromkeys(raw_numeric + boolean_columns + date_columns))
     categorical_columns = [
         str(column) for column in X.columns if str(column) not in numeric_columns
     ]
@@ -612,6 +698,7 @@ def train_multitask_models(
         boolean_columns=boolean_columns,
         date_columns=date_columns,
     )
+    date_parse_diagnostics = X.attrs.get("date_parse_diagnostics", [])
 
     train_idx, validation_idx, test_idx = _split_indices(
         X,
@@ -624,6 +711,20 @@ def train_multitask_models(
         group_column=group_column,
         group_values=group_values,
     )
+    if excluded_time_columns:
+        X = X.drop(columns=excluded_time_columns, errors="ignore")
+        numeric_columns = [
+            column for column in numeric_columns if column not in excluded_time_columns
+        ]
+        categorical_columns = [
+            column for column in categorical_columns if column not in excluded_time_columns
+        ]
+        boolean_columns = [
+            column for column in boolean_columns if column not in excluded_time_columns
+        ]
+        date_columns = [
+            column for column in date_columns if column not in excluded_time_columns
+        ]
     X_train = X.iloc[train_idx]
     X_val = X.iloc[validation_idx]
     X_test = X.iloc[test_idx]
@@ -832,15 +933,32 @@ def train_multitask_models(
         "feature_schema": feature_schema,
         "input_columns": [str(column) for column in X.columns],
         "excluded_outcome_columns": excluded_outcome_columns,
+        "excluded_user_columns": excluded_user_columns,
+        "excluded_time_columns": excluded_time_columns,
+        "included_identifier_columns": included_identifier_columns,
+        "excluded_constant_columns": excluded_constant_columns,
         "excluded_target_proxy_columns": excluded_target_proxy_columns,
+        "excluded_secondary_outcome_columns": excluded_secondary_outcome_columns,
+        "explicitly_included_secondary_outcome_columns": (
+            explicitly_included_secondary_outcome_columns
+        ),
         "excluded_identifier_columns": excluded_identifier_columns,
+        "included_sensitive_columns": included_sensitive_columns,
+        "excluded_sensitive_columns": excluded_sensitive_columns,
         "excluded_post_outcome_columns": excluded_post_outcome_columns,
-        "leakage_warning_columns": [],
+        "leakage_warning_columns": [
+            str(item["column"])
+            for item in leakage_assessment
+            if not item.get("auto_exclude")
+        ],
         "numeric_columns": fitted_numeric,
         "categorical_columns": fitted_categorical,
         "boolean_columns": boolean_columns,
         "date_columns": date_columns,
+        "date_parse_diagnostics": date_parse_diagnostics,
         "target_column": target_column,
+        "target_rows_used": int(len(y)),
+        "target_rows_dropped": target_rows_dropped,
         "positive_label": None,
         "negative_label": None,
         "target_classes": class_labels,
@@ -862,7 +980,7 @@ def train_multitask_models(
         "subgroup_note": None,
         "excluded_group_columns": excluded_group_columns,
         "excluded_subgroup_columns": [],
-        "row_count": int(len(frame)),
+        "row_count": input_row_count,
         "importance_by_model": importance,
     }
 
@@ -870,29 +988,40 @@ def train_multitask_models(
 def score_multitask_frame(
     bundle: dict[str, Any],
     frame: pd.DataFrame,
+    *,
+    chunk_rows: int | None = None,
+    progress_callback: Any = None,
 ) -> pd.DataFrame:
-    """Score multiclass/regression rows using the persisted model and preprocessing."""
-    missing = [column for column in bundle["input_columns"] if column not in frame.columns]
-    if missing:
-        raise ValueError(
-            "Scoring data is missing required feature columns: " + ", ".join(missing)
-        )
-    features = normalize_input_features(
-        frame[bundle["input_columns"]],
-        bundle["numeric_columns"],
-        bundle["categorical_columns"],
-        bundle.get("boolean_columns"),
-        bundle.get("date_columns"),
-    )
-    transformed = bundle["preprocessor"].transform(features)
+    """Score multiclass/regression rows in bounded chunks."""
+    input_columns = list(bundle["input_columns"])
+    missing = scoring_missing_columns(frame, input_columns)
+    size = resolve_scoring_chunk_rows(chunk_rows)
     estimator = bundle["estimators"][bundle["champion_name"]]
     output = frame.copy()
+    for column in missing:
+        output[column] = np.nan
     output["model_used"] = bundle["champion_name"]
 
     if bundle["task_type"] == "multiclass_classification":
-        probabilities = np.asarray(estimator.predict_proba(transformed), dtype=float)
-        labels = estimator.predict(transformed).astype(str)
-        output["predicted_class"] = labels
+        class_count = len(estimator.classes_)
+        probabilities = np.empty((len(frame), class_count), dtype=float)
+        predictions = np.empty(len(frame), dtype=object)
+        for start in range(0, len(frame), size):
+            end = min(len(frame), start + size)
+            raw_features, _ = align_scoring_features(frame.iloc[start:end], input_columns)
+            features = normalize_input_features(
+                raw_features,
+                bundle["numeric_columns"],
+                bundle["categorical_columns"],
+                bundle.get("boolean_columns"),
+                bundle.get("date_columns"),
+            )
+            transformed = np.asarray(bundle["preprocessor"].transform(features), dtype=float)
+            probabilities[start:end] = np.asarray(estimator.predict_proba(transformed), dtype=float)
+            predictions[start:end] = estimator.predict(transformed).astype(str)
+            if progress_callback is not None:
+                progress_callback(int(100 * end / len(frame)))
+        output["predicted_class"] = predictions
         output["prediction_confidence"] = probabilities.max(axis=1)
         output["prediction_confidence_pct"] = np.round(
             probabilities.max(axis=1) * 100.0, 2
@@ -901,7 +1030,22 @@ def score_multitask_frame(
             safe_label = str(label).replace("\\", "_").replace("/", "_")[:80]
             output[f"class_probability__{safe_label}"] = probabilities[:, index]
     else:
-        predictions = np.asarray(estimator.predict(transformed), dtype=float)
+        predictions = np.empty(len(frame), dtype=float)
+        for start in range(0, len(frame), size):
+            end = min(len(frame), start + size)
+            raw_features, _ = align_scoring_features(frame.iloc[start:end], input_columns)
+            features = normalize_input_features(
+                raw_features,
+                bundle["numeric_columns"],
+                bundle["categorical_columns"],
+                bundle.get("boolean_columns"),
+                bundle.get("date_columns"),
+            )
+            transformed = np.asarray(bundle["preprocessor"].transform(features), dtype=float)
+            predictions[start:end] = np.asarray(estimator.predict(transformed), dtype=float)
+            if progress_callback is not None:
+                progress_callback(int(100 * end / len(frame)))
         output["predicted_value"] = predictions
         output["prediction"] = predictions
+    output.attrs["missing_input_columns"] = missing
     return output

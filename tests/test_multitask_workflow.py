@@ -243,3 +243,74 @@ def test_multitask_excel_workbook_and_pdf_report_are_task_aware():
     ]
     regression_pdf = build_decision_report(regression_metadata, regression_bundle)
     assert regression_pdf.startswith(b"%PDF-")
+
+
+def test_multiclass_training_omits_missing_and_blank_outcome_rows():
+    frame = make_multiclass_frame(rows_per_class=80, seed=41)
+    frame.loc[[0, 4, 8, 12, 16], "risk_grade"] = None
+    frame.loc[[20, 24, 28], "risk_grade"] = "   "
+
+    bundle = train_models(
+        frame,
+        "risk_grade",
+        None,
+        task_type="multiclass_classification",
+        rf_estimators=25,
+        random_state=41,
+    )
+
+    assert bundle["row_count"] == len(frame)
+    assert bundle["target_rows_used"] == len(frame) - 8
+    assert bundle["target_rows_dropped"] == 8
+    assert (
+        bundle["split"]["train_rows"]
+        + bundle["split"]["validation_rows"]
+        + bundle["split"]["test_rows"]
+        == len(frame) - 8
+    )
+
+
+def test_regression_training_coerces_numeric_text_and_omits_invalid_targets():
+    frame = make_regression_frame(rows=360, seed=81)
+    frame["revenue"] = frame["revenue"].map(lambda value: f"{value:.2f}")
+    frame.loc[[0, 7, 14], "revenue"] = None
+    frame.loc[[21, 28], "revenue"] = "not-reported"
+
+    bundle = train_models(
+        frame,
+        "revenue",
+        None,
+        task_type="regression",
+        rf_estimators=25,
+        random_state=81,
+    )
+
+    assert bundle["row_count"] == 360
+    assert bundle["target_rows_used"] == 355
+    assert bundle["target_rows_dropped"] == 5
+    assert (
+        bundle["split"]["train_rows"]
+        + bundle["split"]["validation_rows"]
+        + bundle["split"]["test_rows"]
+        == 355
+    )
+    assert np.isfinite(bundle["champion_test_metrics"]["mae"])
+
+
+def test_multiclass_training_excludes_secondary_binary_outcomes_by_default():
+    frame = make_multiclass_frame()
+    frame["churn"] = np.where(np.arange(len(frame)) % 3 == 0, "yes", "no")
+
+    bundle = train_models(
+        frame,
+        "risk_grade",
+        None,
+        task_type="multiclass_classification",
+        test_size=0.2,
+        rf_estimators=25,
+        random_state=17,
+    )
+
+    assert "churn" not in bundle["input_columns"]
+    assert "churn" in bundle["excluded_secondary_outcome_columns"]
+    assert "risk_grade_copy" in bundle["excluded_target_proxy_columns"]

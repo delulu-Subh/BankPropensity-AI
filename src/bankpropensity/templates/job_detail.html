@@ -11,7 +11,7 @@
     </div>
     <span id="job-status-pill" class="pill status-{{ job.status }}">{{ job.status }}</span>
   </div>
-  <p id="job-stage-text" class="footnote" role="status" aria-live="polite">{% if job.status == 'queued' %}Waiting for an available worker.{% elif job.kind == 'train' and job.progress <= 25 %}Preparing features and evaluation data.{% else %}Processing background task.{% endif %}</p>
+  <p id="job-stage-text" class="footnote" role="status" aria-live="polite">{% if job.status == 'queued' %}Waiting for an available worker.{% elif job.kind == 'train' and job.progress <= 25 %}Preparing features and evaluation data.{% elif job.kind == 'unsupervised_analysis' %}Preparing features and target-free analysis.{% elif job.kind == 'time_series_forecast' %}Building chronological backtests and future periods.{% else %}Processing background task.{% endif %}</p>
   <div class="job-progress-wrap">
     <div class="job-progress-head">
       <span>Progress</span>
@@ -27,9 +27,53 @@
     {% if job.status == 'succeeded' %}
       {% if job.result.get('model_run_id') %}
         <a class="button primary" href="{{ url_for('main.model_detail', run_id=job.result.model_run_id) }}">View trained model ({{ job.result.get('champion_name', 'Champion') }}) →</a>
+        {% if job.result.get('target_rows_dropped', 0)|int > 0 %}
+          <p class="footnote">{{ job.result.target_rows_dropped|int }} rows with missing, blank or invalid target values were excluded; {{ job.result.target_rows_used|int }} labelled rows were used.</p>
+        {% endif %}
       {% elif job.result.get('export_id') %}
         <a class="button primary" href="{{ url_for('main.download_export', export_id=job.result.export_id) }}">↓ Download {{ job.result.get('download_name', 'export') }}</a>
         {% if job.result.get('rows_scored') %}<p class="footnote">Scored {{ job.result.rows_scored }} customer rows.</p>{% endif %}
+        {% if job.kind == 'unsupervised_analysis' %}
+          <div class="stat-grid three">
+            <article class="stat-card"><span>ROWS ANALYZED</span><strong>{{ job.result.get('rows_analyzed', 0) }}</strong><small>Source records</small></article>
+            <article class="stat-card"><span>FEATURES USED</span><strong>{{ job.result.get('feature_count', 0) }}</strong><small>{{ job.result.get('features_excluded', 0) }} fields excluded</small></article>
+            {% if job.result.get('analysis_method') == 'kmeans' %}
+              <article class="stat-card"><span>SEGMENTS FOUND</span><strong>{{ job.result.get('cluster_count', 'N/A') }}</strong><small>Silhouette: {% if job.result.get('silhouette_score') is not none %}{{ '%.3f'|format(job.result.silhouette_score) }}{% else %}N/A{% endif %}</small></article>
+            {% else %}
+              <article class="stat-card"><span>ANOMALIES FLAGGED</span><strong>{{ job.result.get('anomaly_count', 0) }}</strong><small>{{ job.result.get('anomaly_pct', 0) }}% of records</small></article>
+            {% endif %}
+          </div>
+          <p class="footnote">{{ job.result.get('method_label', 'Unsupervised analysis') }}. Features used: {{ job.result.get('features_used', [])|join(', ') }}.</p>
+          {% if job.result.get('excluded_features') %}
+            <details class="form-note">
+              <summary><b>Why fields were excluded</b></summary>
+              <ul class="warning-list">
+                {% for item in job.result.excluded_features %}
+                  <li><b>{{ item.column }}</b> — {{ item.reason }}</li>
+                {% endfor %}
+              </ul>
+            </details>
+          {% endif %}
+        {% endif %}
+        {% if job.kind == 'time_series_forecast' %}
+          <div class="stat-grid three">
+            <article class="stat-card"><span>FORECAST HORIZON</span><strong>{{ job.result.get('horizon', 0) }}</strong><small>{{ job.result.get('frequency_label', 'Periods') }}</small></article>
+            <article class="stat-card"><span>BACKTEST MAE</span><strong>{{ '%.3f'|format(job.result.get('mae', 0)) }}</strong><small>Last-value baseline: {{ '%.3f'|format(job.result.get('baseline_mae', 0)) }}</small></article>
+            <article class="stat-card"><span>BACKTEST RMSE</span><strong>{{ '%.3f'|format(job.result.get('rmse', 0)) }}</strong><small>sMAPE: {{ '%.2f'|format(job.result.get('smape_pct', 0)) }}%</small></article>
+          </div>
+          <p class="footnote">Target: <b>{{ job.result.get('target_column', '—') }}</b> · Date field: <b>{{ job.result.get('date_column', '—') }}</b> · Aggregation: {{ job.result.get('aggregation', '—') }} · Method: {{ job.result.get('forecast_method', '—') }}.</p>
+          <p class="footnote">{{ job.result.get('observed_periods', 0) }} observed periods, {{ job.result.get('imputed_periods', 0) }} short interior gaps interpolated, {{ job.result.get('invalid_date_rows', 0) }} invalid date rows and {{ job.result.get('invalid_target_rows', 0) }} invalid target rows omitted.</p>
+          <div class="notice compact-notice warn-notice">
+            <b>Forecast uncertainty</b>
+            <p>Workbook bands are derived from rolling-origin backtest residuals and widened with horizon. They are exploratory ranges, not calibrated or guaranteed coverage intervals. Compare the reported errors with the last-value baseline before relying on the forecast.</p>
+          </div>
+        {% endif %}
+        {% if job.result.get('missing_input_columns') %}
+          <div class="notice compact-notice warn-notice">
+            <b>Some trained features were absent from the scoring file</b>
+            <p>The fitted training-time imputers supplied values for: {{ job.result.missing_input_columns|join(', ') }}. Review these results before operational use.</p>
+          </div>
+        {% endif %}
       {% endif %}
     {% elif job.status == 'failed' %}
       <div class="notice warn-notice"><b>Job failed ({{ job.error_code or 'Error' }})</b><p>{{ job.error_message or 'Check server logs using this job ID.' }}</p></div>

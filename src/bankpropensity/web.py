@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import math
 import os
 import secrets
 import time
@@ -54,6 +55,7 @@ from bankpropensity.auth import (
     role_has_permission,
 )
 from bankpropensity.connection_security import secure_postgres_url, secure_redis_url
+from bankpropensity.data.dates import date_value_to_epoch_days
 from bankpropensity.data.io import (
     MAX_COLUMNS,
     MAX_ROWS,
@@ -82,7 +84,10 @@ from bankpropensity.metrics_obs import metrics
 from bankpropensity.modeling.explain import explain_record
 from bankpropensity.modeling.exports import metrics_xlsx_bytes
 from bankpropensity.modeling.trainer import score_frame
-from bankpropensity.reporting import build_decision_report
+from bankpropensity.reporting import (
+    build_dataset_intelligence_report,
+    build_decision_report,
+)
 from bankpropensity.storage import Storage, new_id, validate_id
 
 bp = Blueprint("main", __name__)
@@ -149,6 +154,18 @@ def _recommended_target(target_options: list[dict[str, Any]]) -> str | None:
         if candidate in by_normalized_name:
             return by_normalized_name[candidate]
     return None
+
+
+
+def _training_recommended_target(
+    automl_assessment: dict[str, Any],
+    target_options: list[dict[str, Any]],
+) -> str | None:
+    """Use legacy name heuristics only when a stored profile has no AutoML assessment."""
+    if automl_assessment:
+        recommended = automl_assessment.get("recommended_target")
+        return str(recommended) if recommended else None
+    return _recommended_target(target_options)
 
 
 def _safe_next_url(target: str | None) -> str:
@@ -746,12 +763,422 @@ def list_datasets_page():
     )
 
 
+def _automatic_binary_positive_label(candidate: dict[str, Any]) -> str | None:
+    """Choose a positive label only when its meaning is recognisable from the label itself."""
+    classes = [str(value) for value in candidate.get("classes") or []]
+    normalized = {value.strip().casefold(): value for value in classes}
+    positive_tokens = (
+        "yes", "true", "1", "positive", "success", "successful", "converted",
+        "conversion", "accepted", "purchased", "passed", "completed", "graduated",
+        "approved", "defaulted", "churned", "fraud", "survived", "active",
+    )
+    for token in positive_tokens:
+        if token in normalized:
+            return normalized[token]
+    return None
+
+
+def _automatic_forecast_date(
+    frame: pd.DataFrame,
+    profile: dict[str, Any],
+) -> tuple[str | None, str | None]:
+    """Choose one defensible event-time axis and infer its sampling cadence."""
+    columns = {
+        str(item.get("name")): item
+        for item in profile.get("columns") or []
+        if isinstance(item, dict) and item.get("name")
+    }
+    candidates: list[tuple[int, str, list[float]]] = []
+    for name in profile.get("date_columns") or []:
+        item = columns.get(str(name), {})
+        summary = item.get("date_summary") or item.get("date_summary", {})
+        if int(summary.get("unique_dates") or item.get("unique") or 0) < 20:
+            continue
+        lowered = str(name).casefold()
+        if any(token in lowered for token in ("birth", "dob", "birthday")):
+            continue
+        values: list[float] = []
+        for value in frame[str(name)].dropna().head(100_000):
+            try:
+                parsed = float(date_value_to_epoch_days(value))
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if math.isfinite(parsed):
+                values.append(parsed)
+        unique_values = sorted(set(values))
+        if len(unique_values) < 20:
+            continue
+        semantic_score = sum(
+            2 for token in (
+                "date", "time", "timestamp", "created", "updated", "transaction",
+                "order", "event", "recorded", "admission", "enrollment", "visit",
+                "attendance", "period", "month",
+            )
+            if token in lowered
+        )
+        candidates.append((semantic_score, str(name), unique_values))
+    if not candidates:
+        return None, None
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    if len(candidates) > 1 and candidates[0][0] == candidates[1][0]:
+        # More rows do not make one of two equally plausible event-time axes correct.
+        return None, None
+    gaps = [
+        right - left
+        for left, right in zip(candidates[0][2], candidates[0][2][1:])
+        if right > left
+    ]
+    median_gap = sorted(gaps)[len(gaps) // 2] if gaps else 30.0
+    frequency = "D" if median_gap <= 2 else "W" if median_gap <= 10 else "M"
+    return candidates[0][1], frequency
+
+
+def _automatic_forecast_measures(
+    frame: pd.DataFrame,
+    profile: dict[str, Any],
+    *,
+    limit: int = 5,
+) -> list[tuple[str, str]]:
+    """Return a bounded set of numeric measures with enough finite history."""
+    columns = {
+        str(item.get("name")): item
+        for item in profile.get("columns") or []
+        if isinstance(item, dict) and item.get("name")
+    }
+    identifiers = set(profile.get("identifier_columns") or [])
+    candidates: list[tuple[int, str, str]] = []
+    for name in profile.get("numeric_columns") or []:
+        name = str(name)
+        item = columns.get(name, {})
+        if (
+            name in identifiers
+            or item.get("identifier_like")
+            or item.get("sensitive")
+            or item.get("date_like")
+        ):
+            continue
+        source = (
+            frame[name].astype("string").str.strip()
+            .str.replace(r"^[£$€₹]\s*", "", regex=True)
+            .str.replace(",", "", regex=False)
+            .str.replace("%", "", regex=False)
+        )
+        numeric = pd.to_numeric(source, errors="coerce").replace(
+            [float("inf"), float("-inf")], float("nan")
+        ).dropna()
+        if len(numeric) < 20 or int(numeric.nunique()) < 10:
+            continue
+        lowered = name.casefold()
+        sum_score = sum(
+            2
+            for token in (
+                "revenue",
+                "sales",
+                "amount",
+                "volume",
+                "count",
+                "quantity",
+                "enrollment",
+                "admission",
+                "orders",
+                "transactions",
+                "spend",
+                "profit",
+                "total",
+            )
+            if token in lowered
+        )
+        mean_score = sum(
+            1
+            for token in (
+                "score",
+                "rate",
+                "average",
+                "avg",
+                "price",
+                "balance",
+                "temperature",
+                "duration",
+                "ratio",
+                "percentage",
+                "margin",
+            )
+            if token in lowered
+        )
+        semantic_score = max(sum_score, mean_score)
+        if semantic_score == 0:
+            continue
+        # A mixed semantic signal is ambiguous even when one score is higher.
+        # For example, "average_revenue" must not be summed just because the
+        # revenue token has a larger weight than the average token.
+        aggregation = (
+            "review"
+            if sum_score and mean_score
+            else "sum" if sum_score else "mean"
+        )
+        candidates.append((semantic_score, name, aggregation))
+    candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    return [(name, aggregation) for _score, name, aggregation in candidates[:limit]]
+
+
+def _queue_automatic_dataset_analyses(
+    dataset_id: str,
+    frame: pd.DataFrame,
+    profile: dict[str, Any],
+) -> dict[str, Any]:
+    """Queue supported analyses after upload; record unresolved decisions instead of guessing."""
+    org_id = str(g.user["organization_id"])
+    user_id = str(g.user["user_id"])
+    state: dict[str, Any] = {
+        "version": 1,
+        "state": "queued",
+        "profile_analysis": "completed",
+        "jobs": [],
+        "pending_decisions": [],
+        "not_applicable": [],
+        "errors": [],
+    }
+
+    def queue(kind: str, label: str, payload: dict[str, Any]) -> None:
+        try:
+            job = enqueue_job(
+                _db(),
+                organization_id=org_id,
+                requested_by=user_id,
+                kind=kind,
+                dataset_id=dataset_id,
+                payload={**payload, "auto_triggered": True},
+                idempotency_key=secrets.token_hex(16),
+                request_id=getattr(g, "request_id", None),
+                source_ip=request.remote_addr,
+            )
+            state["jobs"].append(
+                {
+                    "job_id": str(job["id"]),
+                    "kind": kind,
+                    "label": label,
+                    "status": str(job.get("status") or "queued"),
+                }
+            )
+        except Exception as exc:
+            current_app.logger.exception(
+                "Could not queue automatic dataset analysis dataset_id=%s kind=%s",
+                dataset_id,
+                kind,
+            )
+            state["errors"].append(
+                {"kind": kind, "label": label, "reason": str(exc)[:300]}
+            )
+
+    automl = profile.get("automl") or {}
+    candidates = automl.get("target_candidates") or []
+    target_name = automl.get("recommended_target")
+    target_candidate = next(
+        (item for item in candidates if str(item.get("name")) == str(target_name)),
+        None,
+    )
+    if (
+        automl.get("training_supported")
+        and target_candidate
+        and target_candidate.get("supported")
+        and not target_candidate.get("manual_only")
+    ):
+        task_type = str(target_candidate.get("task_type") or "")
+        positive_label = ""
+        if task_type == "binary_classification":
+            chosen_positive = _automatic_binary_positive_label(target_candidate)
+            if chosen_positive is None:
+                state["pending_decisions"].append(
+                    {
+                        "task": "supervised_training",
+                        "question": "Which class should be treated as the positive outcome?",
+                        "reason": (
+                            f"'{target_name}' is a supported binary target, but its class labels "
+                            "do not identify a positive outcome reliably."
+                        ),
+                        "candidate": target_name,
+                        "classes": target_candidate.get("classes") or [],
+                    }
+                )
+            else:
+                positive_label = chosen_positive
+        if task_type in {"multiclass_classification", "regression"} or positive_label:
+            queue(
+                "train",
+                f"Automatic {str(target_candidate.get('task_label') or task_type).lower()}",
+                {
+                    "target_column": str(target_name),
+                    "task_type": task_type,
+                    "positive_label": positive_label,
+                    "test_size": 0.2,
+                    "scratch_epochs": 200,
+                    "rf_estimators": 50,
+                    "exclude_columns": list(target_candidate.get("auto_excluded_columns") or []),
+                    "include_columns": None,
+                    "split_strategy": "random",
+                    "threshold_objective": "f1",
+                    "false_positive_cost": 1.0,
+                    "false_negative_cost": 5.0,
+                },
+            )
+    elif candidates:
+        state["pending_decisions"].append(
+            {
+                "task": "supervised_training",
+                "question": "Which column represents the outcome you want to predict?",
+                "reason": str(
+                    automl.get("rationale")
+                    or "More than one possible outcome or an ambiguous target was found."
+                ),
+                "candidates": [
+                    {
+                        "name": item.get("name"),
+                        "task_type": item.get("task_type"),
+                        "confidence": item.get("confidence"),
+                    }
+                    for item in candidates[:8]
+                ],
+            }
+        )
+    else:
+        state["not_applicable"].append(
+            {
+                "task": "supervised_training",
+                "reason": (
+                    "No supported target column was detected; target-free analyses "
+                    "will still run."
+                ),
+            }
+        )
+
+    workflow_status = {
+        str(item.get("key")): str(item.get("status"))
+        for item in (profile.get("analysis_plan") or {}).get("workflows") or []
+        if isinstance(item, dict)
+    }
+    if workflow_status.get("clustering") == "recommended":
+        queue(
+            "unsupervised_analysis",
+            "Automatic record segmentation",
+            {"method": "kmeans", "cluster_count": None, "contamination": 0.05},
+        )
+    else:
+        state["not_applicable"].append(
+            {
+                "task": "clustering",
+                "reason": "The dataset did not meet the current minimum feature/row requirements.",
+            }
+        )
+    if workflow_status.get("anomaly") == "recommended":
+        queue(
+            "unsupervised_analysis",
+            "Automatic anomaly detection",
+            {"method": "isolation_forest", "cluster_count": None, "contamination": 0.05},
+        )
+    else:
+        state["not_applicable"].append(
+            {
+                "task": "anomaly_detection",
+                "reason": "The dataset did not meet the current minimum feature/row requirements.",
+            }
+        )
+
+    date_column, frequency = _automatic_forecast_date(frame, profile)
+    if date_column and frequency:
+        measures = _automatic_forecast_measures(frame, profile, limit=6)
+        if len(measures) > 5 or any(
+            aggregation == "review" for _name, aggregation in measures
+        ):
+            state["pending_decisions"].append(
+                {
+                    "task": "forecasting",
+                    "question": "Which numeric measure and aggregation should be forecast?",
+                    "reason": (
+                        "More than five plausible measures were found, or a measure name "
+                        "does not establish whether sum or mean is appropriate. No forecast "
+                        "was queued using an arbitrary aggregation."
+                    ),
+                    "date_column": date_column,
+                    "measure_candidates": profile.get("numeric_columns") or [],
+                    "aggregation_options": ["sum", "mean", "last"],
+                }
+            )
+        elif measures:
+            for target_column, aggregation in measures:
+                queue(
+                    "time_series_forecast",
+                    f"Automatic forecast: {target_column}",
+                    {
+                        "date_column": date_column,
+                        "target_column": target_column,
+                        "frequency": frequency,
+                        "aggregation": aggregation,
+                        "horizon": 12,
+                    },
+                )
+        elif profile.get("numeric_columns"):
+            state["pending_decisions"].append(
+                {
+                    "task": "forecasting",
+                    "question": "Which numeric measure and aggregation should be forecast?",
+                    "reason": (
+                        "Numeric fields are present, but their names do not establish a "
+                        "defensible measure or aggregation. Choose the measure explicitly."
+                    ),
+                    "date_column": date_column,
+                    "measure_candidates": profile.get("numeric_columns") or [],
+                    "aggregation_options": ["sum", "mean", "last"],
+                }
+            )
+        else:
+            state["not_applicable"].append(
+                {
+                    "task": "forecasting",
+                    "reason": (
+                        "No numeric measure had enough finite, varying observations to forecast."
+                    ),
+                }
+            )
+    elif profile.get("date_columns") and profile.get("numeric_columns"):
+        state["pending_decisions"].append(
+            {
+                "task": "forecasting",
+                "question": "Which date column should be used as the time axis?",
+                "reason": (
+                    "Multiple date columns were equally plausible, or none had sufficient "
+                    "valid, distinct dates for a safe forecast."
+                ),
+                "date_candidates": profile.get("date_columns") or [],
+                "measure_candidates": profile.get("numeric_columns") or [],
+            }
+        )
+    else:
+        state["not_applicable"].append(
+            {
+                "task": "forecasting",
+                "reason": (
+                    "A valid date axis and numeric measure with sufficient history "
+                    "were not both present."
+                ),
+            }
+        )
+
+    if state["jobs"]:
+        state["state"] = "queued"
+    elif state["pending_decisions"]:
+        state["state"] = "needs_input"
+    else:
+        state["state"] = "profiled"
+    return state
+
+
 @bp.route("/datasets/upload", methods=["GET", "POST"])
 @login_required
 @require_permission("upload")
 @limiter.limit("10 per hour", methods=["POST"])
 @limiter.limit("30 per hour", methods=["POST"], key_func=_client_ip_rate_limit_key)
 @limiter.limit("150 per day", methods=["POST"], key_func=_service_rate_limit_key)
+
 def upload_dataset():
     if request.method == "POST":
         upload = request.files.get("file")
@@ -841,8 +1268,37 @@ def upload_dataset():
         except (DatasetReadError, ValueError, UnicodeDecodeError) as exc:
             flash(str(exc), "error")
             return render_template("upload.html"), 400
+
+        # Upload and profiling are committed before jobs are queued. Analysis failures
+        # must never roll back or delete a successfully uploaded source dataset.
+        auto_analysis = _queue_automatic_dataset_analyses(
+            dataset_id,
+            frame,
+            metadata.get("profile") or {},
+        )
+        metadata["auto_analysis"] = auto_analysis
+        with _db().transaction(org_id=g.user["organization_id"], user_id=g.user["user_id"]) as s:
+            s.execute(
+                "UPDATE datasets SET metadata = ? "
+                "WHERE organization_id = ? AND id = ?",
+                (
+                    json_dumps(metadata),
+                    g.user["organization_id"],
+                    dataset_id,
+                ),
+            )
+        queued_count = len(auto_analysis.get("jobs") or [])
+        pending_count = len(auto_analysis.get("pending_decisions") or [])
+        summary = (
+            f" {queued_count} automated analysis job(s) queued."
+            if queued_count
+            else " Dataset profiling completed."
+        )
+        if pending_count:
+            summary += f" {pending_count} decision(s) need your input."
         flash(
-            f"Dataset uploaded and profiled: {len(frame):,} rows, {len(frame.columns)} columns.",
+            f"Dataset uploaded and profiled: {len(frame):,} rows, "
+            f"{len(frame.columns)} columns.{summary}",
             "success",
         )
         return redirect(url_for("main.dataset_detail", dataset_id=dataset_id))
@@ -901,6 +1357,25 @@ def _render_dataset_detail(
         # Preserve the legacy heuristic for datasets profiled before AutoML metadata.
         training_options = target_options or []
         recommended_target = _recommended_target(target_options or [])
+
+    automatic_jobs: list[dict[str, Any]] = []
+    auto_analysis = metadata.get("auto_analysis") or {}
+    for entry in auto_analysis.get("jobs") or []:
+        job_id = str(entry.get("job_id") or "")
+        if not job_id:
+            continue
+        current = get_job(
+            _db(),
+            organization_id=str(g.user["organization_id"]),
+            job_id=job_id,
+        )
+        item = dict(entry)
+        if current:
+            item["status"] = str(current.get("status") or item.get("status") or "queued")
+            item["progress"] = int(current.get("progress") or 0)
+            item["error"] = str(current.get("error_message") or "")[:300]
+            item["result"] = current.get("result") or {}
+        automatic_jobs.append(item)
     return (
         render_template(
             "dataset.html",
@@ -908,11 +1383,68 @@ def _render_dataset_detail(
             metadata=metadata,
             target_options=target_options or [],
             training_options=training_options,
+            automatic_jobs=automatic_jobs,
             recommended_target=recommended_target,
             form_values=form_values or {},
             idempotency_key=secrets.token_hex(16),
+            analysis_idempotency_key=secrets.token_hex(16),
+            forecast_idempotency_key=secrets.token_hex(16),
         ),
         status_code,
+    )
+
+
+@bp.get("/datasets/<dataset_id>/report.pdf")
+@login_required
+@require_permission("export")
+@limiter.limit("20 per hour")
+def export_dataset_intelligence_report(dataset_id: str):
+    """Download the consolidated, tenant-scoped report for a dataset."""
+    dataset_row = _get_org_dataset(dataset_id)
+    org_id = str(g.user["organization_id"])
+    with _db().transaction(org_id=org_id) as s:
+        model_rows = s.fetchall(
+            "SELECT id, champion_name, target_column, status, metadata, created_at "
+            "FROM model_runs WHERE organization_id = ? AND dataset_id = ? "
+            "AND deleted_at IS NULL ORDER BY created_at DESC, id DESC LIMIT 30",
+            (org_id, dataset_id),
+        )
+        job_rows = s.fetchall(
+            "SELECT id, kind, status, progress, error_code, created_at, started_at, completed_at "
+            "FROM jobs WHERE organization_id = ? AND (dataset_id = ? OR model_run_id IN "
+            "(SELECT id FROM model_runs WHERE organization_id = ? AND dataset_id = ?)) "
+            "ORDER BY created_at DESC, id DESC LIMIT 50",
+            (org_id, dataset_id, org_id, dataset_id),
+        )
+    for row in model_rows:
+        row["metadata"] = json_loads(row.get("metadata"), {})
+    report = build_dataset_intelligence_report(
+        dataset_row,
+        model_runs=model_rows,
+        jobs=job_rows,
+    )
+    with _db().transaction(
+        org_id=org_id,
+        user_id=g.user["user_id"],
+        immediate=True,
+    ) as s:
+        record_audit_event(
+            s,
+            organization_id=org_id,
+            actor_user_id=g.user["user_id"],
+            action="dataset.export_intelligence_pdf",
+            resource_type="dataset",
+            resource_id=dataset_id,
+            outcome="success",
+            request_id=g.request_id,
+            source_ip=request.remote_addr,
+            details={"model_runs": len(model_rows), "analysis_jobs": len(job_rows)},
+        )
+    return send_file(
+        BytesIO(report),
+        mimetype="application/pdf",
+        as_attachment=True,
+        download_name=f"bankpropensity_dataset_report_{dataset_id[:8]}.pdf",
     )
 
 
@@ -1020,6 +1552,163 @@ def delete_dataset(dataset_id: str):
     return redirect(url_for("main.list_datasets_page"))
 
 
+@bp.post("/datasets/<dataset_id>/unsupervised")
+@login_required
+@require_permission("train")
+@limiter.limit("5 per hour")
+@limiter.limit("10 per hour", key_func=_client_ip_rate_limit_key)
+@limiter.limit("100 per day", key_func=_service_rate_limit_key)
+def unsupervised_dataset_analysis(dataset_id: str):
+    dataset_row = _get_org_dataset(dataset_id)
+    method = request.form.get("analysis_method", "").strip().lower()
+    cluster_count_raw = request.form.get("cluster_count", "auto").strip().lower()
+    contamination_raw = request.form.get("contamination", "0.05").strip()
+    idempotency_key = (
+        request.form.get("idempotency_key")
+        or request.headers.get("Idempotency-Key")
+    )
+    form_values = {
+        "analysis_method": method,
+        "cluster_count": cluster_count_raw,
+        "contamination": contamination_raw,
+    }
+
+    try:
+        if method not in {"kmeans", "isolation_forest"}:
+            raise ValueError("Choose clustering or anomaly detection.")
+        if cluster_count_raw in {"", "auto"}:
+            cluster_count = None
+        else:
+            cluster_count = int(cluster_count_raw)
+            if not 2 <= cluster_count <= 12:
+                raise ValueError("Choose automatic cluster selection or a count from 2 to 12.")
+        contamination = float(contamination_raw)
+        if not 0.01 <= contamination <= 0.20:
+            raise ValueError("Expected anomaly share must be between 1% and 20%.")
+        if method == "kmeans" and cluster_count is not None:
+            profile_rows = int(dataset_row.get("row_count") or 0)
+            if profile_rows and cluster_count >= profile_rows:
+                raise ValueError("The number of clusters must be smaller than the row count.")
+
+        job = enqueue_job(
+            _db(),
+            organization_id=g.user["organization_id"],
+            requested_by=g.user["user_id"],
+            kind="unsupervised_analysis",
+            dataset_id=dataset_id,
+            payload={
+                "method": method,
+                "cluster_count": cluster_count,
+                "contamination": contamination,
+            },
+            idempotency_key=idempotency_key,
+            request_id=g.request_id,
+            source_ip=request.remote_addr,
+        )
+    except IdempotencyConflictError as exc:
+        flash(str(exc), "error")
+        return _render_dataset_detail(dataset_row, form_values=form_values, status_code=409)
+    except (ValueError, TypeError) as exc:
+        flash(str(exc), "error")
+        return _render_dataset_detail(dataset_row, form_values=form_values, status_code=400)
+
+    if _wants_json():
+        return jsonify({"job_id": job["id"], "status": job["status"]}), 202
+    flash(
+        "Unsupervised analysis queued. The XLSX report will be available when the worker finishes.",
+        "success",
+    )
+    return redirect(url_for("main.job_detail", job_id=job["id"]))
+
+
+@bp.post("/datasets/<dataset_id>/forecast")
+@login_required
+@require_permission("train")
+@limiter.limit("5 per hour")
+@limiter.limit("10 per hour", key_func=_client_ip_rate_limit_key)
+@limiter.limit("100 per day", key_func=_service_rate_limit_key)
+def forecast_dataset(dataset_id: str):
+    dataset_row = _get_org_dataset(dataset_id)
+    date_column = request.form.get("date_column", "").strip()
+    target_column = request.form.get("target_column", "").strip()
+    frequency = request.form.get("frequency", "M").strip().upper()
+    aggregation = request.form.get("aggregation", "sum").strip().lower()
+    horizon_raw = request.form.get("horizon", "12").strip()
+    idempotency_key = (
+        request.form.get("idempotency_key")
+        or request.headers.get("Idempotency-Key")
+    )
+    form_values = {
+        "forecast_date_column": date_column,
+        "forecast_target_column": target_column,
+        "forecast_frequency": frequency,
+        "forecast_aggregation": aggregation,
+        "forecast_horizon": horizon_raw,
+    }
+
+    try:
+        profile = (dataset_row.get("metadata") or {}).get("profile") or {}
+        numeric_columns = set(profile.get("numeric_columns") or [])
+        known_columns = {
+            str(column.get("name"))
+            for column in (profile.get("columns") or [])
+            if isinstance(column, dict) and column.get("name")
+        }
+        if not date_column:
+            raise ValueError("Choose a date/time column for the forecast.")
+        if not target_column:
+            raise ValueError("Choose a numeric target to forecast.")
+        if known_columns and date_column not in known_columns:
+            raise ValueError("Choose a date/time column from this dataset.")
+        if numeric_columns and target_column not in numeric_columns:
+            raise ValueError(
+                f"'{target_column}' is not a numeric feature. Forecasting requires "
+                "a numeric target column."
+            )
+        if target_column == date_column:
+            raise ValueError("Date and numeric target columns must be different.")
+        if frequency not in {"D", "W", "M"}:
+            raise ValueError("Choose daily, weekly or monthly forecasting frequency.")
+        if aggregation not in {"sum", "mean", "last"}:
+            raise ValueError("Choose sum, mean or last for period aggregation.")
+        horizon = int(horizon_raw)
+        if not 1 <= horizon <= 24:
+            raise ValueError("Forecast horizon must be between 1 and 24 periods.")
+
+        job = enqueue_job(
+            _db(),
+            organization_id=g.user["organization_id"],
+            requested_by=g.user["user_id"],
+            kind="time_series_forecast",
+            dataset_id=dataset_id,
+            payload={
+                "date_column": date_column,
+                "target_column": target_column,
+                "frequency": frequency,
+                "aggregation": aggregation,
+                "horizon": horizon,
+            },
+            idempotency_key=idempotency_key,
+            request_id=g.request_id,
+            source_ip=request.remote_addr,
+        )
+    except IdempotencyConflictError as exc:
+        flash(str(exc), "error")
+        return _render_dataset_detail(dataset_row, form_values=form_values, status_code=409)
+    except (ValueError, TypeError) as exc:
+        flash(str(exc), "error")
+        return _render_dataset_detail(dataset_row, form_values=form_values, status_code=400)
+
+    if _wants_json():
+        return jsonify({"job_id": job["id"], "status": job["status"]}), 202
+    flash(
+        "Forecast job queued. The chronological backtest and forecast workbook will be "
+        "available when the worker finishes.",
+        "success",
+    )
+    return redirect(url_for("main.job_detail", job_id=job["id"]))
+
+
 @bp.post("/datasets/<dataset_id>/train")
 @login_required
 @require_permission("train")
@@ -1047,6 +1736,12 @@ def train_dataset(dataset_id: str):
     confirm_alt = request.form.get("confirm_alternative_target") == "yes"
     idempotency_key = request.form.get("idempotency_key") or request.headers.get("Idempotency-Key")
     exclude_columns = [c.strip() for c in request.form.getlist("exclude_columns") if c.strip()]
+    feature_selection_submitted = request.form.get("include_columns_present") == "yes"
+    include_columns = (
+        [c.strip() for c in request.form.getlist("include_columns") if c.strip()]
+        if feature_selection_submitted
+        else None
+    )
     automl_assessment = profile.get("automl") or {}
     selected_target_assessment = next(
         (
@@ -1090,6 +1785,7 @@ def train_dataset(dataset_id: str):
         "false_negative_cost": false_negative_cost_raw,
         "subgroup_column": subgroup_column or "",
         "confirm_alternative_target": confirm_alt,
+        "include_columns": include_columns,
     }
 
     try:
@@ -1134,10 +1830,9 @@ def train_dataset(dataset_id: str):
         )
         return _render_dataset_detail(dataset_row, form_values=form_values, status_code=400)
     if task_type == "binary_classification":
-        recommended_target = (
-            automl_assessment.get("recommended_target")
-            if automl_assessment.get("problem_type") == "binary_classification"
-            else _recommended_target(target_options)
+        recommended_target = _training_recommended_target(
+            automl_assessment,
+            target_options,
         )
         if recommended_target and target_column != recommended_target and not confirm_alt:
             flash(
@@ -1160,6 +1855,21 @@ def train_dataset(dataset_id: str):
     profile_by_name = {
         str(item.get("name")): item for item in profile_columns if isinstance(item, dict)
     }
+    if include_columns is not None:
+        unknown_features = set(include_columns) - set(profile_by_name)
+        if unknown_features or target_column in include_columns:
+            flash(
+                "Selected predictors must be existing non-target dataset columns.",
+                "error",
+            )
+            return _render_dataset_detail(
+                dataset_row, form_values=form_values, status_code=400
+            )
+        if not include_columns:
+            flash("Select at least one predictor feature in addition to the target.", "error")
+            return _render_dataset_detail(
+                dataset_row, form_values=form_values, status_code=400
+            )
     if split_strategy == "time" and (
         not time_column or time_column not in set(profile.get("date_columns") or [])
     ):
@@ -1198,6 +1908,7 @@ def train_dataset(dataset_id: str):
                 "scratch_epochs": epochs,
                 "rf_estimators": rf_estimators,
                 "exclude_columns": exclude_columns,
+                "include_columns": include_columns,
                 "split_strategy": split_strategy,
                 "time_column": time_column,
                 "group_column": group_column,
@@ -1384,6 +2095,13 @@ def predict_customer(run_id: str):
                         "model": bundle["champion_name"],
                         "predicted_value": float(scored.iloc[0]["predicted_value"]),
                     }
+            missing_input_columns = [
+                column
+                for column in bundle["input_columns"]
+                if column not in record or record.get(column) is None or record.get(column) == ""
+            ]
+            if missing_input_columns:
+                result["missing_input_columns"] = missing_input_columns
             record_json = json.dumps(record, indent=2, default=str)
             with _db().transaction(
                 org_id=g.user["organization_id"], user_id=g.user["user_id"]

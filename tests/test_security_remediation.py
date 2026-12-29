@@ -129,8 +129,14 @@ def test_tenant_isolation_and_rbac_enforced_server_side(tmp_path):
         },
     )
     job_id = tr.headers["Location"].rstrip("/").split("/")[-1]
-    run_worker_loop(db, store, once=True)
-    run_id = client_a.get(f"/api/v1/jobs/{job_id}").get_json()["result"]["model_run_id"]
+    for _ in range(12):
+        job_status = client_a.get(f"/api/v1/jobs/{job_id}").get_json()
+        if job_status["status"] in {"succeeded", "failed", "cancelled"}:
+            break
+        run_worker_loop(db, store, once=True)
+    job_status = client_a.get(f"/api/v1/jobs/{job_id}").get_json()
+    assert job_status["status"] == "succeeded"
+    run_id = job_status["result"]["model_run_id"]
 
     # Tenant B must NEVER access Tenant A's dataset, model, job, or report.
     client_b = app.test_client()
