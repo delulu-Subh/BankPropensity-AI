@@ -217,8 +217,8 @@ def test_csrf_rejects_missing_token_when_enabled(tmp_path):
     assert ok_upload.status_code == 302
 
 
-def test_alternative_target_requires_explicit_confirmation_and_excludes_other_outcome(tmp_path):
-    app, _org, _user = _make_app_and_user(tmp_path, csrf_enabled=False)
+def test_alternative_target_requires_confirmation_and_keeps_other_domain_features(tmp_path):
+    app, org, _user = _make_app_and_user(tmp_path, csrf_enabled=False)
     client = _login(app.test_client())
     store = Storage(tmp_path, signing_key=app.config["ARTIFACT_SIGNING_KEY"])
     uploaded = client.post(
@@ -262,7 +262,14 @@ def test_alternative_target_requires_explicit_confirmation_and_excludes_other_ou
     run_id = client.get(f"/api/v1/jobs/{job_id}").get_json()["result"]["model_run_id"]
     model_page = client.get(f"/models/{run_id}")
     assert model_page.status_code == 200
-    assert b"subscribed were excluded" in model_page.data
+    bundle = store.load_model(
+        run_id,
+        organization_id=org["id"],
+        require_signature=True,
+    )
+    # A column is not excluded merely because its name resembles another possible outcome.
+    assert "subscribed" in bundle["input_columns"]
+    assert "subscribed" not in bundle["excluded_outcome_columns"]
 
 
 def test_privacy_and_terms_pages_are_public_without_creating_guest_workspaces(tmp_path):
