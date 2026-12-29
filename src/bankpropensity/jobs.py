@@ -377,10 +377,11 @@ def _owned_job_row(
     organization_id: str,
     job_id: str,
     worker_id: str,
+    attempt_count: int,
 ) -> dict[str, Any] | None:
-    """Lock and return a job only while this worker still owns its running lease."""
+    """Lock and return a job only while this exact claim generation owns the lease."""
     query = (
-        "SELECT worker_id, status, cancel_requested FROM jobs "
+        "SELECT worker_id, status, cancel_requested, attempt_count FROM jobs "
         "WHERE organization_id = ? AND id = ?"
     )
     if db.backend == "postgres":
@@ -390,6 +391,7 @@ def _owned_job_row(
         row is None
         or row.get("status") != "running"
         or str(row.get("worker_id") or "") != worker_id
+        or int(row.get("attempt_count") or 0) != int(attempt_count)
     ):
         return None
     return row
@@ -413,6 +415,7 @@ def _update_job_progress(
     organization_id: str,
     job_id: str,
     worker_id: str,
+    attempt_count: int,
     progress: int,
 ) -> None:
     with db.transaction(org_id=organization_id, immediate=True) as s:
@@ -422,6 +425,7 @@ def _update_job_progress(
             organization_id=organization_id,
             job_id=job_id,
             worker_id=worker_id,
+        attempt_count=attempt_count,
         )
         if owned is None:
             raise JobLeaseLostError("This worker no longer owns the job lease.")
@@ -429,13 +433,15 @@ def _update_job_progress(
             raise JobCancelledError("Job cancellation was requested by the user.")
         cursor = s.execute(
             "UPDATE jobs SET progress = ?, heartbeat_at = ? "
-            "WHERE organization_id = ? AND id = ? AND worker_id = ? AND status = 'running'",
+            "WHERE organization_id = ? AND id = ? AND worker_id = ? "
+            "AND attempt_count = ? AND status = 'running'",
             (
                 max(0, min(100, int(progress))),
                 utcnow_iso(),
                 organization_id,
                 job_id,
                 worker_id,
+                attempt_count,
             ),
         )
         if cursor.rowcount != 1:
@@ -463,6 +469,7 @@ def _execute_job_inner(
     kind = str(job["kind"])
     payload = job.get("payload") or {}
     worker_id = str(job.get("worker_id") or "")
+    attempt_count = int(job.get("attempt_count") or 0)
     started = time.perf_counter()
     result: dict[str, Any] = {}
 
@@ -474,6 +481,7 @@ def _execute_job_inner(
                 organization_id=org_id,
                 job_id=job_id,
                 worker_id=worker_id,
+            attempt_count=attempt_count,
             )
             if owned is None:
                 raise JobLeaseLostError("This worker no longer owns the job lease.")
@@ -492,6 +500,7 @@ def _execute_job_inner(
                     organization_id=org_id,
                     job_id=job_id,
                     worker_id=worker_id,
+                attempt_count=attempt_count,
                 )
                 if owned is None:
                     raise JobLeaseLostError("This worker no longer owns the job lease.")
@@ -550,7 +559,7 @@ def _execute_job_inner(
                 false_negative_cost=float(payload.get("false_negative_cost", 5.0)),
                 subgroup_column=payload.get("subgroup_column"),
                 progress_callback=lambda pct: _update_job_progress(
-                    db, organization_id=org_id, job_id=job_id, worker_id=worker_id, progress=pct
+                    db, organization_id=org_id, job_id=job_id, worker_id=worker_id, attempt_count=attempt_count, progress=pct
                 ),
             )
             run_id = new_id()
@@ -582,6 +591,7 @@ def _execute_job_inner(
                         organization_id=org_id,
                         job_id=job_id,
                         worker_id=worker_id,
+                    attempt_count=attempt_count,
                     )
                     if owned is None:
                         raise JobLeaseLostError("This worker no longer owns the job lease.")
@@ -626,8 +636,8 @@ def _execute_job_inner(
                     linked = s.execute(
                         "UPDATE jobs SET model_run_id = ?, heartbeat_at = ? "
                         "WHERE organization_id = ? AND id = ? "
-                        "AND worker_id = ? AND status = 'running'",
-                        (run_id, utcnow_iso(), org_id, job_id, worker_id),
+                        "AND worker_id = ? AND attempt_count = ? AND status = 'running'",
+                        (run_id, utcnow_iso(), org_id, job_id, worker_id, attempt_count),
                     )
                     if linked.rowcount != 1:
                         raise JobLeaseLostError("This worker no longer owns the job lease.")
@@ -667,6 +677,7 @@ def _execute_job_inner(
                 organization_id=org_id,
                 job_id=job_id,
                 worker_id=worker_id,
+                attempt_count=attempt_count,
                 progress=15,
             )
             bundle = store.load_model(run_id, organization_id=org_id, require_signature=True)
@@ -679,6 +690,7 @@ def _execute_job_inner(
                 organization_id=org_id,
                 job_id=job_id,
                 worker_id=worker_id,
+                attempt_count=attempt_count,
                 progress=55,
             )
             scored = score_frame(
@@ -689,6 +701,7 @@ def _execute_job_inner(
                     organization_id=org_id,
                     job_id=job_id,
                     worker_id=worker_id,
+                    attempt_count=attempt_count,
                     progress=min(90, 55 + int(percent * 0.35)),
                 ),
             )
@@ -723,6 +736,7 @@ def _execute_job_inner(
                 organization_id=org_id,
                 job_id=job_id,
                 worker_id=worker_id,
+                attempt_count=attempt_count,
                 progress=10,
             )
             analysis_summary, workbook_bytes = run_unsupervised_analysis(
@@ -736,6 +750,7 @@ def _execute_job_inner(
                     organization_id=org_id,
                     job_id=job_id,
                     worker_id=worker_id,
+                    attempt_count=attempt_count,
                     progress=min(95, 10 + int(percent * 0.85)),
                 ),
             )
@@ -777,6 +792,7 @@ def _execute_job_inner(
                 organization_id=org_id,
                 job_id=job_id,
                 worker_id=worker_id,
+                attempt_count=attempt_count,
                 progress=10,
             )
             forecast_summary, workbook_bytes = run_time_series_forecast(
@@ -791,6 +807,7 @@ def _execute_job_inner(
                     organization_id=org_id,
                     job_id=job_id,
                     worker_id=worker_id,
+                    attempt_count=attempt_count,
                     progress=min(95, 10 + int(percent * 0.85)),
                 ),
             )
@@ -827,6 +844,7 @@ def _execute_job_inner(
                 organization_id=org_id,
                 job_id=job_id,
                 worker_id=worker_id,
+                attempt_count=attempt_count,
                 progress=20,
             )
             bundle = store.load_model(run_id, organization_id=org_id, require_signature=True)
@@ -847,6 +865,7 @@ def _execute_job_inner(
                 organization_id=org_id,
                 job_id=job_id,
                 worker_id=worker_id,
+                attempt_count=attempt_count,
                 progress=20,
             )
             bundle = store.load_model(run_id, organization_id=org_id, require_signature=True)
@@ -867,6 +886,7 @@ def _execute_job_inner(
                 organization_id=org_id,
                 job_id=job_id,
                 worker_id=worker_id,
+            attempt_count=attempt_count,
             )
             if owned is None:
                 raise JobLeaseLostError("This worker no longer owns the job lease.")
@@ -876,8 +896,8 @@ def _execute_job_inner(
             finished = s.execute(
                 "UPDATE jobs SET status = 'succeeded', progress = 100, result = ?, "
                 "completed_at = ?, heartbeat_at = ? WHERE organization_id = ? AND id = ? "
-                "AND worker_id = ? AND status = 'running'",
-                (json_dumps(result), completed_at, completed_at, org_id, job_id, worker_id),
+                "AND worker_id = ? AND attempt_count = ? AND status = 'running'",
+                (json_dumps(result), completed_at, completed_at, org_id, job_id, worker_id, attempt_count),
             )
             if finished.rowcount != 1:
                 raise JobLeaseLostError("This worker no longer owns the job lease.")
@@ -922,6 +942,7 @@ def _execute_job_inner(
                 organization_id=org_id,
                 job_id=job_id,
                 worker_id=worker_id,
+            attempt_count=attempt_count,
             )
             if owned is None:
                 _discard_uncommitted_export(store, result)
@@ -929,8 +950,8 @@ def _execute_job_inner(
             cancelled = s.execute(
                 "UPDATE jobs SET status = 'cancelled', completed_at = ?, error_code = 'cancelled', "
                 "error_message = 'Cancelled by user request.' "
-                "WHERE organization_id = ? AND id = ? AND worker_id = ? AND status = 'running'",
-                (utcnow_iso(), org_id, job_id, worker_id),
+                "WHERE organization_id = ? AND id = ? AND worker_id = ? AND attempt_count = ? AND status = 'running'",
+                (utcnow_iso(), org_id, job_id, worker_id, attempt_count),
             )
             if cancelled.rowcount != 1:
                 _discard_uncommitted_export(store, result)
@@ -960,6 +981,7 @@ def _execute_job_inner(
                 organization_id=org_id,
                 job_id=job_id,
                 worker_id=worker_id,
+            attempt_count=attempt_count,
             )
             if owned is None:
                 _discard_uncommitted_export(store, result)
@@ -967,8 +989,8 @@ def _execute_job_inner(
             failed = s.execute(
                 "UPDATE jobs SET status = 'failed', completed_at = ?, error_code = ?, "
                 "error_message = ? WHERE organization_id = ? AND id = ? "
-                "AND worker_id = ? AND status = 'running'",
-                (utcnow_iso(), error_code, safe_message, org_id, job_id, worker_id),
+                "AND worker_id = ? AND attempt_count = ? AND status = 'running'",
+                (utcnow_iso(), error_code, safe_message, org_id, job_id, worker_id, attempt_count),
             )
             if failed.rowcount != 1:
                 _discard_uncommitted_export(store, result)
@@ -1216,6 +1238,7 @@ def _heartbeat_loop(
     organization_id: str,
     job_id: str,
     worker_id: str,
+    attempt_count: int,
     stop_event: threading.Event,
 ) -> None:
     while not stop_event.wait(HEARTBEAT_INTERVAL_SECONDS):
@@ -1223,8 +1246,8 @@ def _heartbeat_loop(
             with db.transaction(org_id=organization_id, immediate=True) as s:
                 s.execute(
                     "UPDATE jobs SET heartbeat_at = ? "
-                    "WHERE organization_id = ? AND id = ? AND worker_id = ? AND status = 'running'",
-                    (utcnow_iso(), organization_id, job_id, worker_id),
+                    "WHERE organization_id = ? AND id = ? AND worker_id = ? AND attempt_count = ? AND status = 'running'",
+                    (utcnow_iso(), organization_id, job_id, worker_id, attempt_count),
                 )
             write_worker_heartbeat()
         except Exception:
@@ -1241,6 +1264,7 @@ def execute_job(db: Database, store: Storage, job: dict[str, Any]) -> dict[str, 
     org_id = str(job.get("organization_id", ""))
     job_id = str(job.get("id", ""))
     worker_id = str(job.get("worker_id", ""))
+    attempt_count = int(job.get("attempt_count") or 0)
     heartbeat = threading.Thread(
         target=_heartbeat_loop,
         kwargs={
@@ -1248,6 +1272,7 @@ def execute_job(db: Database, store: Storage, job: dict[str, Any]) -> dict[str, 
             "organization_id": org_id,
             "job_id": job_id,
             "worker_id": worker_id,
+            "attempt_count": attempt_count,
             "stop_event": stop_event,
         },
         name=f"bp-heartbeat-{job_id[:8]}",
