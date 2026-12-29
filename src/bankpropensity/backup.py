@@ -207,8 +207,6 @@ def _run_pg_restore(dsn: str, dump_path: Path, confirmed_database: str) -> None:
         binary,
         "--clean",
         "--if-exists",
-        "--no-owner",
-        "--no-acl",
         "--single-transaction",
         "--exit-on-error",
         "--no-password",
