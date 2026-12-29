@@ -9,6 +9,8 @@ from __future__ import annotations
 import hashlib
 import os
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 import pytest
 
@@ -613,6 +615,145 @@ def test_postgres_tenant_rls_and_worker_role_separation():
             )
             admin.execute("DELETE FROM users WHERE id IN (%s, %s)", (user_a, user_b))
             admin.execute("DELETE FROM organizations WHERE id IN (%s, %s)", (org_a, org_b))
+
+def test_postgres_concurrent_worker_claims_skip_locked_rows_and_remain_unique():
+    """Concurrent worker connections claim distinct jobs without blocking on a locked row."""
+    organization_id = uuid.uuid4()
+    user_id = uuid.uuid4()
+    dataset_id = uuid.uuid4().hex
+    suffix = uuid.uuid4().hex[:10]
+    worker_count = 8
+    job_ids = [uuid.uuid4() for _ in range(worker_count + 1)]
+    blocker = None
+
+    try:
+        with psycopg.connect(ADMIN_DSN) as admin:
+            admin.execute(
+                "INSERT INTO organizations (id, name, slug) VALUES (%s, %s, %s)",
+                (organization_id, "Concurrent Worker Claims", f"ci-claims-{suffix}"),
+            )
+            admin.execute(
+                "INSERT INTO users (id, email, password_hash, display_name) "
+                "VALUES (%s, %s, %s, %s)",
+                (
+                    user_id,
+                    f"claims-{suffix}@example.test",
+                    "x" * 64,
+                    "Concurrent Claims Test",
+                ),
+            )
+            admin.execute(
+                "INSERT INTO memberships (organization_id, user_id, role) "
+                "VALUES (%s, %s, 'owner')",
+                (organization_id, user_id),
+            )
+            admin.execute(
+                "INSERT INTO datasets "
+                "(id, organization_id, created_by, filename, extension, object_key, "
+                "row_count, column_count, status) "
+                "VALUES (%s, %s, %s, 'claims.csv', '.csv', 'datasets/claims.csv', "
+                "1, 1, 'ready')",
+                (dataset_id, organization_id, user_id),
+            )
+            for job_id in job_ids:
+                admin.execute(
+                    "INSERT INTO jobs "
+                    "(id, organization_id, requested_by, kind, dataset_id, status) "
+                    "VALUES (%s, %s, %s, 'train', %s, 'queued')",
+                    (job_id, organization_id, user_id, dataset_id),
+                )
+                admin.execute(
+                    "INSERT INTO job_outbox "
+                    "(organization_id, job_id, event_type, status) "
+                    "VALUES (%s, %s, 'job_enqueued', 'pending')",
+                    (organization_id, job_id),
+                )
+
+        # Hold a row lock on one queued job. The SKIP LOCKED claim function must
+        # let other workers continue instead of waiting for this transaction.
+        blocker = psycopg.connect(ADMIN_DSN)
+        locked_row = blocker.execute(
+            "SELECT id FROM jobs WHERE organization_id = %s "
+            "ORDER BY created_at, id LIMIT 1 FOR UPDATE",
+            (organization_id,),
+        ).fetchone()
+        assert locked_row is not None
+        locked_job_id = locked_row[0]
+
+        barrier = Barrier(worker_count)
+
+        def claim(index: int):
+            worker_id = f"ci-concurrent-worker-{index}"
+            barrier.wait(timeout=15)
+            with psycopg.connect(WORKER_DSN) as worker:
+                row = worker.execute(
+                    "SELECT id FROM claim_next_queued_job(%s)",
+                    (worker_id,),
+                ).fetchone()
+            return None if row is None else (worker_id, row[0])
+
+        with ThreadPoolExecutor(max_workers=worker_count) as pool:
+            parallel_claims = list(pool.map(claim, range(worker_count)))
+
+        assert all(claimed is not None for claimed in parallel_claims)
+        claimed_pairs = [claimed for claimed in parallel_claims if claimed is not None]
+        claimed_ids = [claimed[1] for claimed in claimed_pairs]
+        assert len(claimed_ids) == worker_count
+        assert len(set(claimed_ids)) == worker_count
+        assert locked_job_id not in claimed_ids
+        assert set(claimed_ids) == set(job_ids) - {locked_job_id}
+
+        # Once the lock is released, the remaining worker must claim that row.
+        blocker.rollback()
+        blocker.close()
+        blocker = None
+        final_worker_id = "ci-final-unlocked-worker"
+        with psycopg.connect(WORKER_DSN) as worker:
+            final_claim = worker.execute(
+                "SELECT id FROM claim_next_queued_job(%s)",
+                (final_worker_id,),
+            ).fetchone()
+        assert final_claim is not None and final_claim[0] == locked_job_id
+
+        assignments = {job_id: worker_id for worker_id, job_id in claimed_pairs}
+        assignments[locked_job_id] = final_worker_id
+        with psycopg.connect(ADMIN_DSN) as admin:
+            states = admin.execute(
+                "SELECT id, status, attempt_count, worker_id FROM jobs "
+                "WHERE organization_id = %s",
+                (organization_id,),
+            ).fetchall()
+        assert len(states) == worker_count + 1
+        assert {
+            row[0]: (row[1], row[2], row[3]) for row in states
+        } == {
+            job_id: ("running", 1, worker_id)
+            for job_id, worker_id in assignments.items()
+        }
+    finally:
+        if blocker is not None:
+            blocker.rollback()
+            blocker.close()
+        with psycopg.connect(ADMIN_DSN) as admin:
+            admin.execute(
+                "DELETE FROM job_outbox WHERE organization_id = %s",
+                (organization_id,),
+            )
+            admin.execute(
+                "DELETE FROM jobs WHERE organization_id = %s",
+                (organization_id,),
+            )
+            admin.execute(
+                "DELETE FROM datasets WHERE organization_id = %s",
+                (organization_id,),
+            )
+            admin.execute(
+                "DELETE FROM memberships WHERE organization_id = %s",
+                (organization_id,),
+            )
+            admin.execute("DELETE FROM users WHERE id = %s", (user_id,))
+            admin.execute("DELETE FROM organizations WHERE id = %s", (organization_id,))
+
 
 def test_postgres_security_definer_function_privileges_are_least_privilege():
     """Pin the exact web/worker function grant matrix and definer-role boundary."""
