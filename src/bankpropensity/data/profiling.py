@@ -885,8 +885,7 @@ def _build_workflow_recommendations(
         item = by_name.get(name, {})
         lowered = name.casefold()
         if (
-            bool(item.get("sensitive"))
-            or name in identifier_columns
+            name in identifier_columns
             or name in date_columns
             or name in target_names
             or any(term in lowered for term in POST_OUTCOME_TERMS)
@@ -944,8 +943,7 @@ def _build_workflow_recommendations(
         series = _finite_numeric(frame[name])
         lowered = str(name).casefold()
         if (
-            bool(item.get("sensitive"))
-            or str(name) in identifier_columns
+            str(name) in identifier_columns
             or any(term in lowered for term in POST_OUTCOME_TERMS)
         ):
             continue
@@ -1010,8 +1008,8 @@ def _build_workflow_recommendations(
         "schema_version": 1,
         "recommended_workflow": recommended,
         "workflows": workflows,
-        "requires_user_confirmation": True,
-        "execution_is_automatic": False,
+        "requires_user_confirmation": False,
+        "execution_is_automatic": True,
     }
 
 def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
