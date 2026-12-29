@@ -237,7 +237,9 @@ def test_postgres_tenant_rls_and_worker_role_separation():
                     ],
                     "audit_events": [
                         row["action"]
-                        for row in session.fetchall("SELECT action FROM audit_events ORDER BY action")
+                        for row in session.fetchall(
+                            "SELECT action FROM audit_events ORDER BY action"
+                        )
                     ],
                 }
 
