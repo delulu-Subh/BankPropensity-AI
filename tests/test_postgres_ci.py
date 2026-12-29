@@ -676,3 +676,163 @@ def test_postgres_security_definer_function_privileges_are_least_privilege():
             (web_login, worker_login),
         ).fetchone()
         assert forbidden_memberships == (False, False, False, False)
+
+def test_postgres_dataset_upload_reconciles_after_commit_acknowledgement_loss(
+    tmp_path, monkeypatch
+):
+    """Exercise upload reconciliation after a real PostgreSQL COMMIT returns."""
+    import io
+    import re
+    from contextlib import contextmanager
+
+    from bankpropensity.auth import hash_password
+    from bankpropensity.web import create_app
+    from bankpropensity import web
+
+    organization_id = uuid.uuid4()
+    user_id = uuid.uuid4()
+    suffix = uuid.uuid4().hex[:12]
+    email = f"commit-recovery-{suffix}@example.test"
+    password = "PostgresCommitRecovery!2026"
+    upload_request_key = uuid.uuid4().hex
+    action = f"ci.postgres.commit_ack_loss.{suffix}"
+
+    with psycopg.connect(ADMIN_DSN) as admin:
+        admin.execute(
+            "INSERT INTO organizations (id, name, slug) VALUES (%s, %s, %s)",
+            (organization_id, "PostgreSQL Commit Recovery", f"commit-recovery-{suffix}"),
+        )
+        admin.execute(
+            "INSERT INTO users (id, email, password_hash, display_name) "
+            "VALUES (%s, %s, %s, %s)",
+            (user_id, email, hash_password(password), "Commit Recovery Test"),
+        )
+        admin.execute(
+            "INSERT INTO memberships (organization_id, user_id, role) "
+            "VALUES (%s, %s, 'owner')",
+            (organization_id, user_id),
+        )
+
+    app = create_app(
+        {
+            "TESTING": True,
+            "ENVIRONMENT": "test",
+            "AUTO_MIGRATE": False,
+            "CSRF_ENABLED": False,
+            "SECRET_KEY": "postgres-commit-recovery-session-secret-0123456789",
+            "ARTIFACT_SIGNING_KEY": "postgres-commit-recovery-signing-key-0123456789",
+            "DATA_ROOT": tmp_path,
+            "DATABASE_URL": WEB_DSN,
+        }
+    )
+    db = app.extensions["db"]
+    client = app.test_client()
+    original_transaction = db.transaction
+    lost_acknowledgements = 0
+
+    try:
+        login = client.post(
+            "/login",
+            data={"email": email, "password": password},
+        )
+        assert login.status_code == 302
+
+        upload_form = client.get("/datasets/upload").get_data(as_text=True)
+        match = re.search(
+            r'name="upload_request_key"\\s+value="([a-f0-9]{32})"',
+            upload_form,
+        )
+        assert match is not None
+        form_request_key = match.group(1)
+
+        def transaction_with_lost_post_commit_ack(
+            *, org_id=None, user_id=None, immediate=False
+        ):
+            @contextmanager
+            def transaction_context():
+                nonlocal lost_acknowledgements
+                with original_transaction(
+                    org_id=org_id,
+                    user_id=user_id,
+                    immediate=immediate,
+                ) as session:
+                    yield session
+                if immediate:
+                    # The PostgreSQL transaction has committed. Raise only after
+                    # the context manager returns, simulating a lost commit response.
+                    lost_acknowledgements += 1
+                    raise RuntimeError("simulated PostgreSQL commit acknowledgement loss")
+
+            return transaction_context()
+
+        def no_automatic_jobs(_dataset_id, _frame, _profile):
+            return {
+                "version": 1,
+                "state": "profiled",
+                "profile_analysis": "completed",
+                "jobs": [],
+                "pending_decisions": [],
+                "not_applicable": [],
+                "errors": [],
+            }
+
+        monkeypatch.setattr(db, "transaction", transaction_with_lost_post_commit_ack)
+        monkeypatch.setattr(web, "_queue_automatic_dataset_analyses", no_automatic_jobs)
+        csv_payload = (
+            b"age,segment,subscribed\\n"
+            b"24,retail,yes\\n"
+            b"28,small_business,no\\n"
+            b"31,retail,yes\\n"
+            b"35,small_business,no\\n"
+        )
+        response = client.post(
+            "/datasets/upload",
+            data={
+                "upload_request_key": form_request_key,
+                "file": (io.BytesIO(csv_payload), "postgres-commit-recovery.csv"),
+            },
+            content_type="multipart/form-data",
+        )
+
+        assert lost_acknowledgements == 1
+        assert response.status_code == 302
+        dataset_id = response.headers["Location"].rstrip("/").split("/")[-1]
+        with original_transaction(
+            org_id=str(organization_id), user_id=str(user_id)
+        ) as session:
+            dataset = session.fetchone(
+                "SELECT id, upload_request_key, filename FROM datasets "
+                "WHERE organization_id = ? AND created_by = ?",
+                (str(organization_id), str(user_id)),
+            )
+            assert dataset is not None
+            assert dataset["id"] == dataset_id
+            assert dataset["upload_request_key"] == form_request_key
+            assert dataset["filename"] == "postgres-commit-recovery.csv"
+            assert session.scalar(
+                "SELECT COUNT(*) FROM datasets "
+                "WHERE organization_id = ? AND created_by = ?",
+                (str(organization_id), str(user_id)),
+            ) == 1
+            assert session.scalar(
+                "SELECT COUNT(*) FROM audit_events "
+                "WHERE organization_id = ? AND actor_user_id = ? AND action = ?",
+                (str(organization_id), str(user_id), "dataset.uploaded"),
+            ) == 1
+    finally:
+        db.close()
+        with psycopg.connect(ADMIN_DSN) as admin:
+            admin.execute(
+                "DELETE FROM audit_events WHERE organization_id = %s",
+                (organization_id,),
+            )
+            admin.execute(
+                "DELETE FROM datasets WHERE organization_id = %s",
+                (organization_id,),
+            )
+            admin.execute(
+                "DELETE FROM memberships WHERE organization_id = %s",
+                (organization_id,),
+            )
+            admin.execute("DELETE FROM users WHERE id = %s", (user_id,))
+            admin.execute("DELETE FROM organizations WHERE id = %s", (organization_id,))
