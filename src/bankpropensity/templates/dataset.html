@@ -117,10 +117,12 @@
   {% if automl.get('leakage_suspects') %}
     <div class="notice warn-notice">
       <b>Potential target leakage detected</b>
-      <p>High-confidence target copies and known post-contact fields are automatically excluded from model predictors for the selected recommended target. Review all remaining fields for prediction-time availability.</p>
+      <p>High-confidence target copies and strong post-event fields are automatically excluded for the selected target. Ambiguous fields are flagged for review rather than silently discarded.</p>
       <ul class="warning-list">
         {% for suspect in automl.get('leakage_suspects', []) %}
-          <li><b>{{ suspect.column }}</b> — {{ suspect.reason }} <span class="pill">Automatically excluded</span></li>
+          <li><b>{{ suspect.column }}</b> — {{ suspect.reason }}
+            {% if suspect.auto_exclude %}<span class="pill">Automatically excluded</span>{% else %}<span class="pill">Review required</span>{% endif %}
+          </li>
         {% endfor %}
       </ul>
     </div>
@@ -196,7 +198,8 @@
         <thead>
           <tr>
             <th scope="col">Column</th>
-            <th scope="col">Type</th>
+            <th scope="col">Detected type</th>
+            <th scope="col">Training treatment</th>
             <th scope="col">Missing</th>
             <th scope="col">Unique</th>
             <th scope="col">Distribution summary</th>
@@ -206,7 +209,12 @@
           {% for column in metadata.profile.columns %}
             <tr>
               <td><b>{{ column.name }}</b></td>
-              <td><span class="type-tag">{{ column.dtype }}</span></td>
+              <td><span class="type-tag">{{ column.get('detected_type', column.dtype) }}</span></td>
+              <td>
+                <span class="pill {% if column.get('training_action') == 'excluded' %}status-failed{% elif column.get('feature_role') == 'sensitive' %}status-pending{% else %}status-succeeded{% endif %}">{{ column.get('training_action', 'review')|title }}</span>
+                <small>{{ column.get('training_reason', 'Review how this field should be used.') }}</small>
+                <small>{{ column.get('processing', 'Task-specific preprocessing') }}</small>
+              </td>
               <td>{{ column.missing }} <small>({{ column.missing_pct }}%)</small></td>
               <td>{{ column.unique }}</td>
               <td class="examples">
@@ -464,6 +472,35 @@
       <label for="rf-estimators">Random forest trees (25–500)
         <input id="rf-estimators" type="number" name="rf_estimators" min="25" max="500" step="25" value="{{ form_values.get('rf_estimators', '25') }}" required>
       </label>
+      <div class="form-note full">
+        <b>Automatic feature selection · review or override</b>
+        <span>Every detected field is listed. Eligible features are selected automatically. Identifier-like and constant fields start excluded; select an identifier only when you have a justified reason to use it. Target-copy and strong post-event leakage fields remain protected.</span>
+        <input type="hidden" name="include_columns_present" value="yes">
+        <div class="feature-selection-list">
+          {% set selected_features = form_values.get('include_columns') %}
+          {% for column in metadata.profile.columns %}
+            <label class="checkbox-line">
+              <input
+                type="checkbox"
+                name="include_columns"
+                value="{{ column.name }}"
+                {% if selected_features is not none %}
+                  {% if column.name in selected_features %}checked{% endif %}
+                {% elif not column.identifier_like and column.unique > 1 %}
+                  checked
+                {% endif %}
+              >
+              <span>
+                <b>{{ column.name }}</b>
+                <small>{{ column.get('detected_type', column.dtype) }} · {{ column.unique }} distinct values</small>
+                {% if column.identifier_like or column.unique <= 1 or column.get('feature_role') == 'sensitive' %}
+                  <small>Excluded by default: {{ column.get('training_reason', 'Review this field before inclusion.') }}</small>
+                {% endif %}
+              </span>
+            </label>
+          {% endfor %}
+        </div>
+      </div>
       <div class="form-note"><b>Adaptive performance settings</b><span>Large datasets use a bounded training sample (up to 8,000 training rows), while validation and test partitions remain complete. Model-specific tree and boosting limits are applied to keep background jobs responsive; the actual fit size and settings are shown in the evaluation report.</span></div>
       <div class="form-note"><b>Models included</b><span>Binary: scratch/reference logistic regression and Random Forest. Multiclass: multinomial logistic regression, Random Forest, and histogram gradient boosting. Regression: Ridge, Random Forest, and histogram gradient boosting.</span></div>
       <div class="form-actions full"><button class="button primary" type="submit">Queue training job →</button></div>
