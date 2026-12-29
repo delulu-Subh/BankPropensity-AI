@@ -188,12 +188,33 @@ def main() -> int:
 
         # Single-record prediction runs through the authenticated browser form.
         page.goto(f"{base_url}/models/{model_id}/predict", wait_until="networkidle")
-        page.get_by_role("button", name=re.compile("Calculate propensity")).click()
+        with page.expect_response(
+            lambda response: (
+                response.request.method == "POST"
+                and response.url.endswith(f"/models/{model_id}/predict")
+            )
+        ) as prediction_response_info:
+            page.get_by_role("button", name=re.compile("Calculate propensity")).click()
+        prediction_response = prediction_response_info.value
+        if prediction_response.status != 200:
+            page_values = page.locator(
+                "#predict-form input[name^='field__'], "
+                "#predict-form select[name^='field__']"
+            ).evaluate_all(
+                "elements => elements.map(item => [item.name, item.value])"
+            )
+            raise AssertionError(
+                "Single-record scoring was rejected: "
+                f"HTTP {prediction_response.status}, "
+                f"page={page.locator('body').inner_text()!r}, "
+                f"submitted_fields={page_values!r}."
+            )
         page.locator(".probability-display strong").wait_for()
         predicted = page.locator(".probability-display strong").inner_text().strip()
         if not predicted or "%" not in predicted:
             raise AssertionError(
-                f"Single-record scoring returned no probability: {predicted!r}"
+                "Single-record scoring returned no probability: "
+                f"{predicted!r}; page={page.locator('body').inner_text()!r}."
             )
 
         # Batch scoring is queued and executed by the real worker process.
