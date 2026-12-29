@@ -236,7 +236,7 @@ def test_postgres_tenant_rls_and_worker_role_separation():
                         for row in session.fetchall("SELECT idempotency_key FROM idempotency_keys")
                     ],
                     "audit_events": [
-                        row["action"] for row in session.fetchall("SELECT action FROM audit_events")
+                        row["action"] for row in session.fetchall("SELECT action FROM audit_events ORDER BY action")
                     ],
                 }
 
@@ -262,7 +262,7 @@ def test_postgres_tenant_rls_and_worker_role_separation():
             "jobs": [str(job_b_id)],
             "job_outbox": [str(job_b_id)],
             "idempotency_keys": [f"ci-key-b-{suffix}"],
-            "audit_events": [f"ci.tenant-b.{suffix}"],
+            "audit_events": [f"ci.legacy_source_ip.{suffix}", f"ci.tenant-b.{suffix}"],
         }
 
         # Confirm PostgreSQL is enforcing both ENABLE and FORCE RLS on every table.
