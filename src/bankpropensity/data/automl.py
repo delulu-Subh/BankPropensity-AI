@@ -119,7 +119,7 @@ def _target_name_score(name: str, task_type: str) -> int:
 
 
 def _leakage_suspects(frame: pd.DataFrame, target_column: str) -> list[dict[str, Any]]:
-    """Find high-confidence target copies and common post-event fields without storing values."""
+    """Find target copies, secondary labels, and common post-event fields."""
     target = frame[target_column]
     minimum_pairs = max(20, int(np.ceil(len(frame) * 0.5)))
     suspects: list[dict[str, Any]] = []
@@ -139,6 +139,7 @@ def _leakage_suspects(frame: pd.DataFrame, target_column: str) -> list[dict[str,
                 {
                     "column": name,
                     "severity": "warning",
+                    "category": "post_outcome",
                     "reason": (
                         "This field strongly suggests information recorded after an event "
                         "or interaction."
@@ -149,6 +150,7 @@ def _leakage_suspects(frame: pd.DataFrame, target_column: str) -> list[dict[str,
             )
             continue
 
+        secondary_outcome = is_secondary_outcome_candidate(frame, name, target_column)
         paired = pd.DataFrame(
             {
                 "target": target.astype("string"),
@@ -156,6 +158,21 @@ def _leakage_suspects(frame: pd.DataFrame, target_column: str) -> list[dict[str,
             }
         ).dropna()
         if len(paired) < minimum_pairs:
+            if secondary_outcome:
+                suspects.append(
+                    {
+                        "column": name,
+                        "severity": "warning",
+                        "category": "secondary_outcome",
+                        "reason": (
+                            "This field looks like a separate classification outcome or label. "
+                            "It is excluded by default because it may not be available when new "
+                            "records are scored; select it explicitly only after checking "
+                            "prediction-time availability."
+                        ),
+                        "auto_exclude": True,
+                    }
+                )
             continue
 
         agreement = float(
@@ -183,6 +200,7 @@ def _leakage_suspects(frame: pd.DataFrame, target_column: str) -> list[dict[str,
                 {
                     "column": name,
                     "severity": "critical",
+                    "category": "target_copy",
                     "reason": (
                         "This field matches the selected target on at least 99.5% of "
                         "comparable rows and may be a copied outcome or target proxy."
@@ -191,8 +209,7 @@ def _leakage_suspects(frame: pd.DataFrame, target_column: str) -> list[dict[str,
                     "agreement_pct": round(agreement * 100.0, 2),
                 }
             )
-
-        elif is_secondary_outcome_candidate(frame, name, target_column):
+        elif secondary_outcome:
             suspects.append(
                 {
                     "column": name,
