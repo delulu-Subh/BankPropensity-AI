@@ -1,0 +1,58 @@
+# AWS storage and IAM bootstrap
+
+This directory contains least-privilege policy templates. They are **templates, not deployed AWS resources**. Replace every `REPLACE_WITH_...` value in the AWS console or your own infrastructure-as-code repository. Do not commit access keys, account credentials, or populated secret files to this repository.
+
+## Separate the data planes
+
+Create two buckets in `ap-southeast-1`:
+
+1. **Artifact bucket**: application data under `bankpropensity-production/`. The web and worker role needs access only to this prefix. Object deletion is required by dataset/model deletion, so do not enable Object Lock on this bucket.
+2. **Backup bucket**: encrypted backup packages under `bankpropensity-backups/`. Enable versioning and Object Lock at bucket creation if immutable retention is required. Give the application role no access to this bucket.
+
+For both buckets, enable S3 Block Public Access (all four settings), disable ACLs with bucket-owner-enforced Object Ownership, require HTTPS, and use SSE-KMS with a dedicated customer-managed KMS key. Enable bucket versioning. Configure lifecycle rules for noncurrent versions and incomplete multipart uploads. Set a documented retention period based on operational/legal requirements; do not invent one.
+
+Apply `backup-bucket-policy.json` to the backup bucket after substituting the exact bucket name, account ID, and KMS key ARN. Set bucket default encryption to the same KMS key as well. The policy deliberately rejects uploads that do not request that key.
+
+## IAM principals
+
+- Attach `production-app-role-policy.json` to the Render application principal. This principal can read, write and delete only the artifact prefix and use only the artifact KMS key through S3. It must not read the backup bucket.
+- Attach `production-backup-operator-policy.json` to a separate operator role. It can read the artifact prefix for snapshots, publish restored artifacts, and create/read encrypted backup objects in the backup bucket. It cannot delete backup objects. Keep its credentials separate from the web and worker runtime.
+
+The backup scripts use the standard boto3 credential chain. For a local operator workstation, use an AWS profile/assumed role; for a controlled operator runner, use a separate role. Do not copy operator credentials into the web or worker service.
+
+## Render OIDC versus IAM access keys
+
+Preferred: use Render's AWS OIDC integration and an IAM role trust policy restricted to the exact Render workspace, environment and service subjects. Render injects the web-identity token path when `AWS_ROLE_ARN` is set. OIDC requires a Render Pro workspace. After the web and worker resources exist, obtain their exact service IDs and create a trust policy that names only those IDs. Do not use a wildcard subject.
+
+Fallback for a Hobby workspace: create a dedicated IAM user with only the application policy above, create an access key, and enter the access key ID and secret only in Render's Environment UI for the production web and worker. Rotate it regularly. Never put it in YAML, source control, issue comments or chat. Use separate operator credentials for backup/restore.
+
+## Required Render application environment
+
+For both web and worker:
+
+- `BANKPROPENSITY_STORAGE_BACKEND=s3`
+- `BANKPROPENSITY_S3_BUCKET=<artifact bucket>`
+- `BANKPROPENSITY_S3_REGION=ap-southeast-1`
+- `BANKPROPENSITY_S3_PREFIX=bankpropensity-production`
+- `BANKPROPENSITY_S3_KMS_KEY_ID=<artifact KMS key ARN>`
+- `AWS_REGION=ap-southeast-1`
+
+For the key-based fallback only, also set `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` as Render secrets. For OIDC, set the service-specific `AWS_ROLE_ARN` and do not configure long-lived keys.
+
+## Operator backup environment
+
+For a backup or restore operator, set:
+
+- `BANKPROPENSITY_ADMIN_DATABASE_URL`: verified-TLS DSN for an operator database role
+- `BANKPROPENSITY_BACKUP_ENCRYPTION_KEY`: strong secret from an independent secret manager
+- `BANKPROPENSITY_STORAGE_BACKEND=s3`, the artifact bucket/region/prefix/KMS variables above
+- `BANKPROPENSITY_BACKUP_S3_KMS_KEY_ID`: backup bucket KMS key ARN
+- `BANKPROPENSITY_BACKUP_S3_REGION=ap-southeast-1`
+
+Run `scripts/backup_production.py --confirm-quiesced --s3-uri s3://<backup-bucket>/bankpropensity-backups` only after web ingress and all workers are stopped and no writes are in flight. The script creates a checksummed, AES-GCM encrypted package before uploading it with SSE-KMS. Record its object key, manifest/checksums, timestamp, and the key-version IDs needed for recovery.
+
+Restore into a separate, empty PostgreSQL target and a new artifact path using `scripts/restore_production.py --backup-s3-uri s3://<backup-bucket>/bankpropensity-backups/<object>.bpbackup --target-instance <new-path> --confirm-database-name <exact-db-name>`. Keep services stopped until data checks, key/role checks, ownership (UID/GID 10001), and model/dataset read tests pass. Record measured RPO/RTO. Do not restore over the current production database or live artifact prefix.
+
+## Explicitly unconfigured
+
+No AWS bucket, KMS key, IAM user/role, OIDC trust relationship, or backup object was created by this repository change. All values in the policy files are placeholders. Apply the policies in the AWS account and verify them with AWS IAM Access Analyzer / policy simulation before use.
