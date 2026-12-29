@@ -397,6 +397,11 @@ def _execute_job_inner(
                 scratch_epochs=int(payload.get("scratch_epochs", 200)),
                 rf_estimators=int(payload.get("rf_estimators", 25)),
                 exclude_columns=list(payload.get("exclude_columns") or []),
+                include_columns=(
+                    list(payload.get("include_columns") or [])
+                    if payload.get("include_columns") is not None
+                    else None
+                ),
                 split_strategy=str(payload.get("split_strategy", "random")),
                 time_column=payload.get("time_column"),
                 group_column=payload.get("group_column"),
