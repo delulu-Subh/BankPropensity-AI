@@ -277,6 +277,18 @@ def test_postgres_tenant_rls_and_worker_role_separation():
             ).fetchone()
             assert definer_audit_privileges == (True, True)
 
+            definer_audit_write_boundary = admin.execute(
+                "SELECT has_table_privilege("
+                "'bankpropensity_runtime', 'public.audit_events', 'UPDATE'), "
+                "has_column_privilege("
+                "'bankpropensity_definer', 'public.audit_events', 'source_ip', 'UPDATE'), "
+                "has_column_privilege("
+                "'bankpropensity_definer', 'public.audit_events', 'source_ip_hash', 'UPDATE'), "
+                "has_column_privilege("
+                "'bankpropensity_definer', 'public.audit_events', 'organization_id', 'UPDATE')"
+            ).fetchone()
+            assert definer_audit_write_boundary == (False, True, True, False)
+
             scoped_policies = admin.execute(
                 "SELECT tablename, policyname FROM pg_policies "
                 "WHERE schemaname = 'public' AND policyname IN ("
