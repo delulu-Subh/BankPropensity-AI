@@ -45,8 +45,8 @@ def _is_month_label_column(values: pd.Series, column_name: str) -> bool:
 
 
 _SENSITIVE_NAME_PATTERN = re.compile(
-    r"(?:^|[_\\W])(age|gender|sex|race|ethnicity|religion|caste|disability|"
-    r"nationality|marital|pregnancy|health|dob|birth)(?:$|[_\\W])",
+    r"(?:^|[\W_])(age|gender|sex|race|ethnicity|religion|caste|disability|
+    r"nationality|marital|pregnancy|health|dob|birth|date_of_birth)(?:$|[\W_])",
     re.IGNORECASE,
 )
 _BOOLEAN_LABELS = frozenset(
