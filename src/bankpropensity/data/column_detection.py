@@ -37,7 +37,7 @@ def _is_month_label_column(values: pd.Series, column_name: str) -> bool:
         return True
 
     name_is_month = bool(
-        re.search(r"(?:^|[_\\W])month(?:$|[_\\W])", str(column_name), re.IGNORECASE)
+        re.search(r"(?:^|[^A-Za-z0-9])month(?:$|[^A-Za-z0-9])", str(column_name), re.IGNORECASE)
     )
     return name_is_month and bool(labels.str.fullmatch(r"(?:0?[1-9]|1[0-2])").all())
 
@@ -49,8 +49,8 @@ def is_date_like(series: pd.Series, column_name: str) -> bool:
 
     name_suggests_date = bool(
         re.search(
-            r"(?:^|[_\\W])(?:date|datetime|timestamp|created_at|updated_at|"
-            r"signup_date|registration_date|joined_date|birth_date)(?:$|[_\\W])",
+            r"(?:^|[^A-Za-z0-9])(?:date|datetime|timestamp|created_at|updated_at|"
+            r"signup_date|registration_date|joined_date|birth_date)(?:$|[^A-Za-z0-9])",
             str(column_name),
             re.IGNORECASE,
         )
