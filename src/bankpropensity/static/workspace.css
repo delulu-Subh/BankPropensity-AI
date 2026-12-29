@@ -2296,7 +2296,7 @@ body.app-shell.sidebar-open {
   }
 }
 
-/* Keep the unauthenticated/public workspace shell inside narrow WebKit viewports. */
+/* Keep authenticated and public workspace shells inside narrow viewports. */
 @media (max-width: 680px) {
   .app-layout,
   .app-main,
@@ -2304,6 +2304,11 @@ body.app-shell.sidebar-open {
     width: 100%;
     max-width: 100%;
     min-width: 0;
+  }
+
+  .app-main.has-sidebar {
+    margin-left: 0;
+    margin-right: 0;
   }
 
   .app-main.public-main {
