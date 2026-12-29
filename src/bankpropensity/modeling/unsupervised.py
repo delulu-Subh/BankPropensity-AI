@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Callable
 from io import BytesIO
@@ -26,6 +27,7 @@ from bankpropensity.data.column_detection import (
     infer_identifier_columns,
     infer_numeric_columns,
 )
+from bankpropensity.data.automl import is_post_call_duration
 from bankpropensity.data.dates import date_value_to_epoch_days
 from bankpropensity.data.profiling import POST_OUTCOME_TERMS, profile_dataset
 from bankpropensity.modeling.preprocessing import normalize_input_features
@@ -95,13 +97,16 @@ def _feature_schema(
         column_profile = column_profiles.get(name, {})
         lowered = name.strip().lower()
 
+        if bool(column_profile.get("sensitive")):
+            excluded[name] = "sensitive or protected attribute; manual review required"
+            continue
         if name in identifier_names or bool(column_profile.get("identifier_like")):
             excluded[name] = "identifier-like field"
             continue
         if name in target_names:
             excluded[name] = "selected target for the supported supervised task"
             continue
-        if any(term in lowered for term in POST_OUTCOME_TERMS):
+        if any(term in lowered for term in POST_OUTCOME_TERMS) or is_post_call_duration(frame, name):
             excluded[name] = "post-outcome or campaign-interaction field"
             continue
         if int(series.nunique(dropna=True)) <= 1:
@@ -272,6 +277,8 @@ def _safe_excel_value(value: Any) -> Any:
         return None
     if isinstance(value, np.generic):
         value = value.item()
+    if isinstance(value, (dict, list, tuple, set)):
+        value = json.dumps(value, ensure_ascii=False, default=str)
     if pd.isna(value):
         return None
     if isinstance(value, (float, np.floating)) and not isfinite(float(value)):
