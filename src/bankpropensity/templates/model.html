@@ -256,10 +256,10 @@
   <section class="notice warn-notice"><b>Copied target fields excluded automatically</b><p>{{ bundle.excluded_target_proxy_columns|join(', ') }} matched the selected target on at least 99.5% of comparable rows and were excluded from model predictors.</p></section>
 {% endif %}
 {% if bundle.get('excluded_sensitive_columns') %}
-  <section class="notice"><b>Potentially sensitive fields excluded by default</b><p>{{ bundle.excluded_sensitive_columns|join(', ') }} were left out based on column-name screening. This is a precaution, not a definitive legal classification. Review whether these fields are necessary and appropriate before explicitly including them.</p></section>
+  <section class="notice"><b>Potentially sensitive fields excluded from this run</b><p>{{ bundle.excluded_sensitive_columns|join(', ') }} were not selected as predictors. This is a precautionary naming signal, not a definitive legal classification.</p></section>
 {% endif %}
 {% if bundle.get('included_sensitive_columns') %}
-  <section class="notice warn-notice"><b>Potentially sensitive fields explicitly included</b><p>{{ bundle.included_sensitive_columns|join(', ') }} were retained because you selected them. Review privacy, legal basis, fairness, and possible proxy discrimination.</p></section>
+  <section class="notice warn-notice"><b>Potentially sensitive fields used in this model</b><p>{{ bundle.included_sensitive_columns|join(', ') }} were included as predictors. These fields were flagged by column-name screening; review privacy, legal basis, fairness, and possible proxy discrimination before using predictions to make decisions about people.</p></section>
 {% endif %}
 {% if bundle.get('excluded_identifier_columns') %}
   <section class="notice"><b>Identifier-like fields excluded by default</b><p>{{ bundle.excluded_identifier_columns|join(', ') }} were removed to reduce memorization and potential leakage.</p></section>
