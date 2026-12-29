@@ -1,5 +1,6 @@
 -- Add target-free unsupervised analysis to the durable job queue.
--- Rebuild jobs because SQLite cannot alter a table CHECK constraint in place.
+-- SQLite cannot alter a table CHECK constraint in place, so rebuild jobs and
+-- its direct outbox child while preserving all existing job/outbox records.
 PRAGMA foreign_keys = OFF;
 BEGIN IMMEDIATE;
 
