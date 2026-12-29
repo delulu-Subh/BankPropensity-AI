@@ -835,11 +835,12 @@ def _build_workflow_recommendations(
     """Recommend supported analysis paths without silently queueing a job."""
     row_count = int(len(frame))
     by_name = {str(item["name"]): item for item in columns}
-    target_names = {
-        str(item.get("name"))
-        for item in (automl.get("target_candidates") or [])
-        if item.get("name")
-    }
+    resolved_target = automl.get("recommended_target")
+    target_names = (
+        {str(resolved_target)}
+        if resolved_target and automl.get("problem_type") != "undetermined"
+        else set()
+    )
 
     supervised_supported = bool(automl.get("training_supported"))
     supervised_candidates = len(automl.get("target_candidates") or [])
@@ -929,7 +930,6 @@ def _build_workflow_recommendations(
         if (
             bool(item.get("sensitive"))
             or str(name) in identifier_columns
-            or str(name) in target_names
             or any(term in lowered for term in POST_OUTCOME_TERMS)
         ):
             continue
