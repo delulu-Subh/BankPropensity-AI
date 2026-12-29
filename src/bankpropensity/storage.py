@@ -703,7 +703,7 @@ class S3Storage(Storage):
         target = Path(path)
         if not target.is_absolute():
             target = self.root / target
-        absolute = Path(os.path.abspath(target))
+        absolute = _assert_no_symlink_ancestors(target)
         try:
             relative = absolute.relative_to(self.root)
         except ValueError as exc:
@@ -904,6 +904,7 @@ class S3Storage(Storage):
         target = Path(path)
         if not target.is_absolute():
             target = self.root / target
+        self._relative_path(target)
         result = super().write_secure_file(target, plaintext)
         try:
             self._upload_local_file(result)
