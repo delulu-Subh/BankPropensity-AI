@@ -13,8 +13,8 @@ This is a source-code, CI-configuration and deployment-specification audit. It i
 | Severity | Count | Decision |
 |---|---:|---|
 | P0 — Catastrophic confirmed exploit | 0 | No P0 was proven by this source review. |
-| P1 — Critical release blocker | 4 | Two Compose wiring defects are corrected on this branch; durable production storage and recovery remain open. |
-| P2 — Major | 6 | Requires remediation or explicitly accepted release exception. |
+| P1 — Critical release blocker | 5 | Three code/deployment defects are corrected on this branch; durable production storage and proven off-site recovery remain open. |
+| P2 — Major | 6 | OpenAPI contract coverage is now implemented; five other major control/validation areas remain open. |
 
 ### P1 findings
 
@@ -23,7 +23,8 @@ This is a source-code, CI-configuration and deployment-specification audit. It i
 | DEP-001 | Production Compose omitted the mandatory storage-encryption key from both web and worker environments. Both processes require it in production; startup would fail rather than run without encrypted storage. | docker-compose.yml; web.create_app; worker.build_worker_dependencies | Fixed on this branch; resolved-config contract test added. |
 | DEP-002 | Compose worker used /tmp/bp-worker-heartbeat while web readiness checks the web-configured heartbeat under BANKPROPENSITY_INSTANCE. The worker's own healthcheck could pass while web readiness returned 503. | docker-compose.yml; worker_health.heartbeat_path; web.readiness | Fixed on this branch; both services now use the same path and named volume. |
 | OPS-001 | Render Free uses SQLite and an ephemeral filesystem with guest access and in-memory rate limiting. It is a demonstration environment, not durable production hosting. | render.yaml; deploy/render_free_demo.sh; README.md; Render service configuration | Open. Do not process real customer data or approve production release on this service. |
-| OPS-002 | No completed encrypted off-site backup, restore drill, RPO/RTO evidence or object-storage durability contract is available. Local filesystem storage is explicitly single-node. | storage.py; DEPLOYMENT.md; scripts/backup_production.py; scripts/restore_production.py | Backup/restore tooling added on this branch; actual bucket configuration and successful isolated restore remain open. |
+| OPS-002 | No completed encrypted off-site backup, isolated restore drill, RPO/RTO evidence or object-storage durability contract is available. Local filesystem storage is explicitly single-node. | storage.py; DEPLOYMENT.md; scripts/backup_production.py; scripts/restore_production.py | Tooling and local recovery regression tests exist; production bucket configuration and a real isolated restore remain open. |
+| REC-001 | A restore under an operator UID could publish private 0700/0600 artifacts unreadable by the Docker runtime UID 10001. | backup.py; Dockerfile; scripts/restore_production.py | Fixed on this branch: restore chowns the staged tree to configurable runtime UID/GID (default 10001:10001), preserves private modes and aborts before DB restore if ownership cannot be assigned. |
 
 ## Phase 1 — Functional flows and edge-case matrix
 
@@ -75,13 +76,13 @@ Run from repository root:
     python -m pytest -q tests/test_deployment_contracts.py tests/test_backup_recovery.py tests/test_adversarial_release.py
     python -m ruff check src tests scripts
 
-The deployment-contract suite rejects missing/mismatched secrets, heartbeat path drift, identical PostgreSQL DSNs, the same PostgreSQL login under different DSNs, missing role identities and non-shared artifact volumes. New adversarial tests also verify Tenant B cannot access Tenant A model, job, API or export IDs, and race identical/conflicting idempotency submissions and concurrent worker claims.
+The deployment-contract suite rejects missing/mismatched secrets, heartbeat path drift, identical PostgreSQL DSNs, the same PostgreSQL login under different DSNs, missing role identities and non-shared artifact volumes. Adversarial tests also verify Tenant B cannot access Tenant A model, job, API or export IDs; race identical/conflicting idempotency submissions and concurrent worker claims; and roll back job/outbox/idempotency rows when audit persistence fails.
 
 ## Phase 2 — OWASP Top 10 security audit
 
 | Category | Source assessment | Exploit-oriented verification | Severity / disposition |
 |---|---|---|---|
-| A01 Broken Access Control | Resource lookups are organization-scoped; server-side role permissions and PostgreSQL forced RLS are implemented. | Tenant A dataset/model/job/export IDs are replayed from Tenant B across detail, predict, delete, job status/cancel, export and API routes. Assert 404 and unchanged Tenant A rows. | Dataset/model/job/export route coverage exists in SQLite regression tests. PostgreSQL CI now checks tenant-visible rows across all nine tenant tables through the actual web login and separately checks worker queue privileges; a full per-table read/write/delete matrix remains open. |
+| A01 Broken Access Control | Resource lookups are organization-scoped; server-side role permissions and PostgreSQL forced RLS are implemented. | Tenant A dataset/model/job/export IDs are replayed from Tenant B across detail, predict, delete, job status/cancel, export and API routes. Assert 404 and unchanged Tenant A rows. | SQLite IDOR regression coverage exists. PostgreSQL CI now checks visibility for all nine RLS-protected tables through the real web login, verifies ENABLE/FORCE RLS, rejects cross-tenant inserts into six tenant-owned tables and confirms cross-tenant model updates are no-ops. Full per-table UPDATE/DELETE and worker-role RLS negatives remain open. |
 | A02 Cryptographic Failures | Passwords use scrypt; storage uses AES-GCM; model manifests are signed; production PostgreSQL uses verify-full TLS and Redis uses rediss certificate/hostname checks. | Wrong encryption key, wrong CA, hostname mismatch, modified ciphertext, altered manifest, key loss and restore. | P1 Compose key omission fixed on branch; key rotation/backup recovery open. |
 | A03 Injection | SQL values are parameterized; CSV/XLSX readers bound structure and size; Jinja autoescaping and restrictive CSP are configured. | SQLi strings in IDs/sort/pagination/upload values; stored/reflected XSS in filenames/labels; CSV formula payloads; workbook formula payloads; unsafe shell invocation. | No confirmed injection vulnerability in inspected paths; automated payload coverage incomplete. |
 | A04 Insecure Design | Ambiguous targets/forecast aggregation require review; guest creation and uploads have budgets; job queue uses idempotency/outbox. | Conflicting targets, ambiguous measure aggregation, unsupported modalities, target leakage and mass assignment of organization/user IDs. | P2: define formal ML governance, data retention and human review policy. |
@@ -146,8 +147,8 @@ Remaining adversarial tests:
 4. Replay one idempotency key with same payload, changed target, changed dataset and concurrent requests.
 5. Exercise real PostgreSQL pool exhaustion and lock contention under load; verify bounded wait, 503/timeout and no connection leak. The exception-mapping behavior is unit-tested.
 6. Kill worker during model save/export; verify stale job recovery, signature checks and cleanup.
-7. Extend the current nine-table web-role RLS visibility and worker privilege tests to per-table read/write/delete negatives under both actual application logins.
-8. Restore a backup into an empty environment with encryption/signing keys and verify tenant counts, file checksums and model loading.
+7. Extend the current nine-table PostgreSQL RLS visibility tests with per-table UPDATE/DELETE negatives and worker cross-tenant access attempts under the actual application logins.
+8. Execute a real encrypted backup and restore into an isolated PostgreSQL cluster; verify runtime UID/GID 10001 access, role/ACL preservation, tenant counts, file checksums and model loading.
 
 ### Third-party dependency failure handling
 
@@ -228,9 +229,9 @@ The Compose checker verifies same signing/encryption secrets, distinct web/worke
 - [ ] Run resolved Compose contract in CI and verify both services start with the storage-encryption key and shared volume.
 - [ ] Provision durable production database and artifact storage; do not use Render Free SQLite/ephemeral filesystem.
 - [ ] Configure the S3 bucket, KMS, versioning, retention/Object Lock and IAM policy; execute scripts/backup_production.py with services quiesced.
-- [ ] Restore with scripts/restore_production.py into a separate empty database/instance; verify models/files/keys and record RPO/RTO and checksums.
+- [ ] Restore with scripts/restore_production.py into a separate empty PostgreSQL cluster/instance; verify application UID/GID 10001 can read artifacts, models/files/keys and role/ACLs, then record RPO/RTO and checksums.
 - [ ] Run authenticated load and worker-chaos tests in staging.
-- [ ] Extend PostgreSQL's nine-table web-role RLS visibility and worker role tests to complete per-table read/write/delete negatives and concurrency/rollback scenarios.
+- [ ] Extend PostgreSQL's nine-table web-role RLS visibility and worker role tests with per-table UPDATE/DELETE negatives and worker cross-tenant access attempts. CI now verifies per-table visibility, FORCE RLS and six cross-tenant insert denials.
 - [ ] Complete accessibility, responsive mobile and slow/offline network checks.
 
 ### Major improvements
@@ -238,10 +239,10 @@ The Compose checker verifies same signing/encryption secrets, distinct web/worke
 - [ ] Resolve the documented Pillow dependency exception when a patched compatible version is available; reassess reachability if image processing is introduced.
 - [ ] Add enterprise SSO/MFA, password reset/recovery and account lifecycle integration if required.
 - [ ] Add SIEM/alert integration, retention, secret rotation drill and incident response exercise.
-- [x] Add OpenAPI 3.1 schemas and contract regression for existing API v1 read endpoints; [expand compatibility coverage when the API surface is extended].
+- [x] Add OpenAPI 3.1 schemas and contract regression for all three currently implemented API v1 read endpoints, including 401/403/404/405/429/500/503 responses.
 - [ ] Extend the authenticated k6 read baseline to upload → profile → job status → scoring/export after a safe cleanup strategy is defined.
 - [ ] Establish ML model registry/lineage/drift governance before regulated decisioning use.
 
-**Additional code-level hardening on this branch:** restore now validates symlinked parent components before creating directories; tenant-facing job errors no longer expose internal `FileNotFoundError` paths; API v1 401/404/405 responses use a consistent request-ID error envelope; OpenAPI 3.1 documents the current read API; PostgreSQL pool exhaustion/transport failures return sanitized 503 responses; pool sizes are capped; and rollback/error-path regressions cover these changes. These controls are source/CI tested, not a live penetration test or measured production failure drill.
+**Additional code-level hardening on this branch:** restore validates symlinked parents, assigns the artifact tree to the container runtime UID/GID and keeps restrictive file modes; tenant-facing job errors no longer expose internal filesystem paths; API v1 errors use a consistent request-ID envelope; OpenAPI 3.1 documents all three implemented read endpoints; PostgreSQL pool exhaustion/transport failures return sanitized 503 responses with Retry-After; pool sizes are capped; SQLite rollback regressions cover enqueue and user-provisioning audit failures; and PostgreSQL tests exercise all nine tenant RLS tables. These controls are source/CI tested, not a live penetration test or measured production failure drill.
 
 **Final assessment:** the codebase has a stronger baseline in authentication, tenant-scoped access, bounded ingestion, model artifact integrity, job idempotency, PostgreSQL role separation and bounded dependency-failure handling. Production persistence and off-site disaster recovery remain unproven, while measured load/chaos and broader frontend tests are still outstanding. This report does not certify the application as penetration-tested or enterprise-compliant.
