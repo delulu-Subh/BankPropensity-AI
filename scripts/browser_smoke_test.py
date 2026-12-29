@@ -247,7 +247,7 @@ def main() -> int:
     with sync_playwright() as playwright:
         browser_type = getattr(playwright, browser_name)
         browser = browser_type.launch()
-        page = browser.new_page()
+        page = browser.new_page(reduced_motion="reduce")
         page.goto(base_url, wait_until="networkidle")
         if "BankPropensity AI" not in page.title():
             raise AssertionError("The application home page did not render.")
