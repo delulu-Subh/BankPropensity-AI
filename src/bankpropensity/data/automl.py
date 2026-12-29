@@ -335,7 +335,14 @@ def build_automl_assessment(
         ):
             raw_text = series.astype("string").str.strip()
             raw_present = raw_present & raw_text.notna() & raw_text.ne("")
-        numeric = pd.to_numeric(series, errors="coerce").replace(
+        numeric_text = (
+            series.astype("string")
+            .str.strip()
+            .str.replace(r"^[£$€₹]\\s*", "", regex=True)
+            .str.replace(",", "", regex=False)
+            .str.replace("%", "", regex=False)
+        )
+        numeric = pd.to_numeric(numeric_text, errors="coerce").replace(
             [np.inf, -np.inf], np.nan
         )
         valid_numeric = numeric.loc[numeric.notna()]
