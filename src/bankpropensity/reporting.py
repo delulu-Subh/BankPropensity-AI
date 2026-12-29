@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from io import BytesIO
 from typing import Any
 from xml.sax.saxutils import escape
@@ -722,4 +723,373 @@ def build_decision_report(metadata: dict[str, Any], bundle: dict[str, Any]) -> b
         canvas.restoreState()
 
     document.build(story, onFirstPage=footer, onLaterPages=footer)
+    return buffer.getvalue()
+
+
+
+def build_dataset_intelligence_report(
+    dataset: dict[str, Any],
+    *,
+    model_runs: list[dict[str, Any]] | None = None,
+    jobs: list[dict[str, Any]] | None = None,
+) -> bytes:
+    """Build one privacy-preserving PDF across a dataset's profile and analysis runs.
+
+    The report consumes persisted aggregate profile metadata and tenant-scoped
+    database summaries only. It never loads source records or includes raw category
+    labels, free-text samples, model artifacts, or row-level predictions.
+    """
+    metadata = dataset.get("metadata") or {}
+    profile = metadata.get("profile") or {}
+    model_runs = model_runs or []
+    jobs = jobs or []
+
+    buffer = BytesIO()
+    document = SimpleDocTemplate(
+        buffer,
+        pagesize=A4,
+        rightMargin=16 * mm,
+        leftMargin=16 * mm,
+        topMargin=16 * mm,
+        bottomMargin=16 * mm,
+        title="BankPropensity AI - Dataset Intelligence Report",
+        author="BankPropensity AI",
+    )
+    styles = getSampleStyleSheet()
+    styles.add(
+        ParagraphStyle(
+            name="DatasetSmall",
+            parent=styles["BodyText"],
+            fontSize=8,
+            leading=10,
+            textColor=colors.HexColor("#526171"),
+        )
+    )
+    styles.add(
+        ParagraphStyle(
+            name="DatasetSection",
+            parent=styles["Heading2"],
+            fontSize=12,
+            leading=15,
+            textColor=colors.HexColor("#183b56"),
+            spaceBefore=10,
+            spaceAfter=5,
+        )
+    )
+    cell = ParagraphStyle(
+        name="DatasetCell",
+        parent=styles["BodyText"],
+        fontSize=7.1,
+        leading=8.7,
+        splitLongWords=True,
+        wordWrap="CJK",
+    )
+    cell_bold = ParagraphStyle(
+        name="DatasetCellBold",
+        parent=cell,
+        fontName="Helvetica-Bold",
+    )
+    small = styles["DatasetSmall"]
+
+    def table(rows: list[list[Any]], widths: list[float] | None = None) -> Table:
+        return Table(
+            rows,
+            colWidths=widths,
+            repeatRows=1,
+            hAlign="LEFT",
+            splitByRow=1,
+            style=TableStyle(
+                [
+                    ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#183b56")),
+                    ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                    ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#d8e0e8")),
+                    ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                    ("FONTSIZE", (0, 0), (-1, -1), 7),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 4),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+                    ("TOPPADDING", (0, 0), (-1, -1), 4),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+                ]
+            ),
+        )
+
+    def paragraph(value: Any, style=cell) -> Paragraph:
+        return Paragraph(_safe_text(value, max_len=1200), style)
+
+    def number(value: Any, digits: int = 2) -> str:
+        try:
+            result = float(value)
+            return f"{result:.{digits}f}" if math.isfinite(result) else "N/A"
+        except (TypeError, ValueError, OverflowError):
+            return _safe_text(value, max_len=80)
+
+    dataset_name = metadata.get("filename") or dataset.get("filename") or "Uploaded dataset"
+    generated = metadata.get("created_at") or dataset.get("created_at") or "Not recorded"
+    rows = profile.get("rows", dataset.get("row_count", "N/A"))
+    columns = profile.get("columns_count", dataset.get("column_count", "N/A"))
+    missing = profile.get("missing_cells", "N/A")
+    duplicates = profile.get("duplicate_rows", "N/A")
+    insights = profile.get("insights") or []
+    observations = profile.get("observations") or []
+    rules = profile.get("association_rules") or []
+    text_fields = profile.get("text_analysis") or []
+    plan = profile.get("analysis_plan") or {}
+    workflows = plan.get("workflows") or []
+
+    story: list[Any] = [
+        Paragraph("BankPropensity AI", styles["Title"]),
+        Paragraph("Consolidated Dataset Intelligence Report", styles["Heading2"]),
+        Paragraph(f"Dataset: {_safe_text(dataset_name)}", small),
+        Paragraph(f"Profile created: {_safe_text(generated)}", small),
+        Paragraph(
+            "This report combines the saved dataset profile, descriptive findings, "
+            "privacy-preserving association rules, free-text quality diagnostics, "
+            "and recorded model/job status. It is not a causal or fairness certification.",
+            styles["BodyText"],
+        ),
+        Spacer(1, 4 * mm),
+        Paragraph("Executive summary", styles["DatasetSection"]),
+    ]
+    summary_rows = [
+        [paragraph("Measure", cell_bold), paragraph("Observed value", cell_bold)],
+        [paragraph("Rows", cell), paragraph(f"{rows:,}" if isinstance(rows, int) else rows, cell)],
+        [paragraph("Columns", cell), paragraph(columns, cell)],
+        [paragraph("Missing cells", cell), paragraph(missing, cell)],
+        [paragraph("Exact duplicate rows", cell), paragraph(duplicates, cell)],
+        [paragraph("Descriptive findings", cell), paragraph(len(insights), cell)],
+        [paragraph("Association rules", cell), paragraph(len(rules), cell)],
+        [paragraph("Free-text fields profiled", cell), paragraph(len(text_fields), cell)],
+        [paragraph("Recorded model runs", cell), paragraph(len(model_runs), cell)],
+        [paragraph("Recorded analysis jobs", cell), paragraph(len(jobs), cell)],
+    ]
+    story.append(table(summary_rows, [82 * mm, 88 * mm]))
+
+    if workflows:
+        story.append(Paragraph("Recommended analysis plan", styles["DatasetSection"]))
+        workflow_rows = [
+            [paragraph("Workflow", cell_bold), paragraph("Status", cell_bold), paragraph("Evidence / decision", cell_bold)]
+        ]
+        for workflow in workflows[:12]:
+            workflow_rows.append(
+                [
+                    paragraph(workflow.get("title") or workflow.get("key") or "Workflow"),
+                    paragraph(str(workflow.get("status") or "unknown").replace("_", " ").title()),
+                    paragraph(workflow.get("reason") or "-"),
+                ]
+            )
+        story.append(table(workflow_rows, [42 * mm, 28 * mm, 100 * mm]))
+
+    schema = profile.get("columns") or []
+    if schema:
+        story.append(Paragraph("Column inventory and feature handling", styles["DatasetSection"]))
+        schema_rows = [
+            [
+                paragraph("Field", cell_bold),
+                paragraph("Detected type", cell_bold),
+                paragraph("Feature role", cell_bold),
+                paragraph("Missing", cell_bold),
+                paragraph("Training action", cell_bold),
+            ]
+        ]
+        for item in schema[:150]:
+            schema_rows.append(
+                [
+                    paragraph(item.get("name", "-")),
+                    paragraph(item.get("detected_type", item.get("dtype", "-"))),
+                    paragraph(item.get("feature_role", "-")),
+                    paragraph(f"{number(item.get('missing_pct', 0))}%"),
+                    paragraph(item.get("training_action", "-")),
+                ]
+            )
+        story.append(table(schema_rows, [48 * mm, 28 * mm, 32 * mm, 22 * mm, 40 * mm]))
+        if len(schema) > 150:
+            story.append(Paragraph(f"Only the first 150 of {len(schema)} columns are shown.", small))
+
+    if observations or insights:
+        story.append(Paragraph("Data quality and statistical findings", styles["DatasetSection"]))
+        for item in observations[:20]:
+            title = item.get("title") or "Observation"
+            detail = item.get("detail") or ""
+            story.append(
+                Paragraph(
+                    f"<b>{_safe_text(title)}</b> "
+                    f"<font size='7' color='#526171'>[{_safe_text(item.get('severity', 'info'))}]</font><br/>"
+                    f"{_safe_text(detail, max_len=1000)}",
+                    styles["BodyText"],
+                )
+            )
+            story.append(Spacer(1, 2 * mm))
+        for item in insights[:30]:
+            title = item.get("title") or "Finding"
+            detail = item.get("detail") or ""
+            recommendation = item.get("recommendation") or ""
+            body = (
+                f"<b>{_safe_text(title)}</b> "
+                f"<font size='7' color='#526171'>[{_safe_text(item.get('category', 'Insight'))} / "
+                f"{_safe_text(item.get('severity', 'info'))}]</font><br/>"
+                f"{_safe_text(detail, max_len=1000)}"
+            )
+            if recommendation:
+                body += f"<br/><i>Suggested review:</i> {_safe_text(recommendation, max_len=600)}"
+            story.append(Paragraph(body, styles["BodyText"]))
+            story.append(Spacer(1, 2 * mm))
+
+    if rules:
+        story.append(Paragraph("Association-rule mining", styles["DatasetSection"]))
+        rule_rows = [
+            [
+                paragraph("Antecedent", cell_bold),
+                paragraph("Consequent", cell_bold),
+                paragraph("Support", cell_bold),
+                paragraph("Confidence", cell_bold),
+                paragraph("Lift", cell_bold),
+            ]
+        ]
+        for rule in rules[:12]:
+            rule_rows.append(
+                [
+                    paragraph(rule.get("antecedent", "-")),
+                    paragraph(rule.get("consequent", "-")),
+                    paragraph(f"{number(rule.get('support_pct'))}%"),
+                    paragraph(f"{number(rule.get('confidence_pct'))}%"),
+                    paragraph(number(rule.get("lift"), 3)),
+                ]
+            )
+        story.append(table(rule_rows, [48 * mm, 48 * mm, 22 * mm, 25 * mm, 25 * mm]))
+        story.append(
+            Paragraph(
+                "Category levels are anonymized. Support, confidence and lift quantify "
+                "co-occurrence in the bounded analysis sample; they do not establish cause or effect.",
+                small,
+            )
+        )
+    elif "association_rules" in profile:
+        story.append(Paragraph("Association-rule mining", styles["DatasetSection"]))
+        story.append(Paragraph("No rules met the configured support, confidence and lift thresholds.", small))
+
+    if text_fields:
+        story.append(Paragraph("Free-text quality diagnostics", styles["DatasetSection"]))
+        text_rows = [
+            [
+                paragraph("Field", cell_bold),
+                paragraph("Median chars", cell_bold),
+                paragraph("P90 chars", cell_bold),
+                paragraph("Median tokens", cell_bold),
+                paragraph("Distinct text", cell_bold),
+                paragraph("Placeholders", cell_bold),
+                paragraph("Email-like", cell_bold),
+                paragraph("URL-like", cell_bold),
+            ]
+        ]
+        for item in text_fields[:12]:
+            text_rows.append(
+                [
+                    paragraph(item.get("column", "-")),
+                    paragraph(number(item.get("median_characters"))),
+                    paragraph(number(item.get("p90_characters"))),
+                    paragraph(number(item.get("median_tokens"))),
+                    paragraph(f"{number(item.get('distinct_text_pct'))}%"),
+                    paragraph(f"{number(item.get('placeholder_pct'))}%"),
+                    paragraph(f"{number(item.get('email_like_pct'))}%"),
+                    paragraph(f"{number(item.get('url_like_pct'))}%"),
+                ]
+            )
+        story.append(table(text_rows, [36 * mm, 20 * mm, 18 * mm, 20 * mm, 22 * mm, 20 * mm, 17 * mm, 17 * mm]))
+        story.append(
+            Paragraph(
+                "Only aggregate text-shape measures are retained. Words, phrases, example "
+                "records, sentiment and inferred topics are not included in this report.",
+                small,
+            )
+        )
+
+    if model_runs:
+        story.append(Paragraph("Model-run summaries", styles["DatasetSection"]))
+        model_rows = [
+            [
+                paragraph("Run", cell_bold),
+                paragraph("Task", cell_bold),
+                paragraph("Champion", cell_bold),
+                paragraph("Target", cell_bold),
+                paragraph("Status", cell_bold),
+                paragraph("Held-out metrics", cell_bold),
+            ]
+        ]
+        metric_names = (
+            "accuracy", "balanced_accuracy", "precision", "recall", "f1",
+            "roc_auc", "pr_auc", "mae", "rmse", "r2",
+        )
+        for model in model_runs[:30]:
+            meta = model.get("metadata") or {}
+            if isinstance(meta, str):
+                meta = {}
+            metrics = meta.get("test_metrics") or {}
+            metric_text = ", ".join(
+                f"{key}={number(metrics[key], 3)}"
+                for key in metric_names
+                if isinstance(metrics, dict)
+                and isinstance(metrics.get(key), (int, float))
+                and math.isfinite(float(metrics[key]))
+            ) or "Not recorded"
+            model_rows.append(
+                [
+                    paragraph(str(model.get("id", ""))[:8]),
+                    paragraph(meta.get("task_type", "binary classification").replace("_", " ")),
+                    paragraph(model.get("champion_name") or meta.get("champion_name") or "-"),
+                    paragraph(model.get("target_column") or meta.get("target_column") or "-"),
+                    paragraph(model.get("status") or "-"),
+                    paragraph(metric_text),
+                ]
+            )
+        story.append(table(model_rows, [18 * mm, 30 * mm, 34 * mm, 25 * mm, 20 * mm, 43 * mm]))
+        story.append(
+            Paragraph(
+                "Metrics are copied from each run's stored held-out test summary. "
+                "They are not recomputed during report generation.",
+                small,
+            )
+        )
+
+    if jobs:
+        story.append(Paragraph("Analysis execution history", styles["DatasetSection"]))
+        job_rows = [
+            [
+                paragraph("Job", cell_bold),
+                paragraph("Workflow", cell_bold),
+                paragraph("Status", cell_bold),
+                paragraph("Progress", cell_bold),
+                paragraph("Created", cell_bold),
+                paragraph("Completed", cell_bold),
+            ]
+        ]
+        for job in jobs[:50]:
+            job_rows.append(
+                [
+                    paragraph(str(job.get("id", ""))[:8]),
+                    paragraph(str(job.get("kind") or "-").replace("_", " ")),
+                    paragraph(job.get("status") or "-"),
+                    paragraph(f"{int(job.get('progress') or 0)}%"),
+                    paragraph(job.get("created_at") or "-"),
+                    paragraph(job.get("completed_at") or "-"),
+                ]
+            )
+        story.append(table(job_rows, [18 * mm, 38 * mm, 24 * mm, 18 * mm, 35 * mm, 37 * mm]))
+
+    story.extend(
+        [
+            Spacer(1, 5 * mm),
+            Paragraph("Interpretation and limitations", styles["DatasetSection"]),
+            Paragraph(
+                "This report summarizes one uploaded dataset and the analysis runs recorded "
+                "for it. Automated insights are descriptive; association rules are co-occurrence "
+                "patterns; model metrics depend on the target, population, split and data window. "
+                "Feature importance is not causal evidence, subgroup diagnostics are not a fairness "
+                "certification, and predictive scores are not autonomous decisions. Review data "
+                "quality, leakage, representativeness, prediction-time availability and operational "
+                "costs before using outputs in a real workflow.",
+                styles["BodyText"],
+            ),
+        ]
+    )
+    document.build(story)
     return buffer.getvalue()
