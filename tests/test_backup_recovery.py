@@ -57,6 +57,14 @@ def test_postgres_backup_dsn_requires_verify_full_and_readable_ca(tmp_path, monk
         "BANKPROPENSITY_ADMIN_DATABASE_URL",
         "postgresql://backup_admin:environment-secret@db.example.test/bankpropensity",
     )
+    monkeypatch.setenv(
+        "BANKPROPENSITY_BACKUP_ENCRYPTION_KEY",
+        "not-needed-by-pg-dump-or-pg-restore-secret",
+    )
+    monkeypatch.setenv(
+        "BANKPROPENSITY_SECRET_KEY",
+        "not-needed-by-pg-dump-or-pg-restore-session-secret",
+    )
     dsn = (
         "postgresql://backup%5Fadmin:p%40ss%3Aword@db.example.test:5433/bankpropensity"
         f"?sslmode=verify-full&sslrootcert={ca}"
@@ -66,6 +74,8 @@ def test_postgres_backup_dsn_requires_verify_full_and_readable_ca(tmp_path, monk
     assert environment["PGUSER"] == "backup_admin"
     assert environment["PGPASSWORD"] == "p@ss:word"
     assert "BANKPROPENSITY_ADMIN_DATABASE_URL" not in environment
+    assert "BANKPROPENSITY_BACKUP_ENCRYPTION_KEY" not in environment
+    assert "BANKPROPENSITY_SECRET_KEY" not in environment
     assert environment["PGHOST"] == "db.example.test"
     assert environment["PGPORT"] == "5433"
     assert environment["PGSSLMODE"] == "verify-full"
