@@ -11,8 +11,11 @@ import pandas as pd
 
 from bankpropensity.data.automl import build_automl_assessment
 from bankpropensity.data.column_detection import (
+    infer_boolean_columns,
     infer_date_columns,
     infer_identifier_columns,
+    infer_numeric_columns,
+    is_text_like,
 )
 
 SENSITIVE_PATTERN = re.compile(
@@ -179,13 +182,16 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
     missing_total = int(frame.isna().sum().sum())
     columns: list[dict[str, Any]] = []
     warnings: list[str] = []
-    numeric_columns = frame.select_dtypes(include=[np.number]).columns.tolist()
+    numeric_columns = set(infer_numeric_columns(frame))
+    boolean_columns = set(infer_boolean_columns(frame))
     date_columns = set(infer_date_columns(frame))
     identifier_columns = set(infer_identifier_columns(frame))
     categorical_columns = [
-        column
+        str(column)
         for column in frame.columns
-        if column not in numeric_columns and str(column) not in date_columns
+        if str(column) not in numeric_columns
+        and str(column) not in boolean_columns
+        and str(column) not in date_columns
     ]
 
     for column in frame.columns:
@@ -193,9 +199,53 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
         unique_count = int(series.nunique(dropna=True))
         missing_count = int(series.isna().sum())
         column_name = str(column)
+        text_field = is_text_like(series)
+        detected_type = (
+            "date"
+            if column_name in date_columns
+            else "boolean"
+            if column_name in boolean_columns
+            else "numeric"
+            if column_name in numeric_columns
+            else "text"
+            if text_field
+            else "categorical"
+        )
+        constant_field = unique_count <= 1
+        feature_role = (
+            "constant"
+            if constant_field
+            else "identifier"
+            if column_name in identifier_columns
+            else "sensitive"
+            if bool(SENSITIVE_PATTERN.search(column_name))
+            else "feature"
+        )
+        training_action = "excluded" if constant_field or column_name in identifier_columns else "included"
+        training_reason = (
+            "No observed variation; the field cannot help distinguish records."
+            if constant_field
+            else "Identifier-like field; excluded by default to reduce memorization and leakage."
+            if column_name in identifier_columns
+            else "Potentially sensitive field. It remains visible for review; assess legal basis and fairness before use."
+            if bool(SENSITIVE_PATTERN.search(column_name))
+            else "Eligible predictor; included in the task-appropriate preprocessing pipeline."
+        )
+        processing = {
+            "date": "Parsed to a numeric temporal feature.",
+            "boolean": "Normalized to a 0/1 numeric feature.",
+            "numeric": "Numeric coercion, missing-value imputation, and scaling.",
+            "text": "Frequency-aware categorical encoding; full semantic NLP is not yet enabled.",
+            "categorical": "Missing-value imputation and one-hot encoding; rare levels are grouped.",
+        }[detected_type]
         item: dict[str, Any] = {
             "name": column_name,
-            "dtype": "date" if column_name in date_columns else str(series.dtype),
+            "dtype": detected_type,
+            "detected_type": detected_type,
+            "feature_role": feature_role,
+            "training_action": training_action,
+            "training_reason": training_reason,
+            "processing": processing,
             "missing": missing_count,
             "missing_pct": round(100.0 * missing_count / row_count, 2),
             "unique": unique_count,
@@ -207,12 +257,19 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
         identifier_field = column_name in identifier_columns
         date_field = column_name in date_columns
 
-        if column in numeric_columns:
+        if column_name in numeric_columns or column_name in boolean_columns:
             if sensitive_field or identifier_field:
                 # Suppress even aggregates for sensitive/identifier-like fields.
                 item["summary"] = None
             else:
-                numeric = pd.to_numeric(series, errors="coerce")
+                numeric_source = (
+                    series.astype("string")
+                    .str.strip()
+                    .str.replace(r"^[£$€₹]\\s*", "", regex=True)
+                    .str.replace(",", "", regex=False)
+                    .str.replace("%", "", regex=False)
+                )
+                numeric = pd.to_numeric(numeric_source, errors="coerce")
                 item["summary"] = {
                     "mean": _json_value(numeric.mean()),
                     "std": _json_value(numeric.std()),
@@ -241,8 +298,13 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
             )
         if identifier_field:
             warnings.append(
-                f"'{column_name}' looks like an identifier. It will be excluded from model "
-                "predictors automatically to reduce leakage and overfitting."
+                f"'{column_name}' looks like an identifier. It is excluded by default; "
+                "review the feature inventory before training if it carries legitimate signal."
+            )
+        if text_field:
+            warnings.append(
+                f"'{column_name}' appears to contain free text. It is retained as a "
+                "frequency-aware categorical field; semantic NLP is not yet applied."
             )
         if date_field:
             warnings.append(
@@ -314,14 +376,15 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
         )
 
     return {
-        "schema_version": 4,
+        "schema_version": 5,
         "rows": int(row_count),
         "columns_count": int(column_count),
         "memory_mb": round(float(frame.memory_usage(index=True, deep=True).sum()) / (1024**2), 3),
         "missing_cells": missing_total,
         "duplicate_rows": duplicates,
-        "numeric_columns": [str(column) for column in numeric_columns],
-        "categorical_columns": [str(column) for column in categorical_columns],
+        "numeric_columns": sorted(numeric_columns),
+        "boolean_columns": sorted(boolean_columns),
+        "categorical_columns": categorical_columns,
         "date_columns": sorted(date_columns),
         "identifier_columns": sorted(identifier_columns),
         "binary_targets": binary_targets,
