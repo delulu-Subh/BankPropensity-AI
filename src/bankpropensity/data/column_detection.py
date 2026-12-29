@@ -2,10 +2,17 @@
 
 from __future__ import annotations
 
+import calendar
 import re
 
 import numpy as np
 import pandas as pd
+
+_MONTH_CATEGORY_LABELS = frozenset(
+    label.casefold()
+    for label in (*calendar.month_name, *calendar.month_abbr, "sept")
+    if label
+)
 
 _IDENTIFIER_NAME_PATTERN = re.compile(
     r"(?:^id$|(?:^|[_\W])(?:id|uuid|guid|identifier|key)(?:$|[_\W])|"
@@ -36,6 +43,13 @@ def is_date_like(series: pd.Series, column_name: str) -> bool:
         return name_suggests_date
 
     sample = values.astype(str).str.strip().head(256)
+    normalized_sample = sample.astype("string").str.rstrip(".").str.casefold()
+    month_label_ratio = float(normalized_sample.isin(_MONTH_CATEGORY_LABELS).mean())
+    # Bare month names are calendar categories, not timestamps. Pandas versions
+    # that parse them as year 1 can otherwise overflow the datetime64[ns] path.
+    if month_label_ratio >= 0.90:
+        return False
+
     parsed = pd.to_datetime(sample, format="mixed", errors="coerce", utc=True)
     parse_ratio = float(parsed.notna().mean()) if len(parsed) else 0.0
     return name_suggests_date or parse_ratio >= 0.90
