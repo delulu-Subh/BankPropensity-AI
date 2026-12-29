@@ -195,3 +195,27 @@ def test_s3_cache_refuses_symlinked_ancestor_before_writing(tmp_path):
         store.write_secure_file(linked / "stolen.bin", b"must not be written")
     assert list(outside.iterdir()) == []
     assert not client.objects
+
+
+def test_s3_dataset_is_readable_from_a_second_instance_cache(tmp_path):
+    client = FakeS3Client()
+    web_store = build_store(tmp_path / "web", client)
+    worker_store = build_store(tmp_path / "worker", client)
+    frame = pd.DataFrame(
+        {
+            "customer_id": ["00123", "00456"],
+            "balance": [1200, 850],
+            "subscribed": ["yes", "no"],
+        }
+    )
+
+    dataset_id = web_store.save_dataset(
+        frame,
+        {"filename": "cross-instance.csv", "created_at": "2026-12-29T00:00:00Z"},
+    )
+    assert not worker_store.dataset_dir(dataset_id).exists()
+    loaded = worker_store.load_dataset(dataset_id)
+
+    assert loaded.equals(frame)
+    assert worker_store.dataset_metadata(dataset_id)["filename"] == "cross-instance.csv"
+    assert worker_store.dataset_dir(dataset_id).is_dir()
