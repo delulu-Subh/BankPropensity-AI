@@ -19,6 +19,7 @@ from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
 from bankpropensity.data.column_detection import infer_date_columns, infer_identifier_columns
+from bankpropensity.data.dates import date_value_to_epoch_days
 from bankpropensity.data.profiling import profile_dataset
 from bankpropensity.modeling.preprocessing import normalize_input_features
 
@@ -72,6 +73,11 @@ def _feature_schema(
         for item in (profile.get("automl") or {}).get("target_candidates", [])
         if isinstance(item, dict) and item.get("name")
     }
+    target_names.update(
+        str(item.get("name"))
+        for item in (profile.get("binary_targets") or [])
+        if isinstance(item, dict) and item.get("name")
+    )
     date_names = set(profile.get("date_columns") or infer_date_columns(frame))
     identifier_names = set(profile.get("identifier_columns") or infer_identifier_columns(frame))
 
@@ -98,13 +104,7 @@ def _feature_schema(
 
         if name in date_names:
             parsed = series.dropna().map(
-                lambda value: pd.notna(value)
-                and np.isfinite(
-                    __import__(
-                        "bankpropensity.data.dates",
-                        fromlist=["date_value_to_epoch_days"],
-                    ).date_value_to_epoch_days(value)
-                )
+                lambda value: np.isfinite(date_value_to_epoch_days(value))
             )
             if not bool(parsed.any()):
                 excluded[name] = "no interpretable date values"
