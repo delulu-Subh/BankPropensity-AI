@@ -46,7 +46,8 @@ from bankpropensity.modeling.preprocessing import (
     reference_values,
 )
 
-# Column names alone are not sufficient evidence to discard a predictor.\nMIN_CLASS_ROWS = 10
+# Column names alone are not sufficient evidence to discard a predictor.
+MIN_CLASS_ROWS = 10
 MIN_REGRESSION_ROWS = 30
 
 
