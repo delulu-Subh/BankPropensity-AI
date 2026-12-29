@@ -1277,6 +1277,25 @@ def _render_dataset_detail(
         # Preserve the legacy heuristic for datasets profiled before AutoML metadata.
         training_options = target_options or []
         recommended_target = _recommended_target(target_options or [])
+
+    automatic_jobs: list[dict[str, Any]] = []
+    auto_analysis = metadata.get("auto_analysis") or {}
+    for entry in auto_analysis.get("jobs") or []:
+        job_id = str(entry.get("job_id") or "")
+        if not job_id:
+            continue
+        current = get_job(
+            _db(),
+            organization_id=str(g.user["organization_id"]),
+            job_id=job_id,
+        )
+        item = dict(entry)
+        if current:
+            item["status"] = str(current.get("status") or item.get("status") or "queued")
+            item["progress"] = int(current.get("progress") or 0)
+            item["error"] = str(current.get("error_message") or "")[:300]
+            item["result"] = current.get("result") or {}
+        automatic_jobs.append(item)
     return (
         render_template(
             "dataset.html",
@@ -1284,6 +1303,7 @@ def _render_dataset_detail(
             metadata=metadata,
             target_options=target_options or [],
             training_options=training_options,
+            automatic_jobs=automatic_jobs,
             recommended_target=recommended_target,
             form_values=form_values or {},
             idempotency_key=secrets.token_hex(16),
