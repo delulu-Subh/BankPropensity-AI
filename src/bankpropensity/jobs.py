@@ -905,7 +905,8 @@ def _execute_job_inner(
 
     except JobLeaseLostError:
         logger.warning(
-            "Discarding work from a worker that lost its job lease job_id=%s org_id=%s worker_id=%s",
+            "Discarding work from a worker that lost its job lease "
+            "job_id=%s org_id=%s worker_id=%s",
             job_id,
             org_id,
             worker_id,
