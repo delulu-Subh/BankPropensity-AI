@@ -267,4 +267,4 @@ jobs:
       - name: Audit installed production packages
         # Temporary, documented exception: upstream has not published a patched
         # Pillow version for CVE-2026-137940. All other advisories remain build blockers.
-        run: pip-audit --skip-editable --ignore-vuln CVE-2026-137940
+        run: pip-audit --skip-editable
