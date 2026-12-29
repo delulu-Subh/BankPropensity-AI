@@ -89,7 +89,7 @@ from bankpropensity.reporting import (
     build_dataset_intelligence_report,
     build_decision_report,
 )
-from bankpropensity.storage import Storage, new_id, validate_id
+from bankpropensity.storage import Storage, create_storage, new_id, validate_id
 from bankpropensity.worker_health import worker_heartbeat_status
 
 bp = Blueprint("main", __name__)
@@ -129,7 +129,7 @@ def _db() -> Database:
 
 def _storage() -> Storage:
     if "storage" not in g:
-        g.storage = Storage(
+        g.storage = create_storage(
             current_app.config["DATA_ROOT"],
             signing_key=current_app.config["ARTIFACT_SIGNING_KEY"],
             encryption_key=current_app.config["STORAGE_ENCRYPTION_KEY"],
