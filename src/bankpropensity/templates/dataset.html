@@ -10,6 +10,9 @@
   <p class="eyebrow">DATA INTELLIGENCE / 02</p>
   <h1>{{ metadata.filename }}</h1>
   <p>Dataset quality and structure review. Check target leakage and feature suitability before queueing training.</p>
+  <div class="button-row">
+    <a class="button primary" href="{{ url_for('main.export_dataset_intelligence_report', dataset_id=dataset_id) }}">Download consolidated report (PDF)</a>
+  </div>
 </div>
 <section class="stat-grid four">
   <article class="stat-card"><span>ROWS</span><strong>{{ metadata.profile.rows }}</strong><small>Observations</small></article>
