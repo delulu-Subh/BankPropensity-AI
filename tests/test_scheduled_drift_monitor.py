@@ -106,8 +106,8 @@ def _seed_org_and_production_model(tmp_path):
 
 
 def test_scheduled_drift_monitor_records_alerts_and_rechecks_matured_outcomes(tmp_path, monkeypatch):
-    app, org, _user = _seed_org_and_production_model(tmp_path)
-    db = app.extensions["db"]
+    application, org, _user = _seed_org_and_production_model(tmp_path)
+    db = application.extensions["db"]
     storage = _StorageStub()
 
     def fake_analyze(bundle, frame):
