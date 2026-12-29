@@ -147,7 +147,10 @@ def _leakage_suspects(frame: pd.DataFrame, target_column: str) -> list[dict[str,
                 {
                     "column": name,
                     "severity": "warning",
-                    "reason": "This field strongly suggests information recorded after an event or interaction.",
+                    "reason": (
+                        "This field strongly suggests information recorded after an event "
+                        "or interaction."
+                    ),
                     "auto_exclude": True,
                     "agreement_pct": None,
                 }
