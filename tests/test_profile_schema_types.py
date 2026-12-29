@@ -26,3 +26,13 @@ def test_native_boolean_columns_have_a_distinct_profile_schema():
     )
     assert boolean_profile["dtype"] == "boolean"
     assert boolean_profile["summary"] == {"true_count": 2, "false_count": 2}
+
+
+def test_sensitive_name_detection_handles_spaces_and_punctuation():
+    from bankpropensity.data.column_detection import is_sensitive_column_name
+
+    assert is_sensitive_column_name("customer age")
+    assert is_sensitive_column_name("birth-date")
+    assert is_sensitive_column_name("marital status")
+    assert is_sensitive_column_name("nationality/code")
+    assert not is_sensitive_column_name("average_order_value")
