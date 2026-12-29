@@ -8,9 +8,8 @@ import sys
 import time
 from pathlib import Path
 
-from playwright.sync_api import sync_playwright
-
 from browser_accessibility import assert_axe_clean
+from playwright.sync_api import sync_playwright
 
 
 def _assert_responsive_layout(page, phase: str) -> None:
