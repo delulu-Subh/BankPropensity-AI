@@ -530,3 +530,157 @@ def test_postgres_backup_dsn_rejects_empty_explicit_target_overrides(
     )
     with pytest.raises(BackupError, match="effective host, login role and database name"):
         postgres_environment(dsn)
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "https://bucket.example.test/key",
+        "s3://",
+        "s3://bucket/",
+        "s3://bucket/prefix/../outside.bpbackup",
+        "s3://bucket/prefix\\\\outside.bpbackup",
+        "s3://bucket/prefix/key?versionId=latest",
+        "s3://bucket/prefix/key#fragment",
+    ],
+)
+def test_s3_backup_uri_rejects_unsafe_or_ambiguous_paths(uri):
+    from bankpropensity.backup import _parse_s3_object_uri
+
+    with pytest.raises(BackupError):
+        _parse_s3_object_uri(uri)
+
+
+def test_s3_backup_uri_parses_exact_bucket_and_object_key():
+    from bankpropensity.backup import _parse_s3_object_uri
+
+    assert _parse_s3_object_uri(
+        "s3://bankpropensity-backups/production/daily/backup.bpbackup"
+    ) == (
+        "bankpropensity-backups",
+        "production/daily/backup.bpbackup",
+    )
+
+
+def test_s3_backup_upload_uses_kms_and_boto3_credential_chain(
+    tmp_path, monkeypatch
+):
+    from bankpropensity import backup as backup_module
+
+    source = tmp_path / "backup.bpbackup"
+    source.write_bytes(b"already-encrypted-backup")
+    calls = []
+
+    class FakeS3:
+        def upload_file(self, filename, bucket, key, *, ExtraArgs):
+            calls.append((Path(filename).read_bytes(), bucket, key, ExtraArgs))
+
+    monkeypatch.setenv("BANKPROPENSITY_BACKUP_S3_KMS_KEY_ID", "alias/bankpropensity-backup")
+    monkeypatch.setenv("BANKPROPENSITY_S3_KMS_KEY_ID", "alias/artifact-fallback")
+    uploaded = backup_module.upload_encrypted_backup_to_s3(
+        source,
+        "s3://bankpropensity-backups/production/backup.bpbackup",
+        client=FakeS3(),
+    )
+
+    assert uploaded == "s3://bankpropensity-backups/production/backup.bpbackup"
+    assert calls == [
+        (
+            b"already-encrypted-backup",
+            "bankpropensity-backups",
+            "production/backup.bpbackup",
+            {
+                "ServerSideEncryption": "aws:kms",
+                "SSEKMSKeyId": "alias/bankpropensity-backup",
+            },
+        )
+    ]
+
+
+def test_s3_backup_upload_uses_artifact_kms_key_as_fallback(tmp_path, monkeypatch):
+    from bankpropensity import backup as backup_module
+
+    source = tmp_path / "backup.bpbackup"
+    source.write_bytes(b"encrypted")
+    monkeypatch.delenv("BANKPROPENSITY_BACKUP_S3_KMS_KEY_ID", raising=False)
+    monkeypatch.setenv("BANKPROPENSITY_S3_KMS_KEY_ID", "arn:aws:kms:ap-southeast-1:111122223333:key/test")
+
+    class FakeS3:
+        def upload_file(self, _filename, _bucket, _key, *, ExtraArgs):
+            self.extra_args = ExtraArgs
+
+    client = FakeS3()
+    backup_module.upload_encrypted_backup_to_s3(
+        source,
+        "s3://bankpropensity-backups/backup.bpbackup",
+        client=client,
+    )
+
+    assert client.extra_args == {
+        "ServerSideEncryption": "aws:kms",
+        "SSEKMSKeyId": "arn:aws:kms:ap-southeast-1:111122223333:key/test",
+    }
+
+
+def test_s3_backup_download_publishes_atomically_with_private_mode(tmp_path):
+    import stat
+
+    from bankpropensity import backup as backup_module
+
+    target = tmp_path / "private" / "backup.bpbackup"
+
+    class FakeS3:
+        def download_file(self, bucket, key, filename):
+            assert bucket == "bankpropensity-backups"
+            assert key == "production/backup.bpbackup"
+            Path(filename).write_bytes(b"ciphertext-backup")
+
+    downloaded = backup_module.download_encrypted_backup_from_s3(
+        "s3://bankpropensity-backups/production/backup.bpbackup",
+        target,
+        client=FakeS3(),
+    )
+
+    assert downloaded == target
+    assert target.read_bytes() == b"ciphertext-backup"
+    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+    assert not list(target.parent.glob(".backup-download-*.tmp"))
+
+
+def test_s3_backup_download_rejects_existing_target_and_preserves_it(tmp_path):
+    from bankpropensity.backup import download_encrypted_backup_from_s3
+
+    target = tmp_path / "backup.bpbackup"
+    target.write_bytes(b"existing")
+
+    class FakeS3:
+        def download_file(self, *_args):
+            raise AssertionError("S3 must not be called for an existing target.")
+
+    with pytest.raises(BackupError, match="must not already exist"):
+        download_encrypted_backup_from_s3(
+            "s3://bankpropensity-backups/backup.bpbackup",
+            target,
+            client=FakeS3(),
+        )
+    assert target.read_bytes() == b"existing"
+
+
+def test_s3_backup_download_rejects_symlinked_parent_without_writing_through_it(tmp_path):
+    from bankpropensity.backup import download_encrypted_backup_from_s3
+
+    protected = tmp_path / "protected"
+    protected.mkdir()
+    link = tmp_path / "linked"
+    link.symlink_to(protected, target_is_directory=True)
+
+    class FakeS3:
+        def download_file(self, *_args):
+            raise AssertionError("S3 must not be called through a symlink.")
+
+    with pytest.raises(BackupError, match="symlink"):
+        download_encrypted_backup_from_s3(
+            "s3://bankpropensity-backups/backup.bpbackup",
+            link / "nested" / "backup.bpbackup",
+            client=FakeS3(),
+        )
+    assert not (protected / "nested").exists()
