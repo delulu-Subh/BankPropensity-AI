@@ -164,6 +164,7 @@ def test_production_app_accepts_explicit_secure_configuration(tmp_path, monkeypa
             "SESSION_COOKIE_SECURE": True,
             "CSRF_ENABLED": True,
             "DATA_ROOT": tmp_path,
+            "WORKER_HEARTBEAT_FILE": tmp_path / ".worker-heartbeat",
             "DATABASE_URL": database_url,
             "RATELIMIT_STORAGE_URI": "rediss://localhost:6379/0",
             "AUTO_MIGRATE": False,
