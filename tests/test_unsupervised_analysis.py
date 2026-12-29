@@ -255,6 +255,25 @@ def test_analysis_rejects_invalid_task_parameters(method, rows, options, message
 
 
 
+def test_profile_outcome_candidates_are_excluded_from_target_free_features():
+    from bankpropensity.data.profiling import profile_dataset
+    from bankpropensity.modeling.unsupervised import _feature_schema
+
+    frame = _segmented_frame(rows_per_segment=40)
+    frame["churn"] = np.where(np.arange(len(frame)) % 4 == 0, "yes", "no")
+    frame["subscribed"] = np.where(np.arange(len(frame)) % 5 == 0, "yes", "no")
+
+    profile = profile_dataset(frame)
+    by_name = {item["name"]: item for item in profile["columns"]}
+    selected, _numeric, _categorical, _dates, excluded = _feature_schema(frame, profile)
+
+    assert by_name["outcome"]["feature_role"] == "outcome_candidate"
+    assert by_name["churn"]["feature_role"] == "outcome_candidate"
+    assert by_name["subscribed"]["feature_role"] == "outcome_candidate"
+    assert not {"outcome", "churn", "subscribed"}.intersection(selected)
+    assert all(name in excluded for name in ("outcome", "churn", "subscribed"))
+
+
 def test_profile_candidate_inventory_does_not_exclude_all_numeric_unsupervised_features():
     from bankpropensity.data.profiling import profile_dataset
     from bankpropensity.modeling.unsupervised import _feature_schema
