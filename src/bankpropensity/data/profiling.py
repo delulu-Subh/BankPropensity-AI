@@ -230,11 +230,7 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
         )
         training_action = (
             "excluded"
-            if (
-                constant_field
-                or column_name in identifier_columns
-                or is_sensitive_column_name(column_name)
-            )
+            if constant_field or column_name in identifier_columns
             else "included"
         )
         training_reason = (
@@ -243,8 +239,8 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
             else "Identifier-like field; excluded by default to reduce memorization and leakage."
             if column_name in identifier_columns
             else (
-                "Potentially sensitive field; excluded by default. Explicitly select it "
-                "only after reviewing legal basis, necessity, and fairness."
+                "Potentially sensitive field; included in general analysis by default. "
+                "Review privacy, fairness, and legal requirements before modelling."
             )
             if is_sensitive_column_name(column_name)
             else "Eligible predictor; included in the task-appropriate preprocessing pipeline."
