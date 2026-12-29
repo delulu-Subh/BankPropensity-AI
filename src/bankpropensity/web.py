@@ -1265,10 +1265,18 @@ def _upload_request_fingerprint(
     return digest.hexdigest()
 
 
-def _render_upload_error(message: str, status_code: int):
+def _render_upload_error(
+    message: str,
+    status_code: int,
+    *,
+    upload_request_key: str | None = None,
+):
     flash(message, "error")
     return (
-        render_template("upload.html", upload_request_key=secrets.token_hex(16)),
+        render_template(
+            "upload.html",
+            upload_request_key=upload_request_key or secrets.token_hex(16),
+        ),
         status_code,
     )
 
@@ -1331,6 +1339,7 @@ def upload_dataset():
                         "The dataset was saved, but automatic analysis recovery failed. "
                         "Retry this same upload token to resume it.",
                         503,
+                        upload_request_key=upload_request_key,
                     )
                 return redirect(
                     url_for("main.dataset_detail", dataset_id=str(existing["id"]))
@@ -1452,6 +1461,7 @@ def upload_dataset():
                             "The dataset was saved, but automatic analysis recovery failed. "
                             "Retry this same upload token to resume it.",
                             503,
+                            upload_request_key=upload_request_key,
                         )
                     return redirect(
                         url_for("main.dataset_detail", dataset_id=str(existing["id"]))
