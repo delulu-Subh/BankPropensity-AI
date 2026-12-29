@@ -303,7 +303,7 @@ def run_nested_cv_benchmark(
                 inner = inner_class(
                     n_splits=inner_folds, shuffle=True, random_state=split_seed
                 )
-                inner_cv = inner.split(x_train, y_train)
+                inner_cv = list(inner.split(x_train, y_train))
             else:
                 inner = inner_class(
                     n_splits=inner_folds, shuffle=True, random_state=split_seed
