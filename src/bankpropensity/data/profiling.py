@@ -32,7 +32,12 @@ SENSITIVE_PATTERN = re.compile(
 PROFILE_SAMPLE_ROWS = 5_000
 PROFILE_SAMPLE_SEED = 23
 MIN_SEGMENT_ROWS = 20
-POST_OUTCOME_TERMS = {"duration", "call_duration", "result_after_call", "subscription_status"}
+POST_OUTCOME_TERMS = {
+    "call_duration",
+    "result_after_call",
+    "duration_after_call",
+    "time_on_call",
+}
 
 
 def _json_value(value: Any) -> Any:
