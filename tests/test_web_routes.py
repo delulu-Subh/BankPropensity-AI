@@ -357,7 +357,7 @@ def test_csrf_rejects_missing_token_when_enabled(tmp_path):
     assert ok_upload.status_code == 302
 
 
-def test_alternative_target_requires_confirmation_and_keeps_other_domain_features(tmp_path):
+def test_alternative_target_requires_confirmation_and_excludes_secondary_outcome_by_default(tmp_path):
     app, org, _user = _make_app_and_user(tmp_path, csrf_enabled=False)
     client = _login(app.test_client())
     store = Storage(tmp_path, signing_key=app.config["ARTIFACT_SIGNING_KEY"])
@@ -408,10 +408,12 @@ def test_alternative_target_requires_confirmation_and_keeps_other_domain_feature
         organization_id=org["id"],
         require_signature=True,
     )
-    # A second outcome-like name is still a legitimate predictor unless evidence
-    # shows it is a copy of this run's selected target.
-    assert "subscribed" in bundle["input_columns"]
-    assert "subscribed" not in bundle["excluded_outcome_columns"]
+    # The previous subscription outcome is not assumed to exist at scoring time.
+    # The ordinary customer features remain available; explicit inclusion is covered
+    # by the trainer-level override test.
+    assert {"age", "balance", "job"} <= set(bundle["input_columns"])
+    assert "subscribed" not in bundle["input_columns"]
+    assert "subscribed" in bundle["excluded_secondary_outcome_columns"]
 
 
 def test_privacy_and_terms_pages_are_public_without_creating_guest_workspaces(tmp_path):
