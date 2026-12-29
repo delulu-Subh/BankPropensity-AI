@@ -147,6 +147,48 @@ def test_upload_automatically_queues_and_executes_supported_analyses(tmp_path):
     assert "Automatic anomaly detection" in refreshed_html
 
 
+def test_dataset_feature_selector_controls_the_fitted_model(tmp_path):
+    app, org, _user = _make_app_and_user(tmp_path, csrf_enabled=False)
+    client = _login(app.test_client())
+    store = Storage(tmp_path, signing_key=app.config["ARTIFACT_SIGNING_KEY"])
+    uploaded = client.post(
+        "/datasets/upload",
+        data={"file": (BytesIO(sample_csv()), "feature-selection.csv")},
+        content_type="multipart/form-data",
+    )
+    dataset_url = uploaded.headers["Location"]
+    dataset_id = dataset_url.rstrip("/").split("/")[-1]
+    page = client.get(dataset_url)
+    assert page.status_code == 200
+    html = page.get_data(as_text=True)
+    assert 'name="include_columns_present" value="yes"' in html
+    assert re.search(r'name="include_columns"\\s+value="age"', html)
+
+    response = client.post(
+        f"/datasets/{dataset_id}/train",
+        data={
+            "target_column": "subscribed",
+            "positive_label": "yes",
+            "test_size": "0.2",
+            "scratch_epochs": "200",
+            "rf_estimators": "25",
+            "include_columns_present": "yes",
+            "include_columns": ["age", "job", "balance"],
+        },
+    )
+    assert response.status_code == 302
+    job_id = response.headers["Location"].rstrip("/").split("/")[-1]
+    completed = _run_until_job_terminal(app, client, store, job_id, max_steps=12)
+    assert completed["status"] == "succeeded"
+    bundle = store.load_model(
+        completed["result"]["model_run_id"],
+        organization_id=org["id"],
+        require_signature=True,
+    )
+    assert set(bundle["input_columns"]) == {"age", "job", "balance"}
+    assert "contact" not in bundle["input_columns"]
+
+
 def test_upload_train_predict_batch_and_exports(tmp_path):
     app, _org, _user = _make_app_and_user(tmp_path, csrf_enabled=False)
     client = _login(app.test_client())
@@ -279,8 +321,8 @@ def test_csrf_rejects_missing_token_when_enabled(tmp_path):
     assert ok_upload.status_code == 302
 
 
-def test_alternative_target_requires_explicit_confirmation_and_excludes_other_outcome(tmp_path):
-    app, _org, _user = _make_app_and_user(tmp_path, csrf_enabled=False)
+def test_alternative_target_requires_confirmation_and_keeps_other_domain_features(tmp_path):
+    app, org, _user = _make_app_and_user(tmp_path, csrf_enabled=False)
     client = _login(app.test_client())
     store = Storage(tmp_path, signing_key=app.config["ARTIFACT_SIGNING_KEY"])
     uploaded = client.post(
@@ -325,7 +367,15 @@ def test_alternative_target_requires_explicit_confirmation_and_excludes_other_ou
     run_id = completed_job["result"]["model_run_id"]
     model_page = client.get(f"/models/{run_id}")
     assert model_page.status_code == 200
-    assert b"subscribed were excluded" in model_page.data
+    bundle = store.load_model(
+        run_id,
+        organization_id=org["id"],
+        require_signature=True,
+    )
+    # A second outcome-like name is still a legitimate predictor unless evidence
+    # shows it is a copy of this run's selected target.
+    assert "subscribed" in bundle["input_columns"]
+    assert "subscribed" not in bundle["excluded_outcome_columns"]
 
 
 def test_privacy_and_terms_pages_are_public_without_creating_guest_workspaces(tmp_path):
