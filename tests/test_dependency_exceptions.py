@@ -25,6 +25,8 @@ allowed_upload_extensions = GUARD["_allowed_upload_extensions"]
         "import PIL.ImageMath as math_ops",
         "from PIL import *",
         "import importlib; importlib.import_module('PIL.ImageMath')",
+        "importlib.import_module('PIL' + '.' + 'ImageMath')",
+        "__import__(module_name)",
         "__import__('PIL.Image')",
         "module = importlib.import_module('PIL'); getattr(module, 'ImageMath')",
         "from PIL import Image; ImageMath = getattr(Image, 'ImageMath')",
