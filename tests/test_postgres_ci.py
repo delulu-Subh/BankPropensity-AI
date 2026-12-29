@@ -140,15 +140,31 @@ def test_postgres_tenant_rls_and_worker_role_separation():
         def visible_ids(organization_id, user_id):
             with web_db.transaction(org_id=str(organization_id), user_id=str(user_id)) as session:
                 return {
-                    "organizations": [row["id"] for row in session.fetchall("SELECT id FROM organizations")],
+                    "organizations": [
+                        row["id"] for row in session.fetchall("SELECT id FROM organizations")
+                    ],
                     "users": [row["id"] for row in session.fetchall("SELECT id FROM users")],
-                    "memberships": [row["user_id"] for row in session.fetchall("SELECT user_id FROM memberships")],
-                    "datasets": [row["id"].strip() for row in session.fetchall("SELECT id FROM datasets")],
-                    "model_runs": [row["id"].strip() for row in session.fetchall("SELECT id FROM model_runs")],
+                    "memberships": [
+                        row["user_id"] for row in session.fetchall("SELECT user_id FROM memberships")
+                    ],
+                    "datasets": [
+                        row["id"].strip() for row in session.fetchall("SELECT id FROM datasets")
+                    ],
+                    "model_runs": [
+                        row["id"].strip() for row in session.fetchall("SELECT id FROM model_runs")
+                    ],
                     "jobs": [str(row["id"]) for row in session.fetchall("SELECT id FROM jobs")],
-                    "job_outbox": [str(row["job_id"]) for row in session.fetchall("SELECT job_id FROM job_outbox")],
-                    "idempotency_keys": [row["idempotency_key"] for row in session.fetchall("SELECT idempotency_key FROM idempotency_keys")],
-                    "audit_events": [row["action"] for row in session.fetchall("SELECT action FROM audit_events")],
+                    "job_outbox": [
+                        str(row["job_id"])
+                        for row in session.fetchall("SELECT job_id FROM job_outbox")
+                    ],
+                    "idempotency_keys": [
+                        row["idempotency_key"]
+                        for row in session.fetchall("SELECT idempotency_key FROM idempotency_keys")
+                    ],
+                    "audit_events": [
+                        row["action"] for row in session.fetchall("SELECT action FROM audit_events")
+                    ],
                 }
 
         tenant_a_rows = visible_ids(org_a, user_a)
@@ -188,7 +204,10 @@ def test_postgres_tenant_rls_and_worker_role_separation():
                 "WHERE n.nspname = 'public' AND c.relname = ANY(%s)",
                 (list(tenant_tables),),
             ).fetchall()
-        assert {name for name, enabled, forced in policies if enabled and forced} == set(tenant_tables)
+        enforced_tables = {
+            name for name, enabled, forced in policies if enabled and forced
+        }
+        assert enforced_tables == set(tenant_tables)
 
         # A web tenant cannot insert rows owned by the other tenant. Each failing
         # statement runs in its own transaction so PostgreSQL abort semantics are tested.
