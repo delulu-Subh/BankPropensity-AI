@@ -563,6 +563,104 @@ def test_dataset_upload_replay_is_idempotent_and_payload_conflict_is_rejected(tm
         ) == jobs_before_conflict
 
 
+
+
+def test_dataset_upload_reconciles_when_commit_acknowledgement_is_lost(
+    tmp_path, monkeypatch
+):
+    from contextlib import contextmanager
+
+    from bankpropensity import web
+
+    app = make_app(tmp_path)
+    db = app.extensions["db"]
+    organization, user = add_user(
+        db,
+        org_name="Upload Commit Recovery Org",
+        slug="upload-commit-recovery-org",
+        email="upload-commit-recovery@release-gate.test",
+        role="owner",
+    )
+    client = app.test_client()
+    login(client, "upload-commit-recovery@release-gate.test")
+    upload_request_key = upload_request_key_from_html(
+        client.get("/datasets/upload").get_data(as_text=True)
+    )
+
+    original_transaction = db.transaction
+    transaction_calls = 0
+    lost_acknowledgements = 0
+
+    def transaction_with_lost_commit_ack(*, org_id=None, user_id=None, immediate=False):
+        nonlocal transaction_calls, lost_acknowledgements
+        transaction_calls += 1
+        call_number = transaction_calls
+
+        @contextmanager
+        def transaction_context():
+            nonlocal lost_acknowledgements
+            with original_transaction(
+                org_id=org_id,
+                user_id=user_id,
+                immediate=immediate,
+            ) as session:
+                yield session
+            if call_number == 2:
+                # The INSERT and audit row are already committed. This models the
+                # application losing the transaction acknowledgement after COMMIT.
+                lost_acknowledgements += 1
+                raise RuntimeError("simulated post-commit acknowledgement loss")
+
+        return transaction_context()
+
+    def no_automatic_jobs(_dataset_id, _frame, _profile):
+        return {
+            "version": 1,
+            "state": "profiled",
+            "profile_analysis": "completed",
+            "jobs": [],
+            "pending_decisions": [],
+            "not_applicable": [],
+            "errors": [],
+        }
+
+    monkeypatch.setattr(db, "transaction", transaction_with_lost_commit_ack)
+    monkeypatch.setattr(web, "_queue_automatic_dataset_analyses", no_automatic_jobs)
+
+    response = client.post(
+        "/datasets/upload",
+        data={
+            "upload_request_key": upload_request_key,
+            "file": (io.BytesIO(CSV), "commit-ack-loss.csv"),
+        },
+        content_type="multipart/form-data",
+    )
+
+    assert lost_acknowledgements == 1
+    assert response.status_code == 302
+    dataset_id = response.headers["Location"].rstrip("/").split("/")[-1]
+    with original_transaction(
+        org_id=organization["id"], user_id=user["id"]
+    ) as session:
+        assert session.scalar(
+            "SELECT COUNT(*) FROM datasets "
+            "WHERE organization_id = ? AND created_by = ?",
+            (organization["id"], user["id"]),
+        ) == 1
+        committed = session.fetchone(
+            "SELECT id, upload_request_key FROM datasets "
+            "WHERE organization_id = ? AND created_by = ?",
+            (organization["id"], user["id"]),
+        )
+        assert committed["id"] == dataset_id
+        assert committed["upload_request_key"] == upload_request_key
+        assert session.scalar(
+            "SELECT COUNT(*) FROM audit_events "
+            "WHERE organization_id = ? AND actor_user_id = ? "
+            "AND action = 'dataset.uploaded'",
+            (organization["id"], user["id"]),
+        ) == 1
+
 def test_concurrent_dataset_upload_retries_create_one_dataset(tmp_path, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier
