@@ -1,5 +1,6 @@
 """Release-contract tests for the production Docker Compose topology."""
 
+# isort: skip_file
 from __future__ import annotations
 
 import pytest
