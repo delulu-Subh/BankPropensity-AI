@@ -457,8 +457,9 @@ def run_time_series_forecast(
         raise ValueError(
             f"Forecast horizon must be between 1 and {MAX_FORECAST_HORIZON} periods."
         )
-    pandas_frequency, season_length = _frequency_spec(frequency)
-    del pandas_frequency
+    frequency = str(frequency).upper()
+    aggregation = str(aggregation).lower()
+    _, season_length = _frequency_spec(frequency)
 
     _notify(progress_callback, 5)
     history, diagnostics = _aggregate_history(
@@ -504,13 +505,13 @@ def run_time_series_forecast(
             "upper_95": forecast_values + lower_95 * steps,
         }
     )
+    imputed_positions = set(diagnostics["imputed_period_positions"])
     history_frame = pd.DataFrame(
         {
             "timestamp": history.index,
             "observed_or_imputed": values,
             "was_interpolated": [
-                index in set(diagnostics["imputed_period_positions"])
-                for index in range(len(history))
+                index in imputed_positions for index in range(len(history))
             ],
         }
     )
