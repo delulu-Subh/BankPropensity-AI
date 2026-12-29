@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.3.31 — 2026-12-30 · Forecast eligibility and STLC closeout
+
+- Validate actual date/value history, resampling gaps and minimum aggregated periods before automatic or manual forecast jobs are enqueued; return actionable validation feedback instead of creating guaranteed-to-fail background jobs.
+- Add a regression proving long time-series gaps are rejected synchronously and no forecast job is created.
+- Expand the CI interpreter matrix to Python 3.13.
+- Add scheduled CodeQL security analysis for Python source and GitHub Actions workflows.
+- Add an authenticated k6 workflow covering login, dataset upload/profile, supervised training, job polling, single-record scoring, metrics workbook export and logout; keep execution scoped to isolated HTTPS staging.
+- Refresh current QA and enterprise audit status; retain the live production-infrastructure and restore blockers as open.
+
 ## 2.3.30 — 2026-12-29 to 2026-12-30 · Enterprise STLC and production Compose hardening
 
 - Verify decoded PostgreSQL login identities, not only DSN string inequality, in the Compose release contract.
