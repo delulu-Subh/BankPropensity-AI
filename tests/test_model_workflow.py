@@ -314,17 +314,12 @@ def test_metrics_workbook_has_readable_tables_and_correct_feature_direction_labe
     workbook.close()
 
 
-def test_unrelated_outcome_like_columns_remain_predictors_without_leakage_evidence():
+def test_secondary_outcome_fields_are_excluded_by_default_but_can_be_explicitly_included():
     frame = make_frame(520)
     rng = np.random.default_rng(9)
+    frame["housing_loan"] = np.where(rng.random(len(frame)) < 0.5, "yes", "no")
 
-    frame["housing_loan"] = np.where(
-        rng.random(len(frame)) < 0.5,
-        "yes",
-        "no",
-    )
-
-    bundle = train_models(
+    default_bundle = train_models(
         frame,
         "housing_loan",
         "yes",
@@ -332,15 +327,27 @@ def test_unrelated_outcome_like_columns_remain_predictors_without_leakage_eviden
         scratch_epochs=250,
         rf_estimators=25,
     )
+    assert "subscribed" not in default_bundle["input_columns"]
+    assert "subscribed" in default_bundle["excluded_secondary_outcome_columns"]
 
-    assert "subscribed" in bundle["input_columns"]
-    assert "subscribed" not in bundle["excluded_outcome_columns"]
+    # The UI exposes the field unchecked by default; an explicit user selection is
+    # respected after the user verifies that it is available at scoring time.
+    selected_bundle = train_models(
+        frame,
+        "housing_loan",
+        "yes",
+        test_size=0.2,
+        scratch_epochs=250,
+        rf_estimators=25,
+        include_columns=["age", "balance", "job", "contact", "subscribed"],
+    )
+    assert "subscribed" in selected_bundle["input_columns"]
+    assert "subscribed" in selected_bundle["explicitly_included_secondary_outcome_columns"]
 
     scored = score_frame(
-        bundle,
+        selected_bundle,
         frame.drop(columns=["housing_loan"]).head(3),
     )
-
     assert scored["propensity_probability"].between(0, 1).all()
 
 
