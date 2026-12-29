@@ -119,6 +119,10 @@ The candidates are compared using three expanding-window chronological backtests
 
 The application reports model error and the last-value baseline error. Compare the selected method with that baseline before using the forecast. A method that does not beat the baseline has not demonstrated useful incremental forecasting value on the available backtests.
 
+## Model cards, fingerprints, and lineage
+
+Every supervised training bundle now records a SHA-256 fingerprint of the ordered input rows and schema, a run fingerprint covering the recorded configuration and library versions, and lineage to the source dataset and training job. A downloadable JSON model card states intended use, excluded/included predictors, validation design, held-out metrics, training coverage and known limitations. The card is generated from recorded evidence; it is not an independent model-risk approval or fairness certification.
+
 ## Metrics, explanations, and interpretation
 
 Binary classification reports ranking, thresholded, and probability-error diagnostics, including ROC-AUC, PR-AUC, precision, recall, F1, confusion matrix, Brier score, log loss, and descriptive reliability/calibration summaries. Multiclass and regression metrics are task-specific and described above.

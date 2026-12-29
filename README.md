@@ -37,8 +37,9 @@ BankPropensity AI works with **structured, tabular data** from many domains. Ban
 
 | Requirement | Current application behaviour |
 | --- | --- |
-| Accepted formats | CSV (`.csv`) and Excel Open XML (`.xlsx`) |
-| Not currently accepted | Legacy Excel (`.xls`), TSV, Parquet, JSON/NDJSON, and direct database imports |
+| Accepted formats | CSV (`.csv`), tab-separated text (`.tsv`), Excel Open XML (`.xlsx`), flat JSON records (`.json`), JSON Lines (`.jsonl` / `.ndjson`), and Parquet (`.parquet`, optional engine) |
+| Optional Parquet engine | Install the optional extra with `pip install bankpropensity-ai[parquet]` |
+| Not currently accepted | Legacy Excel (`.xls`), nested JSON values, and direct database imports |
 | Header | A header row is required |
 | Column names | Must be non-empty and unique after trimming whitespace |
 | Maximum rows | 50,000 |
@@ -48,6 +49,8 @@ BankPropensity AI works with **structured, tabular data** from many domains. Ban
 | XLSX safety checks | Expanded workbook content is limited to 128 MiB, with ZIP-entry and compression-ratio safeguards |
 
 These are upload and resource-safety limits, **not** recommendations for statistical sample size. A file can satisfy every upload limit and still be unsuitable for a particular model.
+
+Structured JSON must be a non-empty top-level array of flat row objects; JSONL/NDJSON must contain one flat object per non-empty line. Nested object/array cells are rejected until a field is explicitly flattened. The Parquet reader requires the optional PyArrow extra and enforces row/column/cell plus compressed/expanded-size bounds. TSV uses the same strict rectangular-row validation as CSV.
 
 ### Recommended table structure
 

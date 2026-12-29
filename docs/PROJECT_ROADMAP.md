@@ -52,7 +52,7 @@ Categorical pairwise association is summarized with bias-corrected Cramer's V. B
 
 ### Phase 2 — Broader ingestion and larger datasets
 
-- [ ] Add validated Parquet, JSON/NDJSON, and TSV ingestion.
+- [x] Add bounded TSV, flat JSON records, JSONL/NDJSON and optional PyArrow Parquet ingestion; Parquet requires the `parquet` extra.
 - [ ] Add controlled database imports through read-only, tenant-scoped connectors; do not accept arbitrary SQL credentials without a secure connection workflow.
 - [ ] Move large-file profiling and preprocessing toward streaming/chunked execution and bounded-memory column processing.
 - [ ] Add explicit per-plan file, row, column, runtime, and memory budgets, with clear upgrade/limit messages.
@@ -75,8 +75,9 @@ Categorical pairwise association is summarized with bias-corrected Cramer's V. B
 ### Phase 4 — Deeper unsupervised and forecasting methods
 
 - [ ] Add additional clustering families where justified, such as density-based or probabilistic clustering, with suitability checks rather than offering every algorithm for every dataset.
-- [ ] Add cluster stability, separation, segment profiling, and sensible warnings for weak or unseparated clusters.
-- [ ] Compare anomaly methods and make clear that anomaly scores are not fraud labels.
+- [x] Add repeated-initialization adjusted-Rand cluster stability diagnostics alongside silhouette separation, with explicit limitations.
+- [x] Compare Isolation Forest rankings with a robust numeric median/MAD z-score baseline; agreement is descriptive rather than ground truth.
+- [ ] Add temporal cluster stability, richer segment profiling, and validated alternative anomaly families.
 - [ ] Extend forecasting with seasonality diagnostics, additional validated baselines/models, optional exogenous regressors, and clearer handling of irregular/intermittent series.
 - [ ] Report forecast errors by horizon and compare every model with a naive baseline.
 
@@ -86,7 +87,7 @@ Categorical pairwise association is summarized with bias-corrected Cramer's V. B
 
 - [x] Add equal-width probability reliability bins, expected calibration error, Brier score, and log loss for binary classification; retain the calibration caveat in reports.
 - [x] Add optional binary-classification subgroup diagnostics on held-out test rows, suppressing groups with fewer than 20 rows and explicitly distinguishing diagnostics from fairness certification. Multiclass/regression subgroup parity and legal fairness assessment remain future work.
-- [ ] Add model cards, data fingerprints, reproducible run metadata, model lineage, and versioned model registry.
+- [x] Add model cards, SHA-256 dataset/schema fingerprints, reproducible run metadata, and source-dataset/model lineage. A versioned registry with promotion/rollback remains future work.
 - [ ] Add drift checks for schema, feature distributions, target prevalence, and model performance when outcome labels become available.
 - [ ] Add configurable review alerts and model retirement/rollback workflows.
 - [ ] Preserve holdout isolation, leakage checks, and a human approval gate for high-impact use.

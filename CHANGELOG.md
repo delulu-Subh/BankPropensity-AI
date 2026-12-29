@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.3.32 — 2026-12-30 · Model governance and structured ingestion
+
+- Attach deterministic SHA-256 dataset/schema fingerprints and run fingerprints including configuration and dependency versions to supervised model bundles.
+- Generate model cards with intended use, validation design, held-out metrics, training coverage, included/excluded predictors, limitations, reproducibility and lineage metadata; expose an authorized, audited JSON download.
+- Expand bounded dataset ingestion to TSV, flat JSON records, JSONL/NDJSON and optional PyArrow Parquet; reject duplicate keys, nested records and non-finite values.
+- Add repeated-fit adjusted-Rand cluster stability diagnostics and an Isolation Forest versus robust median/MAD numeric anomaly-ranking comparison.
+- Add regression tests for model fingerprints/cards, input-format parsing and unsupervised diagnostic outputs.
+
 ## 2.3.31 — 2026-12-30 · Forecast eligibility and STLC closeout
 
 - Validate actual date/value history, resampling gaps and minimum aggregated periods before automatic or manual forecast jobs are enqueued; return actionable validation feedback instead of creating guaranteed-to-fail background jobs.
