@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.3.27 — 2026-12-29 · Forecast planner ambiguity fix
+
+- Require explicit review when a measure name contains conflicting sum and mean semantics; do not select an aggregation just because one heuristic score is larger.
+- Add regression tests for ambiguous measure labels and fields with no defensible aggregation cue.
+
+
 ## 2.3.26 — 2026-12-29 · Supervised training target coverage and robustness
 
 - Align target discovery with trainer requirements: binary, multiclass and regression candidates report usable labelled rows and rows that will be omitted.
