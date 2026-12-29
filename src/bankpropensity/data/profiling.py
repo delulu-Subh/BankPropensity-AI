@@ -11,8 +11,12 @@ import pandas as pd
 
 from bankpropensity.data.automl import build_automl_assessment
 from bankpropensity.data.column_detection import (
+    infer_boolean_columns,
     infer_date_columns,
     infer_identifier_columns,
+    infer_numeric_columns,
+    is_sensitive_column_name,
+    is_text_like,
 )
 from bankpropensity.data.dates import (
     date_value_to_epoch_days,
@@ -1007,18 +1011,16 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
     missing_total = int(frame.isna().sum().sum())
     columns: list[dict[str, Any]] = []
     warnings: list[str] = []
-    numeric_columns = frame.select_dtypes(include=[np.number]).columns.tolist()
-    boolean_columns = frame.select_dtypes(include=["bool"]).columns.tolist()
+    numeric_columns = set(infer_numeric_columns(frame))
+    boolean_columns = set(infer_boolean_columns(frame))
     date_columns = set(infer_date_columns(frame))
     identifier_columns = set(infer_identifier_columns(frame))
     categorical_columns = [
-        column
+        str(column)
         for column in frame.columns
-        if (
-            column not in numeric_columns
-            and column not in boolean_columns
-            and str(column) not in date_columns
-        )
+        if str(column) not in numeric_columns
+        and str(column) not in boolean_columns
+        and str(column) not in date_columns
     ]
 
     if row_count > PROFILE_SAMPLE_ROWS:
@@ -1038,17 +1040,54 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
         sensitive_field = bool(SENSITIVE_PATTERN.search(column_name))
         identifier_field = column_name in identifier_columns
         date_field = column_name in date_columns
-        is_boolean = column in boolean_columns
-        is_numeric = column in numeric_columns
+        is_boolean = column_name in boolean_columns
+        is_numeric = column_name in numeric_columns
+        text_field = is_text_like(series)
+        detected_type = (
+            "date" if date_field
+            else "boolean" if is_boolean
+            else "numeric" if is_numeric
+            else "text" if text_field
+            else "categorical"
+        )
+        constant_field = unique_count <= 1
+        feature_role = (
+            "constant" if constant_field
+            else "identifier" if identifier_field
+            else "sensitive" if sensitive_field
+            else "feature"
+        )
+        training_action = (
+            "excluded" if constant_field or identifier_field else "included"
+        )
+        training_reason = (
+            "No observed variation; this field cannot distinguish records."
+            if constant_field
+            else "Identifier-like field; excluded by default to reduce memorization."
+            if identifier_field
+            else "Potentially sensitive field; included but flagged for fairness and privacy review."
+            if sensitive_field
+            else "Eligible predictor; included in task-appropriate preprocessing."
+        )
+        processing = {
+            "date": "Safely parsed into numeric temporal features.",
+            "boolean": "Normalized to a 0/1 numeric feature.",
+            "numeric": "Numeric coercion, missing-value imputation and scaling.",
+            "text": "Retained as text-like data; current trainer uses bounded categorical encoding.",
+            "categorical": "Missing-value imputation and one-hot encoding with rare-level handling.",
+        }[detected_type]
         item: dict[str, Any] = {
             "name": column_name,
             "dtype": (
-                "date"
-                if date_field
-                else "boolean"
-                if is_boolean
+                "date" if date_field
+                else "boolean" if is_boolean
                 else str(series.dtype)
             ),
+            "detected_type": detected_type,
+            "feature_role": feature_role,
+            "training_action": training_action,
+            "training_reason": training_reason,
+            "processing": processing,
             "missing": missing_count,
             "missing_pct": round(100.0 * missing_count / row_count, 2),
             "unique": unique_count,
@@ -1104,9 +1143,23 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
                 # Suppress even aggregates for sensitive/identifier-like fields.
                 item["summary"] = None
             else:
+                numeric_source = (
+                    series.astype("string")
+                    .str.strip()
+                    .str.replace(r"^[£$€₹]\\s*", "", regex=True)
+                    .str.replace(",", "", regex=False)
+                    .str.replace("%", "", regex=False)
+                )
+                sample_source = (
+                    analysis_sample[column].astype("string")
+                    .str.strip()
+                    .str.replace(r"^[£$€₹]\\s*", "", regex=True)
+                    .str.replace(",", "", regex=False)
+                    .str.replace("%", "", regex=False)
+                )
                 item["summary"] = _numeric_summary(
-                    series,
-                    analysis_sample[column],
+                    pd.to_numeric(numeric_source, errors="coerce"),
+                    pd.to_numeric(sample_source, errors="coerce"),
                 )
         elif sensitive_field or identifier_field or date_field:
             item["top_values"] = []
@@ -1230,7 +1283,7 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
         boolean_columns,
     )
     return {
-        "schema_version": 6,
+        "schema_version": 7,
         "rows": int(row_count),
         "columns_count": int(column_count),
         "memory_mb": round(
@@ -1239,8 +1292,8 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
         ),
         "missing_cells": missing_total,
         "duplicate_rows": duplicates,
-        "numeric_columns": [str(column) for column in numeric_columns],
-        "boolean_columns": [str(column) for column in boolean_columns],
+        "numeric_columns": sorted(numeric_columns),
+        "boolean_columns": sorted(boolean_columns),
         "categorical_columns": [str(column) for column in categorical_columns],
         "date_columns": sorted(date_columns),
         "identifier_columns": sorted(identifier_columns),
