@@ -344,6 +344,11 @@
           })
           .then(function (data) {
             if (!data || stopped) return;
+            // Clear transient network warnings after a successful status refresh.
+            if (resultArea) {
+              const notice = resultArea.querySelector("[data-poll-error]");
+              if (notice) notice.remove();
+            }
             delay = 2000;
             if (statusPill) {
               statusPill.textContent = data.status;
