@@ -82,7 +82,7 @@ def _assert_responsive_layout(page, phase: str) -> None:
               const matchedRules = [];
               function walkRules(rules, conditions, href) {
                 for (const rule of Array.from(rules || [])) {
-                  if (rule.cssRules) {
+                  if (rule.cssRules && !rule.selectorText) {
                     const condition = rule.conditionText
                       || rule.media?.mediaText
                       || rule.cssText.slice(0, 100);
@@ -107,11 +107,27 @@ def _assert_responsive_layout(page, phase: str) -> None:
                   }
                 }
               }
+              const styleSheetDiagnostics = [];
               for (const sheet of Array.from(document.styleSheets)) {
                 try {
-                  walkRules(sheet.cssRules, [], sheet.href);
+                  const rules = Array.from(sheet.cssRules || []);
+                  styleSheetDiagnostics.push({
+                    href: sheet.href,
+                    disabled: sheet.disabled,
+                    type: sheet.type,
+                    ruleCount: rules.length,
+                    ruleSamples: rules.slice(0, 6).map(rule => ({
+                      constructor: rule.constructor?.name || "",
+                      type: rule.type,
+                      selectorText: rule.selectorText || "",
+                      cssText: rule.cssText?.slice(0, 180) || "",
+                      hasNestedRules: Boolean(rule.cssRules),
+                      nestedRuleCount: rule.cssRules?.length ?? null
+                    }))
+                  });
+                  walkRules(rules, [], sheet.href);
                 } catch (error) {
-                  matchedRules.push({
+                  styleSheetDiagnostics.push({
                     href: sheet.href,
                     inaccessible: String(error)
                   });
@@ -136,6 +152,7 @@ def _assert_responsive_layout(page, phase: str) -> None:
                 },
                 layout,
                 matchedRules,
+                styleSheetDiagnostics,
                 stylesheets: Array.from(document.styleSheets).map(sheet => sheet.href),
                 offenders
               };
