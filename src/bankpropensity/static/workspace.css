@@ -2307,8 +2307,9 @@ body.app-shell.sidebar-open {
   }
 
   .app-main.has-sidebar {
-    margin-left: 0;
-    margin-right: 0;
+    margin-left: 0 !important;
+    margin-right: 0 !important;
+    transition: none !important;
   }
 
   .app-main.public-main {
