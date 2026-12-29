@@ -822,6 +822,182 @@ def _build_observations(
     return observations[:7]
 
 
+
+def _build_workflow_recommendations(
+    frame: pd.DataFrame,
+    automl: dict[str, Any],
+    columns: list[dict[str, Any]],
+    date_columns: set[str],
+    identifier_columns: set[str],
+    numeric_columns: list[str],
+    boolean_columns: list[str],
+) -> dict[str, Any]:
+    """Recommend supported analysis paths without silently queueing a job."""
+    row_count = int(len(frame))
+    by_name = {str(item["name"]): item for item in columns}
+    target_names = {
+        str(item.get("name"))
+        for item in (automl.get("target_candidates") or [])
+        if item.get("name")
+    }
+
+    supervised_supported = bool(automl.get("training_supported"))
+    supervised_candidates = len(automl.get("target_candidates") or [])
+    if supervised_supported:
+        supervised_status = "recommended"
+        supervised_reason = str(
+            automl.get("rationale")
+            or "A supported supervised target was detected."
+        )
+    elif supervised_candidates:
+        supervised_status = "review"
+        supervised_reason = (
+            "Potential outcome fields were found, but target intent is ambiguous "
+            "or requires manual confirmation. No target will be selected silently."
+        )
+    else:
+        supervised_status = "unavailable"
+        supervised_reason = (
+            "No supported outcome column was detected. Use a target-free analysis "
+            "or select a verified outcome field if one exists."
+        )
+
+    usable_features: list[str] = []
+    for column in frame.columns:
+        name = str(column)
+        item = by_name.get(name, {})
+        lowered = name.casefold()
+        if (
+            bool(item.get("sensitive"))
+            or name in identifier_columns
+            or name in date_columns
+            or name in target_names
+            or any(term in lowered for term in POST_OUTCOME_TERMS)
+        ):
+            continue
+        series = frame[column]
+        if int(series.nunique(dropna=True)) <= 1:
+            continue
+        if (
+            pd.api.types.is_numeric_dtype(series.dtype)
+            or pd.api.types.is_bool_dtype(series.dtype)
+        ):
+            if _finite_numeric(series).nunique(dropna=True) > 1:
+                usable_features.append(name)
+            continue
+        unique_count = int(series.nunique(dropna=True))
+        unique_ratio = unique_count / max(1, int(series.notna().sum()))
+        if unique_count < 500 or unique_ratio < 0.80:
+            usable_features.append(name)
+
+    if row_count >= 10 and usable_features:
+        clustering_status = "recommended"
+        clustering_reason = (
+            f"{len(usable_features)} candidate feature(s) remain after excluding "
+            "sensitive, identifier, date, outcome, post-outcome and constant fields. "
+            "The clustering worker still checks whether distinct structure exists."
+        )
+    else:
+        clustering_status = "unavailable"
+        clustering_reason = (
+            "Clustering needs at least 10 records and one usable non-constant feature."
+        )
+
+    if row_count >= 20 and usable_features:
+        anomaly_status = "recommended"
+        anomaly_reason = (
+            "The dataset meets the minimum row count and has candidate features. "
+            "Anomaly scores rank unusual records; they are not verified fraud labels."
+        )
+    else:
+        anomaly_status = "unavailable"
+        anomaly_reason = (
+            "Anomaly detection needs at least 20 records and one usable feature."
+        )
+
+    date_candidates = []
+    for name in sorted(date_columns):
+        summary = by_name.get(name, {}).get("date_summary") or {}
+        if int(summary.get("unique_dates") or 0) >= 20:
+            date_candidates.append(name)
+
+    measure_candidates = []
+    for name in numeric_columns:
+        item = by_name.get(str(name), {})
+        series = _finite_numeric(frame[name])
+        lowered = str(name).casefold()
+        if (
+            bool(item.get("sensitive"))
+            or str(name) in identifier_columns
+            or str(name) in target_names
+            or any(term in lowered for term in POST_OUTCOME_TERMS)
+        ):
+            continue
+        if len(series) >= 20 and int(series.nunique()) >= 10:
+            measure_candidates.append(str(name))
+
+    if date_candidates and measure_candidates:
+        forecast_status = "recommended"
+        forecast_reason = (
+            "Candidate date and numeric measure fields are available. Select the "
+            "business measure and aggregation; the forecast worker then verifies "
+            "at least 20 aggregated periods and chronological backtest feasibility."
+        )
+    elif date_columns and measure_candidates:
+        forecast_status = "review"
+        forecast_reason = (
+            "Date fields exist, but none has 20 distinct valid dates. Verify the "
+            "source date format and whether the dataset contains enough history."
+        )
+    else:
+        forecast_status = "unavailable"
+        forecast_reason = (
+            "Forecasting requires a valid date/time field and a numeric measure "
+            "with sufficient variation and at least 20 aggregated periods."
+        )
+
+    workflows = [
+        {
+            "key": "supervised",
+            "title": "Classification or regression",
+            "status": supervised_status,
+            "reason": supervised_reason,
+            "candidate_count": supervised_candidates,
+        },
+        {
+            "key": "clustering",
+            "title": "Customer or record segmentation",
+            "status": clustering_status,
+            "reason": clustering_reason,
+            "candidate_count": len(usable_features),
+        },
+        {
+            "key": "anomaly",
+            "title": "Anomaly detection",
+            "status": anomaly_status,
+            "reason": anomaly_reason,
+            "candidate_count": len(usable_features),
+        },
+        {
+            "key": "forecast",
+            "title": "Time-series forecasting",
+            "status": forecast_status,
+            "reason": forecast_reason,
+            "candidate_count": len(date_candidates) + len(measure_candidates),
+        },
+    ]
+    recommended = next(
+        (item["key"] for item in workflows if item["status"] == "recommended"),
+        None,
+    )
+    return {
+        "schema_version": 1,
+        "recommended_workflow": recommended,
+        "workflows": workflows,
+        "requires_user_confirmation": True,
+        "execution_is_automatic": False,
+    }
+
 def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
     """Return privacy-preserving quality, distribution and business-oriented summaries."""
     if frame.empty:
@@ -1044,6 +1220,15 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
         row_count,
         analysis_sample,
     )
+    analysis_plan = _build_workflow_recommendations(
+        frame,
+        automl,
+        columns,
+        date_columns,
+        identifier_columns,
+        numeric_columns,
+        boolean_columns,
+    )
     return {
         "schema_version": 6,
         "rows": int(row_count),
@@ -1061,6 +1246,7 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
         "identifier_columns": sorted(identifier_columns),
         "binary_targets": binary_targets,
         "automl": automl,
+        "analysis_plan": analysis_plan,
         "columns": columns,
         "observations": observations,
         "insights": insights,
