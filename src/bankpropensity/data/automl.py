@@ -200,6 +200,18 @@ def _leakage_suspects(frame: pd.DataFrame, target_column: str) -> list[dict[str,
     return suspects[:12]
 
 
+def _numeric_values(series: pd.Series) -> pd.Series:
+    """Parse ordinary numeric text such as currency and percentages for task detection."""
+    cleaned = (
+        series.astype("string")
+        .str.strip()
+        .str.replace(r"^[£$€₹]\s*", "", regex=True)
+        .str.replace(",", "", regex=False)
+        .str.replace("%", "", regex=False)
+    )
+    return pd.to_numeric(cleaned, errors="coerce")
+
+
 def detect_target_leakage(frame: pd.DataFrame, target_column: str) -> list[dict[str, Any]]:
     """Return evidence-based leakage warnings for a selected target."""
     if target_column not in frame.columns:
@@ -283,7 +295,9 @@ def build_automl_assessment(
             candidates.append(candidate)
             multiclass_candidates.append(candidate)
 
-        if pd.api.types.is_numeric_dtype(series.dtype) and unique_count >= 10:
+        numeric_target = _numeric_values(series)
+        numeric_unique_count = int(numeric_target.nunique(dropna=True))
+        if numeric_target.notna().all() and numeric_unique_count >= 10:
             name_score = _target_name_score(name, "regression")
             candidate = {
                 "name": name,
@@ -301,7 +315,7 @@ def build_automl_assessment(
                 "classes": [],
                 "minority_pct": None,
                 "reason": (
-                    f"Numeric field with {unique_count:,} distinct values; "
+                    f"Numeric field with {numeric_unique_count:,} distinct values; "
                     + (
                         "its name suggests a continuous outcome."
                         if name_score
