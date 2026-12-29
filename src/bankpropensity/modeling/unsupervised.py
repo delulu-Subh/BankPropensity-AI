@@ -282,7 +282,7 @@ def _safe_excel_value(value: Any) -> Any:
     if isinstance(value, str):
         # Remove XML 1.0 control characters before openpyxl serializes the cell.
         value = re.sub(r"[\x00-\x08\x0B\x0C\x0E-\x1F]", "", value)
-        if value.lstrip(" \\t\\r\\n").startswith(("=", "+", "-", "@")):
+        if value.lstrip(" \t\r\n").startswith(("=", "+", "-", "@")):
             return "'" + value
     if hasattr(value, "to_pydatetime"):
         return value.to_pydatetime()
@@ -418,7 +418,7 @@ def run_unsupervised_analysis(
     }
 
     if method == "kmeans":
-        evaluation_indices = _sample_indices(len(matrix), MAX_AUTO_CLUSTER_SAMPLE)
+        evaluation_indices = _sample_indices(matrix.shape[0], MAX_AUTO_CLUSTER_SAMPLE)
         evaluation_matrix = matrix[evaluation_indices]
         silhouette_by_k: dict[int, float] = {}
         chosen_k = int(cluster_count) if cluster_count is not None else None
@@ -455,7 +455,7 @@ def run_unsupervised_analysis(
             random_state=RANDOM_STATE,
             n_init=3,
             max_iter=100,
-            batch_size=min(2_048, len(matrix)),
+            batch_size=min(2_048, matrix.shape[0]),
             reassignment_ratio=0.01,
         )
         labels = model.fit_predict(matrix).astype(int)
@@ -523,7 +523,7 @@ def run_unsupervised_analysis(
     else:
         model = IsolationForest(
             n_estimators=150,
-            max_samples=min(256, len(matrix)),
+            max_samples=min(256, matrix.shape[0]),
             contamination=float(contamination),
             random_state=RANDOM_STATE,
             n_jobs=-1,
