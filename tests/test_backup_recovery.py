@@ -274,3 +274,81 @@ def test_pg_restore_preserves_object_owners_and_acl_metadata(tmp_path, monkeypat
     assert "--no-acl" not in captured["command"]
     assert "--single-transaction" in captured["command"]
     assert captured["environment"]["PGSSLMODE"] == "verify-full"
+
+
+def test_restore_rejects_symlinked_parent_without_creating_directories_through_it(
+    tmp_path, monkeypatch
+):
+    import hashlib
+    import json
+    import shutil
+
+    from bankpropensity import backup as backup_module
+
+    ca = tmp_path / "ca.crt"
+    ca.write_text("synthetic CA", encoding="ascii")
+    dsn = (
+        "postgresql://restore_admin:password@db.example.test/bankpropensity"
+        f"?sslmode=verify-full&sslrootcert={ca}"
+    )
+
+    # Build a valid outer backup container. Decryption is stubbed because this test
+    # specifically exercises filesystem target validation before restore publication.
+    dump = tmp_path / "database.dump"
+    dump.write_bytes(b"synthetic database dump")
+    artifacts = tmp_path / "artifacts.tar.gz"
+    with tarfile.open(artifacts, "w:gz") as archive:
+        directory = tarfile.TarInfo("instance")
+        directory.type = tarfile.DIRTYPE
+        archive.addfile(directory)
+        payload = tarfile.TarInfo("instance/model.bin")
+        payload.size = len(b"model")
+        import io
+        archive.addfile(payload, io.BytesIO(b"model"))
+
+    manifest = {
+        "format_version": 1,
+        "backup_id": "test-backup",
+        "database_name": "bankpropensity",
+        "instance_file_count": 1,
+        "database_dump_sha256": hashlib.sha256(dump.read_bytes()).hexdigest(),
+        "artifacts_sha256": hashlib.sha256(artifacts.read_bytes()).hexdigest(),
+    }
+    manifest_file = tmp_path / "manifest.json"
+    manifest_file.write_text(json.dumps(manifest), encoding="utf-8")
+    container = tmp_path / "backup.tar"
+    with tarfile.open(container, "w") as archive:
+        archive.add(manifest_file, arcname="manifest.json")
+        archive.add(dump, arcname="database.dump")
+        archive.add(artifacts, arcname="artifacts.tar.gz")
+
+    monkeypatch.setattr(
+        backup_module,
+        "_atomic_decrypt_file",
+        lambda source, destination, _key: shutil.copyfile(source, destination),
+    )
+    database_restore_called = False
+
+    def restore_database(*_args, **_kwargs):
+        nonlocal database_restore_called
+        database_restore_called = True
+
+    monkeypatch.setattr(backup_module, "_run_pg_restore", restore_database)
+
+    real_parent = tmp_path / "real-storage"
+    real_parent.mkdir()
+    symlink_parent = tmp_path / "linked-storage"
+    symlink_parent.symlink_to(real_parent, target_is_directory=True)
+    target = symlink_parent / "new-parent" / "restore-target"
+
+    with pytest.raises(BackupError, match="symlinked parent"):
+        backup_module.restore_encrypted_backup(
+            backup_file=container,
+            dsn=dsn,
+            target_instance=target,
+            confirmed_database="bankpropensity",
+            encryption_secret=SECRET,
+        )
+
+    assert not (real_parent / "new-parent").exists()
+    assert not database_restore_called
