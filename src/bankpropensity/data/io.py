@@ -517,7 +517,7 @@ def _read_parquet_bounded(source: str | Path | BinaryIO) -> pd.DataFrame:
         import pyarrow.parquet as parquet
     except ImportError as exc:
         raise DatasetReadError(
-            "Parquet support is optional. Install the optional 'parquet' extra with "
+            "Parquet support is optional. Install the optional parquet extra with "
             "'pip install bankpropensity-ai[parquet]' and retry."
         ) from exc
     _reset_source(source)
