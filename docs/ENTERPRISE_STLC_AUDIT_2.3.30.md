@@ -4,7 +4,7 @@ Reviewed baseline: public main commit 13df9b9721a0f08641a9baeb92cc1d1831ceb94d (
 Review branch: qa/enterprise-stlc-2.3.30.
 Stack: Python 3.10–3.12, Flask/Jinja, HTML/CSS/JavaScript, Pandas, NumPy, SciPy, scikit-learn, Joblib, SQLite/PostgreSQL, Redis/Valkey, ReportLab, openpyxl, Gunicorn, Docker/Compose, GitHub Actions, pytest, Ruff and Playwright Chromium.
 
-**Audit decision: NOT APPROVED for production release** until the open P1 infrastructure/recovery gates are closed and the fixed Compose contract passes CI.
+**Audit decision: NOT APPROVED for production release** until the open P1 infrastructure/recovery gates are closed and the latest branch CI passes.
 
 This is a source-code, CI-configuration and deployment-specification audit. It is not a third-party penetration test, live DAST scan, production backup restore or measured capacity test. Findings distinguish observed defects from limitations and unexecuted scenarios.
 
@@ -23,7 +23,7 @@ This is a source-code, CI-configuration and deployment-specification audit. It i
 | DEP-001 | Production Compose omitted the mandatory storage-encryption key from both web and worker environments. Both processes require it in production; startup would fail rather than run without encrypted storage. | docker-compose.yml; web.create_app; worker.build_worker_dependencies | Fixed on this branch; resolved-config contract test added. |
 | DEP-002 | Compose worker used /tmp/bp-worker-heartbeat while web readiness checks the web-configured heartbeat under BANKPROPENSITY_INSTANCE. The worker's own healthcheck could pass while web readiness returned 503. | docker-compose.yml; worker_health.heartbeat_path; web.readiness | Fixed on this branch; both services now use the same path and named volume. |
 | OPS-001 | Render Free uses SQLite and an ephemeral filesystem with guest access and in-memory rate limiting. It is a demonstration environment, not durable production hosting. | render.yaml; deploy/render_free_demo.sh; README.md; Render service configuration | Open. Do not process real customer data or approve production release on this service. |
-| OPS-002 | No verified encrypted off-site backup, restore drill, RPO/RTO evidence or object-storage durability contract was found. Local filesystem storage is explicitly single-node. | storage.py; DEPLOYMENT.md; docker-compose.yml | Open. A restore must be evidenced before production approval. |
+| OPS-002 | No completed encrypted off-site backup, restore drill, RPO/RTO evidence or object-storage durability contract is available. Local filesystem storage is explicitly single-node. | storage.py; DEPLOYMENT.md; scripts/backup_production.py; scripts/restore_production.py | Backup/restore tooling added on this branch; actual bucket configuration and successful isolated restore remain open. |
 
 ## Phase 1 — Functional flows and edge-case matrix
 
@@ -56,7 +56,7 @@ The application also supports target-free clustering/anomaly analysis and foreca
 | F-19 | Guest workspace | Guest uses bounded demo workspace | PostgreSQL guest mode denied; creation budget exceeded | Cookie clearing, same IP, concurrent expiry/activity refresh, queued jobs during expiry |
 | F-20 | Deployment/startup | Web and worker use distinct restricted roles and shared files | Missing TLS CA, weak role, missing secret or wrong backend stops startup | Wrong hostname cert, expired CA, pool exhaustion, deployment restart, key mismatch |
 
-### Five highest-risk executable regression tests already present
+### High-risk executable regression tests
 
 These are real pytest tests, not pseudocode:
 
@@ -72,21 +72,21 @@ Run from repository root:
 
     python -m pip install -e ".[dev]"
     python -m pytest -q tests/test_release_gate_additions.py tests/test_security_remediation.py tests/test_runtime_hardening.py
-    python -m pytest -q tests/test_deployment_contracts.py
+    python -m pytest -q tests/test_deployment_contracts.py tests/test_backup_recovery.py tests/test_adversarial_release.py
     python -m ruff check src tests scripts
 
-The new deployment-contract suite rejects the two previous Compose defects, shared web/worker DB login and non-shared artifact volume.
+The deployment-contract suite rejects missing/mismatched secrets, heartbeat path drift, identical PostgreSQL DSNs, the same PostgreSQL login under different DSNs, missing role identities and non-shared artifact volumes. New adversarial tests also verify Tenant B cannot access Tenant A model, job, API or export IDs, and race identical/conflicting idempotency submissions and concurrent worker claims.
 
 ## Phase 2 — OWASP Top 10 security audit
 
 | Category | Source assessment | Exploit-oriented verification | Severity / disposition |
 |---|---|---|---|
-| A01 Broken Access Control | Resource lookups are organization-scoped; server-side role permissions and PostgreSQL forced RLS are implemented. | Create Tenant A resources, authenticate as Tenant B and replay IDs across detail/report/delete/train/predict/job/cancel/export/API routes. Assert 404/403 and unchanged Tenant A rows. | P1 test breadth remains open; dataset IDOR and viewer checks exist. |
+| A01 Broken Access Control | Resource lookups are organization-scoped; server-side role permissions and PostgreSQL forced RLS are implemented. | Tenant A dataset/model/job/export IDs are replayed from Tenant B across detail, predict, delete, job status/cancel, export and API routes. Assert 404 and unchanged Tenant A rows. | Dataset/model/job/export route coverage now exists in SQLite regression tests; full PostgreSQL RLS matrix remains open. |
 | A02 Cryptographic Failures | Passwords use scrypt; storage uses AES-GCM; model manifests are signed; production PostgreSQL uses verify-full TLS and Redis uses rediss certificate/hostname checks. | Wrong encryption key, wrong CA, hostname mismatch, modified ciphertext, altered manifest, key loss and restore. | P1 Compose key omission fixed on branch; key rotation/backup recovery open. |
 | A03 Injection | SQL values are parameterized; CSV/XLSX readers bound structure and size; Jinja autoescaping and restrictive CSP are configured. | SQLi strings in IDs/sort/pagination/upload values; stored/reflected XSS in filenames/labels; CSV formula payloads; workbook formula payloads; unsafe shell invocation. | No confirmed injection vulnerability in inspected paths; automated payload coverage incomplete. |
 | A04 Insecure Design | Ambiguous targets/forecast aggregation require review; guest creation and uploads have budgets; job queue uses idempotency/outbox. | Conflicting targets, ambiguous measure aggregation, unsupported modalities, target leakage and mass assignment of organization/user IDs. | P2: define formal ML governance, data retention and human review policy. |
 | A05 Security Misconfiguration | Security headers, secure cookies, HSTS, trusted-proxy hop configuration and production fail-closed startup exist. | Resolve Compose config; remove required keys; substitute heartbeat path; set wrong proxy count; boot with weak roles. | P1 DEP-001/002 fixed in branch; CI contract added. |
-| A06 Vulnerable Components | CI audits production dependencies. SECURITY.md documents a temporary Pillow 13.0.0 exception for CVE-2026-137940. | Audit exact resolved production tree; confirm reachability after dependency changes; fail when a patched release is available but ignored version remains. | P2: documented exception is not a patched dependency. Reassess if image processing is introduced. |
+| A06 Vulnerable Components | CI audits production dependencies. SECURITY.md documents a narrow Pillow 13.0.0 exception for CVE-2026-137940. | Audit exact resolved production tree; confirm reachability after dependency changes; remove the exception when upstream ships a fixed release. | P2: upstream GitHub Advisory currently lists patched versions as none; application accepts CSV/XLSX only and does not invoke ImageMath. This is a risk exception, not a fix. |
 | A07 Identification & Authentication | Password minimum 12; login limits 10/min and 40/hour; production cookie is secure; login rotates session/CSRF token; session version checked per request. | Brute force by account/IP; unknown-user timing; fixation; old session replay after password change/logout; cookie flags; malformed next URL. | No JWT used; JWT-specific flaws do not apply. P2: enterprise SSO/MFA and recovery flows are not in scope. |
 | A08 Software & Data Integrity | Model files are integrity-checked before joblib deserialization; job and outbox share a transaction; migrations use checksums. | Tamper model bytes/manifest/tenant ID; replay upload/job; alter applied migration; fail between artifact publish and DB commit. | P2: systematic crash-injection coverage remains open. |
 | A09 Logging & Monitoring | Request IDs, structured logs, audit events, metrics and recursive secret redaction exist. | Inject fake secrets in nested values and tracebacks; verify no password, token, DSN or customer row is logged. Test alert delivery and audit retention. | P2: SIEM retention, alert routing and incident drills not evidenced. |
@@ -136,7 +136,9 @@ Routes/API surfaces include login/logout; dataset upload/detail/delete/report; t
 
 The database layer opens transactions, sets transaction-local PostgreSQL tenant/user context, uses RLS, rolls back on exceptions and bounds PostgreSQL pool size/timeouts. Jobs use a transactional outbox, idempotency fingerprint and worker lease/heartbeat.
 
-Required additional adversarial tests:
+SQLite concurrency regressions now prove that 10 parallel identical idempotency submissions create one job/outbox, conflicting reuse permits only one payload to win, and 12 concurrent workers claim 12 distinct jobs. These do not replace PostgreSQL concurrency tests.
+
+Remaining adversarial tests:
 
 1. Fail after metadata write but before audit/outbox write; assert rollback and no partial row.
 2. Simulate disconnect after COMMIT is sent; query DB before deleting filesystem artifact.
@@ -187,7 +189,7 @@ Run against isolated staging with synthetic data and dedicated test accounts. Ne
 
 ### Frontend/browser resiliency
 
-CI currently exercises Chromium upload/profile/delete; this is not cross-browser or accessibility certification.
+CI now exercises Chromium, Firefox and WebKit upload/profile/delete. It is not accessibility certification or a complete responsive/mobile matrix.
 
 - Chromium, Firefox and WebKit: login, expiry, upload, job polling, prediction, export and delete.
 - Slow 3G: 400 ms RTT/constrained bandwidth; test upload errors, CSRF expiry and retries.
@@ -198,7 +200,7 @@ CI currently exercises Chromium upload/profile/delete; this is not cross-browser
 
 ### Performance tooling caveat
 
-performance/k6_readiness_gate.js measures only readiness latency. It is not an authenticated upload/ML benchmark. Do not derive a capacity figure from it.
+performance/k6_readiness_gate.js measures only readiness. performance/k6_authenticated_baseline.js adds authenticated dashboard/list/API read traffic with login rate-limit-safe per-VU sessions; it still does not measure upload, AutoML, scoring or export throughput. Do not derive full application capacity from either script.
 
 ## Phase 5 — Executable tests and release gate
 
@@ -225,11 +227,11 @@ The Compose checker verifies same signing/encryption secrets, distinct web/worke
 
 - [ ] Run resolved Compose contract in CI and verify both services start with the storage-encryption key and shared volume.
 - [ ] Provision durable production database and artifact storage; do not use Render Free SQLite/ephemeral filesystem.
-- [ ] Configure encrypted off-site PostgreSQL and artifact backups.
-- [ ] Restore into an empty environment, including storage/signing keys; record RPO/RTO and checksums.
+- [ ] Configure the S3 bucket, KMS, versioning, retention/Object Lock and IAM policy; execute scripts/backup_production.py with services quiesced.
+- [ ] Restore with scripts/restore_production.py into a separate empty database/instance; verify models/files/keys and record RPO/RTO and checksums.
 - [ ] Run authenticated load and worker-chaos tests in staging.
 - [ ] Complete PostgreSQL cross-tenant negative tests over tenant tables and race/rollback scenarios.
-- [ ] Add Firefox/WebKit and accessibility checks.
+- [ ] Complete accessibility, responsive mobile and slow/offline network checks.
 
 ### Major improvements
 
@@ -237,7 +239,7 @@ The Compose checker verifies same signing/encryption secrets, distinct web/worke
 - [ ] Add enterprise SSO/MFA, password reset/recovery and account lifecycle integration if required.
 - [ ] Add SIEM/alert integration, retention, secret rotation drill and incident response exercise.
 - [ ] Add machine-readable API schemas and compatibility tests for API v1.
-- [ ] Add authenticated k6 workflows for upload → profile → job status → scoring/export.
+- [ ] Extend the authenticated k6 read baseline to upload → profile → job status → scoring/export after a safe cleanup strategy is defined.
 - [ ] Establish ML model registry/lineage/drift governance before regulated decisioning use.
 
 **Final assessment:** the codebase has a strong baseline in authentication, tenant-scoped access, bounded ingestion, model artifact integrity, job idempotency and PostgreSQL role separation. The Compose defects and missing production durability/recovery evidence still prevent Tier-1 production sign-off. This report does not certify the application as penetration-tested or enterprise-compliant.
