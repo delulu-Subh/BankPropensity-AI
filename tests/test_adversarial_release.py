@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import pathlib
 import uuid
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from concurrent.futures import ThreadPoolExecutor
@@ -16,8 +17,11 @@ from bankpropensity.auth import create_organization, provision_user
 from bankpropensity.db import utcnow_iso
 from bankpropensity.jobs import (
     IdempotencyConflictError,
+    JobLeaseLostError,
+    _execute_job_inner,
     claim_next_job,
     enqueue_job,
+    reclaim_stale_jobs,
 )
 from bankpropensity.web import create_app
 
@@ -306,3 +310,81 @@ def test_enqueue_job_rolls_back_job_outbox_and_idempotency_on_audit_failure(
             "WHERE organization_id = ? AND idempotency_key = ?",
             (organization["id"], "rollback-audit-failure-001"),
         ) == 0
+
+
+def test_expired_worker_cannot_overwrite_reclaimed_jobs_terminal_state(
+    tmp_path, monkeypatch
+):
+    """A's delayed completion must not overwrite the lease now owned by B."""
+    import bankpropensity.jobs as jobs_module
+
+    _app, db, org, user, _dataset_id = _workspace(tmp_path)
+    queued = enqueue_job(
+        db,
+        organization_id=org["id"],
+        requested_by=user["id"],
+        kind="report_pdf",
+        model_run_id=uuid.uuid4().hex,
+        payload={},
+    )
+    worker_a = claim_next_job(db, worker_id="worker-A")
+    assert worker_a is not None
+    assert worker_a["id"] == queued["id"]
+
+    class FakeStore:
+        def __init__(self):
+            self.saved_exports = set()
+            self.deleted_exports = []
+
+        def load_model(self, *_args, **_kwargs):
+            return {"model": "placeholder"}
+
+        def model_metadata(self, *_args, **_kwargs):
+            return {"report": "placeholder"}
+
+        def save_export(self, export_id, extension, _data):
+            self.saved_exports.add((export_id, extension))
+
+        def delete_export_file(self, export_id, extension):
+            self.deleted_exports.append((export_id, extension))
+            self.saved_exports.discard((export_id, extension))
+
+    store = FakeStore()
+    worker_b_claims = []
+
+    def delayed_report(_metadata, _bundle):
+        # Simulate A being paused long enough for its lease to expire. B reclaims
+        # the same job while A is still executing its report generation.
+        stale = (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat()
+        with db.transaction(org_id=org["id"], immediate=True) as session:
+            session.execute(
+                "UPDATE jobs SET heartbeat_at = ? WHERE organization_id = ? AND id = ?",
+                (stale, org["id"], queued["id"]),
+            )
+        assert reclaim_stale_jobs(db, stale_seconds=1) == 1
+        worker_b = claim_next_job(db, worker_id="worker-B")
+        assert worker_b is not None
+        assert worker_b["id"] == queued["id"]
+        worker_b_claims.append(worker_b)
+        return b"late report from worker A"
+
+    monkeypatch.setattr(jobs_module, "build_decision_report", delayed_report)
+
+    result = _execute_job_inner(db, store, worker_a)
+
+    assert result == {"status": "lease_lost"}
+    assert worker_b_claims[0]["worker_id"] == "worker-B"
+    assert len(store.deleted_exports) == 1
+    assert store.saved_exports == set()
+
+    with db.transaction(org_id=org["id"]) as session:
+        current = session.fetchone(
+            "SELECT status, worker_id, progress, result, error_code "
+            "FROM jobs WHERE organization_id = ? AND id = ?",
+            (org["id"], queued["id"]),
+        )
+    assert current["status"] == "running"
+    assert current["worker_id"] == "worker-B"
+    assert current["progress"] == 20
+    assert json.loads(current["result"] or "{}") == {}
+    assert current["error_code"] is None
