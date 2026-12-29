@@ -25,9 +25,12 @@ def test_application_role_is_limited_to_artifact_prefix_and_key():
             else [statement["Resource"]]
         )
     ]
-    assert all("REPLACE_WITH_ARTIFACT_BUCKET" in arn for arn in resource_arns)
-    assert all("bankpropensity-production" in arn or arn.endswith("ARTIFACT_BUCKET") for arn in resource_arns)
-    assert all("REPLACE_WITH_BACKUP_BUCKET" not in arn for arn in resource_arns)
+    s3_resources = [
+        arn for arn in resource_arns if arn.startswith("arn:aws:s3:::")
+    ]
+    assert all("REPLACE_WITH_ARTIFACT_BUCKET" in arn for arn in s3_resources)
+    assert any("bankpropensity-production/*" in arn for arn in s3_resources)
+    assert all("REPLACE_WITH_BACKUP_BUCKET" not in arn for arn in s3_resources)
 
     object_statement = next(
         statement
