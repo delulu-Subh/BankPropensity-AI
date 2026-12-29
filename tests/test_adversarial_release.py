@@ -352,6 +352,7 @@ def test_expired_worker_cannot_overwrite_reclaimed_jobs_terminal_state(
 
     store = FakeStore()
     worker_b_claims = []
+    heartbeat_snapshot = []
 
     def delayed_report(_metadata, _bundle):
         # Simulate A being paused long enough for its lease to expire. B reclaims
@@ -370,11 +371,11 @@ def test_expired_worker_cannot_overwrite_reclaimed_jobs_terminal_state(
         assert worker_b["id"] == queued["id"]
         worker_b_claims.append(worker_b)
 
-        stable_heartbeat = utcnow_iso()
+        heartbeat_snapshot.append(utcnow_iso())
         with db.transaction(org_id=org["id"], immediate=True) as session:
             session.execute(
                 "UPDATE jobs SET heartbeat_at = ? WHERE organization_id = ? AND id = ?",
-                (stable_heartbeat, org["id"], queued["id"]),
+                (heartbeat_snapshot[0], org["id"], queued["id"]),
             )
 
         class OneHeartbeat:
@@ -424,7 +425,7 @@ def test_expired_worker_cannot_overwrite_reclaimed_jobs_terminal_state(
     assert current["status"] == "running"
     assert current["worker_id"] == "worker-A"
     assert current["attempt_count"] == worker_b_claims[0]["attempt_count"]
-    assert current["heartbeat_at"] == stable_heartbeat
+    assert current["heartbeat_at"] == heartbeat_snapshot[0]
     assert current["progress"] == 20
     assert json.loads(current["result"] or "{}") == {}
     assert current["error_code"] is None
