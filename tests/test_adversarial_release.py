@@ -17,7 +17,9 @@ from bankpropensity.auth import create_organization, provision_user
 from bankpropensity.db import utcnow_iso
 from bankpropensity.jobs import (
     IdempotencyConflictError,
+    JobLeaseLostError,
     _execute_job_inner,
+    _update_job_progress,
     claim_next_job,
     enqueue_job,
     reclaim_stale_jobs,
@@ -361,10 +363,46 @@ def test_expired_worker_cannot_overwrite_reclaimed_jobs_terminal_state(
                 (stale, org["id"], queued["id"]),
             )
         assert reclaim_stale_jobs(db, stale_seconds=1) == 1
-        worker_b = claim_next_job(db, worker_id="worker-B")
+        # Deliberately reuse A's identifier: the attempt generation, not the
+        # process label, must distinguish the old and reclaimed leases.
+        worker_b = claim_next_job(db, worker_id="worker-A")
         assert worker_b is not None
         assert worker_b["id"] == queued["id"]
         worker_b_claims.append(worker_b)
+
+        stable_heartbeat = utcnow_iso()
+        with db.transaction(org_id=org["id"], immediate=True) as session:
+            session.execute(
+                "UPDATE jobs SET heartbeat_at = ? WHERE organization_id = ? AND id = ?",
+                (stable_heartbeat, org["id"], queued["id"]),
+            )
+
+        class OneHeartbeat:
+            calls = 0
+
+            def wait(self, _interval):
+                self.calls += 1
+                return self.calls > 1
+
+        monkeypatch.setattr(jobs_module, "write_worker_heartbeat", lambda: None)
+        jobs_module._heartbeat_loop(
+            db,
+            organization_id=org["id"],
+            job_id=queued["id"],
+            worker_id="worker-A",
+            attempt_count=int(worker_a["attempt_count"]),
+            stop_event=OneHeartbeat(),
+        )
+        with pytest.raises(JobLeaseLostError):
+            _update_job_progress(
+                db,
+                organization_id=org["id"],
+                job_id=queued["id"],
+                worker_id="worker-A",
+                attempt_count=int(worker_a["attempt_count"]),
+                progress=99,
+            )
+
         return b"late report from worker A"
 
     monkeypatch.setattr(jobs_module, "build_decision_report", delayed_report)
@@ -372,18 +410,21 @@ def test_expired_worker_cannot_overwrite_reclaimed_jobs_terminal_state(
     result = _execute_job_inner(db, store, worker_a)
 
     assert result == {"status": "lease_lost"}
-    assert worker_b_claims[0]["worker_id"] == "worker-B"
+    assert worker_b_claims[0]["worker_id"] == "worker-A"
+    assert worker_b_claims[0]["attempt_count"] == worker_a["attempt_count"] + 1
     assert len(store.deleted_exports) == 1
     assert store.saved_exports == set()
 
     with db.transaction(org_id=org["id"]) as session:
         current = session.fetchone(
-            "SELECT status, worker_id, progress, result, error_code "
+            "SELECT status, worker_id, attempt_count, heartbeat_at, progress, result, error_code "
             "FROM jobs WHERE organization_id = ? AND id = ?",
             (org["id"], queued["id"]),
         )
     assert current["status"] == "running"
-    assert current["worker_id"] == "worker-B"
+    assert current["worker_id"] == "worker-A"
+    assert current["attempt_count"] == worker_b_claims[0]["attempt_count"]
+    assert current["heartbeat_at"] == stable_heartbeat
     assert current["progress"] == 20
     assert json.loads(current["result"] or "{}") == {}
     assert current["error_code"] is None
