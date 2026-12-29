@@ -51,7 +51,14 @@ def _json_value(value: Any) -> Any:
 
 def _finite_numeric(series: pd.Series) -> pd.Series:
     """Coerce a series to finite numeric values without mutating the source."""
-    numeric = pd.to_numeric(series, errors="coerce")
+    source = (
+        series.astype("string")
+        .str.strip()
+        .str.replace(r"^[£$€₹]\s*", "", regex=True)
+        .str.replace(",", "", regex=False)
+        .str.replace("%", "", regex=False)
+    )
+    numeric = pd.to_numeric(source, errors="coerce")
     return numeric.replace([np.inf, -np.inf], np.nan).dropna()
 
 
