@@ -115,7 +115,7 @@ def test_postgres_tenant_rls_and_worker_role_separation():
         updated_ip_rows = admin.execute(
             "UPDATE public.audit_events "
             "SET source_ip_hash = encode(public.digest("
-            "convert_to(source_ip::text, 'UTF8'), 'sha256'), 'hex'), source_ip = NULL "
+            "convert_to(host(source_ip), 'UTF8'), 'sha256'), 'hex'), source_ip = NULL "
             "WHERE source_ip IS NOT NULL RETURNING id"
         ).fetchall()
         admin.execute("ALTER TABLE public.audit_events FORCE ROW LEVEL SECURITY")
