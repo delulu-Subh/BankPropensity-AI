@@ -22,7 +22,37 @@ def _assert_responsive_layout(page, phase: str) -> None:
             arg=width,
             timeout=1500,
         )
-        page.wait_for_timeout(260)
+        page.evaluate(
+            """() => {
+              for (const animation of document.getAnimations({subtree: true})) {
+                try {
+                  animation.finish();
+                } catch (error) {
+                  animation.cancel();
+                }
+              }
+            }"""
+        )
+        page.wait_for_function(
+            """(expectedWidth) => {
+              const main = document.querySelector(".app-main.has-sidebar");
+              const content = document.querySelector(".app-content.container");
+              if (main) {
+                const margin = Number.parseFloat(getComputedStyle(main).marginLeft);
+                const expected = expectedWidth <= 900
+                  ? 0
+                  : expectedWidth <= 1120 ? 228 : 254;
+                if (Math.abs(margin - expected) > 1) return false;
+              }
+              if (content && expectedWidth <= 680) {
+                const padding = Number.parseFloat(getComputedStyle(content).paddingLeft);
+                if (Math.abs(padding - 15) > 1) return false;
+              }
+              return true;
+            }""",
+            arg=width,
+            timeout=2500,
+        )
         dimensions = page.evaluate(
             """() => {
               const client = document.documentElement.clientWidth;
