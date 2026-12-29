@@ -4,6 +4,7 @@ from __future__ import annotations
 
 # isort: skip_file
 import tarfile
+from types import SimpleNamespace
 
 import pytest
 
@@ -11,6 +12,8 @@ from bankpropensity.backup import (
     BackupError,
     _atomic_decrypt_file,
     _atomic_encrypt_file,
+    _run_pg_dump,
+    _run_pg_restore,
     _extract_artifacts,
     _safe_member_path,
     derive_backup_key,
@@ -172,3 +175,60 @@ def test_restore_removes_only_its_own_partial_artifacts_when_database_restore_fa
         )
 
     assert not target.exists()
+
+
+
+def test_pg_dump_preserves_object_owners_and_acl_metadata(tmp_path, monkeypatch):
+    from bankpropensity import backup as backup_module
+
+    ca = tmp_path / "ca.crt"
+    ca.write_text("synthetic CA", encoding="ascii")
+    captured = {}
+
+    def fake_run(command, **kwargs):
+        captured["command"] = command
+        captured["environment"] = kwargs["env"]
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(backup_module.shutil, "which", lambda _name: "/usr/bin/pg_dump")
+    monkeypatch.setattr(backup_module.subprocess, "run", fake_run)
+    dsn = (
+        "postgresql://backup_admin:password@db.example.test/bankpropensity"
+        f"?sslmode=verify-full&sslrootcert={ca}"
+    )
+
+    database = _run_pg_dump(dsn, tmp_path / "database.dump")
+
+    assert database == "bankpropensity"
+    assert "--no-owner" not in captured["command"]
+    assert "--no-acl" not in captured["command"]
+    assert captured["environment"]["PGSSLMODE"] == "verify-full"
+
+
+def test_pg_restore_preserves_object_owners_and_acl_metadata(tmp_path, monkeypatch):
+    from bankpropensity import backup as backup_module
+
+    ca = tmp_path / "ca.crt"
+    ca.write_text("synthetic CA", encoding="ascii")
+    dump = tmp_path / "database.dump"
+    dump.write_bytes(b"test database dump")
+    captured = {}
+
+    def fake_run(command, **kwargs):
+        captured["command"] = command
+        captured["environment"] = kwargs["env"]
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(backup_module.shutil, "which", lambda _name: "/usr/bin/pg_restore")
+    monkeypatch.setattr(backup_module.subprocess, "run", fake_run)
+    dsn = (
+        "postgresql://restore_admin:password@db.example.test/bankpropensity"
+        f"?sslmode=verify-full&sslrootcert={ca}"
+    )
+
+    _run_pg_restore(dsn, dump, "bankpropensity")
+
+    assert "--no-owner" not in captured["command"]
+    assert "--no-acl" not in captured["command"]
+    assert "--single-transaction" in captured["command"]
+    assert captured["environment"]["PGSSLMODE"] == "verify-full"
