@@ -476,7 +476,7 @@ def test_training_keeps_bank_campaign_month_as_categorical():
         "subscribed",
         "yes",
         scratch_epochs=200,
-        rf_estimators=10,
+        rf_estimators=25,
     )
 
     assert bundle["date_columns"] == []
