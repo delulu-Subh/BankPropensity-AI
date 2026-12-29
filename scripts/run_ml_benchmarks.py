@@ -59,7 +59,10 @@ def build_benchmark_suite() -> list[dict[str, Any]]:
         "target_column": "wine_class",
         "positive_label": None,
         "frame": multiclass,
-        "scope_note": "Bundled scikit-learn reference dataset; small benchmark, not a commercial deployment sample.",
+        "scope_note": (
+            "Bundled scikit-learn reference dataset; small benchmark, not a commercial "
+            "deployment sample."
+        ),
     })
 
     diabetes = load_diabetes(as_frame=True)
@@ -94,7 +97,10 @@ def build_benchmark_suite() -> list[dict[str, Any]]:
         "target_column": "outcome",
         "positive_label": "yes",
         "frame": imbalanced,
-        "scope_note": "Deterministic synthetic dataset with approximately 3% positive class; useful for regression comparisons, not external validity.",
+        "scope_note": (
+            "Deterministic synthetic dataset with approximately 3% positive class; useful "
+            "for regression comparisons, not external validity."
+        ),
     })
     return suite
 
@@ -204,13 +210,28 @@ def run_benchmarks(
             "scratch_epochs": int(scratch_epochs),
             "rf_estimators": int(rf_estimators),
             "max_fit_rows": int(max_fit_rows),
-            "selection_rule": "Each trial selects its champion on validation metrics; the final test partition is used only for evaluation.",
+            "selection_rule": (
+                "Each trial selects its champion on validation metrics; the final test "
+                "partition is used only for evaluation."
+            ),
         },
         "limitations": [
-            "These small bundled and synthetic datasets are regression benchmarks, not evidence of generalization to arbitrary customer datasets.",
-            "Wall-clock times depend on runner hardware, software versions and concurrent load; they are not a production service-level objective.",
-            "Metrics are aggregated across fixed-seed holdout trials, not a substitute for external validation or nested cross-validation.",
-            "The synthetic imbalanced dataset is generated with a fixed seed and is not a real-world population.",
+            (
+                "These small bundled and synthetic datasets are regression benchmarks, not "
+                "evidence of generalization to arbitrary customer datasets."
+            ),
+            (
+                "Wall-clock times depend on runner hardware, software versions and concurrent "
+                "load; they are not a production service-level objective."
+            ),
+            (
+                "Metrics are aggregated across fixed-seed holdout trials, not a substitute "
+                "for external validation or nested cross-validation."
+            ),
+            (
+                "The synthetic imbalanced dataset is generated with a fixed seed and is not "
+                "a real-world population."
+            ),
         ],
         "datasets": dataset_results,
     }

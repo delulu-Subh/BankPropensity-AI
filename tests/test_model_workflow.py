@@ -653,7 +653,10 @@ def test_model_card_discloses_validation_design_and_non_causal_limitations():
     card = bundle["model_card"]
     assert card["methodology"]["validation_strategy"] == "random"
     assert card["methodology"]["test_rows"] == bundle["split"]["test_rows"]
-    assert card["reproducibility"]["dataset_fingerprint_sha256"] == bundle["dataset_fingerprint"]["sha256"]
+    assert (
+        card["reproducibility"]["dataset_fingerprint_sha256"]
+        == bundle["dataset_fingerprint"]["sha256"]
+    )
     assert any("causal" in item.lower() for item in card["limitations"])
     assert card["lineage"]["parent_model_run_id"] is None
 
