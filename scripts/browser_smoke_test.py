@@ -10,6 +10,8 @@ from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
+from browser_accessibility import assert_axe_clean
+
 
 def _assert_responsive_layout(page, phase: str) -> None:
     """Check the rendered page does not create horizontal viewport overflow."""
@@ -250,6 +252,7 @@ def main() -> int:
         page.goto(base_url, wait_until="networkidle")
         if "BankPropensity AI" not in page.title():
             raise AssertionError("The application home page did not render.")
+        assert_axe_clean(page, "Public landing page")
 
         page.keyboard.press("Tab")
         skip_link_focused = page.locator(".skip-link").evaluate(
@@ -259,6 +262,7 @@ def main() -> int:
             raise AssertionError("The skip-to-main-content link is not first in keyboard order.")
 
         page.goto(f"{base_url}/datasets/upload", wait_until="networkidle")
+        assert_axe_clean(page, "Dataset upload page")
         _assert_upload_accessibility(page)
         page.set_viewport_size({"width": 1280, "height": 900})
         page.locator('input[type="file"][name="file"]').set_input_files(
@@ -276,6 +280,7 @@ def main() -> int:
 
         page.get_by_role("heading", name="browser-smoke.csv").wait_for()
         page.get_by_text("Column profile").wait_for()
+        assert_axe_clean(page, "Dataset profile page")
         _assert_responsive_layout(page, "Dataset profile")
         page.set_viewport_size({"width": 1280, "height": 900})
 
