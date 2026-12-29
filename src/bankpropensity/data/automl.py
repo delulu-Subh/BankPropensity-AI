@@ -55,6 +55,10 @@ _REGRESSION_TARGET_NAMES = {
     "price",
     "demand",
     "amount",
+    "balance",
+    "accountbalance",
+    "transactionamount",
+    "salesamount",
     "value",
     "targetvalue",
 }
@@ -252,7 +256,11 @@ def build_automl_assessment(
         unique_count = int(len(counts))
         target_rows = int(len(valid_labels))
         missing_target_rows = int(len(frame) - target_rows)
-        if 3 <= unique_count <= 12 and int(counts.min()) >= 10:
+        if (
+            not item.get("identifier_like")
+            and 3 <= unique_count <= 12
+            and int(counts.min()) >= 10
+        ):
             name_score = _target_name_score(name, "multiclass_classification")
             score = 35 + name_score + (5 if target_rows >= 500 else 0)
             candidate = {
