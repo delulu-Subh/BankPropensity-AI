@@ -338,7 +338,7 @@ def build_automl_assessment(
         numeric_text = (
             series.astype("string")
             .str.strip()
-            .str.replace(r"^[£$€₹]\\s*", "", regex=True)
+            .str.replace(r"^[£$€₹]\s*", "", regex=True)
             .str.replace(",", "", regex=False)
             .str.replace("%", "", regex=False)
         )
