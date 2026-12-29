@@ -17,7 +17,6 @@ from bankpropensity.auth import create_organization, provision_user
 from bankpropensity.db import utcnow_iso
 from bankpropensity.jobs import (
     IdempotencyConflictError,
-    JobLeaseLostError,
     _execute_job_inner,
     claim_next_job,
     enqueue_job,
