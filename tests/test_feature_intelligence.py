@@ -151,3 +151,40 @@ def test_user_can_override_identifier_exclusion_and_keep_domain_named_features()
     assert "default" in bundle["input_columns"]
     assert "duration" in bundle["input_columns"]
     assert bundle["excluded_user_columns"] == []
+
+
+def test_sensitive_attributes_are_excluded_by_default_but_can_be_explicitly_selected():
+    rows = 180
+    rng = np.random.default_rng(41)
+    frame = pd.DataFrame(
+        {
+            "age": rng.integers(18, 65, rows),
+            "gender": rng.choice(["female", "male"], rows),
+            "attendance": rng.uniform(40, 100, rows),
+            "department": rng.choice(["computing", "business", "science"], rows),
+            "graduated": np.where(rng.random(rows) > 0.5, "yes", "no"),
+        }
+    )
+
+    default_bundle = train_models(
+        frame,
+        "graduated",
+        "yes",
+        scratch_epochs=200,
+        rf_estimators=25,
+    )
+    assert "age" not in default_bundle["input_columns"]
+    assert "gender" not in default_bundle["input_columns"]
+    assert set(default_bundle["excluded_sensitive_columns"]) == {"age", "gender"}
+
+    selected_bundle = train_models(
+        frame,
+        "graduated",
+        "yes",
+        scratch_epochs=200,
+        rf_estimators=25,
+        include_columns=["age", "gender", "attendance", "department"],
+    )
+    assert "age" in selected_bundle["input_columns"]
+    assert "gender" in selected_bundle["input_columns"]
+    assert set(selected_bundle["included_sensitive_columns"]) == {"age", "gender"}
