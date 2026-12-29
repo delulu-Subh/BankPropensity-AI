@@ -13,6 +13,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any
+from collections.abc import Callable
 from urllib.parse import parse_qsl, unquote, urlsplit
 
 from cryptography.exceptions import InvalidTag
@@ -391,6 +392,26 @@ def _extract_artifacts(archive_path: Path, destination: Path) -> None:
         raise BackupError("Backup archive does not contain an instance artifact directory.")
 
 
+def _restore_artifacts_and_database(
+    *,
+    source_instance: Path,
+    target_instance: Path,
+    restore_database: Callable[[], None],
+) -> None:
+    """Publish a new artifact directory and roll it back only when this call created it."""
+    target_created_by_restore = False
+    try:
+        shutil.copytree(source_instance, target_instance)
+        target_created_by_restore = True
+        restore_database()
+    except Exception:
+        # copytree may fail because another process created target_instance after the
+        # caller checked it. Never remove a path unless this operation created it.
+        if target_created_by_restore:
+            shutil.rmtree(target_instance, ignore_errors=True)
+        raise
+
+
 def restore_encrypted_backup(
     *,
     backup_file: Path,
@@ -445,15 +466,11 @@ def restore_encrypted_backup(
         staging = workspace / "extracted"
         _extract_artifacts(extracted["artifacts.tar.gz"], staging)
         target.parent.mkdir(parents=True, exist_ok=True)
-        target_created_by_restore = False
-        try:
-            shutil.copytree(staging / "instance", target)
-            target_created_by_restore = True
-            _run_pg_restore(dsn, extracted["database.dump"], confirmed_database)
-        except Exception:
-            # Never remove a path that appeared after the initial non-existence check.
-            # In particular, copytree may fail because another process created it.
-            if target_created_by_restore:
-                shutil.rmtree(target, ignore_errors=True)
-            raise
+        _restore_artifacts_and_database(
+            source_instance=staging / "instance",
+            target_instance=target,
+            restore_database=lambda: _run_pg_restore(
+                dsn, extracted["database.dump"], confirmed_database
+            ),
+        )
     return manifest
