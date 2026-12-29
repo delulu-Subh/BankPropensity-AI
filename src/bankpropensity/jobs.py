@@ -429,7 +429,7 @@ def _update_job_progress(
             organization_id=organization_id,
             job_id=job_id,
             worker_id=worker_id,
-        attempt_count=attempt_count,
+            attempt_count=attempt_count,
         )
         if owned is None:
             raise JobLeaseLostError("This worker no longer owns the job lease.")
@@ -485,7 +485,7 @@ def _execute_job_inner(
                 organization_id=org_id,
                 job_id=job_id,
                 worker_id=worker_id,
-            attempt_count=attempt_count,
+                attempt_count=attempt_count,
             )
             if owned is None:
                 raise JobLeaseLostError("This worker no longer owns the job lease.")
@@ -504,7 +504,7 @@ def _execute_job_inner(
                     organization_id=org_id,
                     job_id=job_id,
                     worker_id=worker_id,
-                attempt_count=attempt_count,
+                    attempt_count=attempt_count,
                 )
                 if owned is None:
                     raise JobLeaseLostError("This worker no longer owns the job lease.")
@@ -600,7 +600,7 @@ def _execute_job_inner(
                         organization_id=org_id,
                         job_id=job_id,
                         worker_id=worker_id,
-                    attempt_count=attempt_count,
+                        attempt_count=attempt_count,
                     )
                     if owned is None:
                         raise JobLeaseLostError("This worker no longer owns the job lease.")
@@ -895,7 +895,7 @@ def _execute_job_inner(
                 organization_id=org_id,
                 job_id=job_id,
                 worker_id=worker_id,
-            attempt_count=attempt_count,
+                attempt_count=attempt_count,
             )
             if owned is None:
                 raise JobLeaseLostError("This worker no longer owns the job lease.")
@@ -959,7 +959,7 @@ def _execute_job_inner(
                 organization_id=org_id,
                 job_id=job_id,
                 worker_id=worker_id,
-            attempt_count=attempt_count,
+                attempt_count=attempt_count,
             )
             if owned is None:
                 _discard_uncommitted_export(store, result)
@@ -999,7 +999,7 @@ def _execute_job_inner(
                 organization_id=org_id,
                 job_id=job_id,
                 worker_id=worker_id,
-            attempt_count=attempt_count,
+                attempt_count=attempt_count,
             )
             if owned is None:
                 _discard_uncommitted_export(store, result)
