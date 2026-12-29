@@ -449,7 +449,7 @@ def _importance(
             grouped[field] = grouped.get(field, 0.0) + float(value)
         total = float(sum(grouped.values())) or 1.0
         result[name] = []
-        for feature, value in sorted(grouped.items(), key=lambda item: item[1], reverse=True)[:25]:
+        for feature, value in sorted(grouped.items(), key=lambda item: item[1], reverse=True):
             kind = (
                 "numeric"
                 if feature in numeric
