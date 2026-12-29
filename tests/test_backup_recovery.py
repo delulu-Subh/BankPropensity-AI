@@ -89,3 +89,15 @@ def test_artifact_restore_rejects_symlink_members(tmp_path):
 
     with pytest.raises(BackupError, match="link or unsupported"):
         _extract_artifacts(archive_path, tmp_path / "restore")
+
+@pytest.mark.parametrize(
+    "archive_name",
+    [
+        r"instance\\..\\outside.txt",
+        "C:/Windows/System32/config",
+        r"\\\\server\\share\\outside.txt",
+    ],
+)
+def test_restore_member_path_rejects_windows_traversal_and_drive_paths(archive_name):
+    with pytest.raises(BackupError, match="unsafe path"):
+        _safe_member_path(archive_name)
