@@ -1,0 +1,289 @@
+"""Additional release-gate tests for high-risk BankPropensity AI flows."""
+
+# isort: skip_file
+from __future__ import annotations
+
+import io
+import json
+import pathlib
+import re
+
+import pytest
+
+from bankpropensity.auth import create_organization, provision_user
+from bankpropensity.data.io import DatasetReadError, read_dataset
+from bankpropensity.data.request_validation import parse_prediction_record
+from bankpropensity.jobs import IdempotencyConflictError, enqueue_job
+from bankpropensity.web import create_app
+
+
+CSV = (
+    b"age,segment,subscribed\n"
+    b"24,retail,yes\n"
+    b"28,small_business,no\n"
+    b"31,retail,yes\n"
+    b"35,small_business,no\n"
+    b"42,retail,yes\n"
+    b"48,small_business,no\n"
+    b"53,retail,yes\n"
+    b"61,small_business,no\n"
+)
+PASSWORD = "ReleaseGate!Password2026"
+
+
+def make_app(tmp_path: pathlib.Path, *, csrf_enabled: bool = False):
+    return create_app(
+        {
+            "TESTING": True,
+            "ENVIRONMENT": "test",
+            "CSRF_ENABLED": csrf_enabled,
+            "SECRET_KEY": "release-gate-session-secret-value-0123456789",
+            "ARTIFACT_SIGNING_KEY": "release-gate-artifact-signing-value-0123456789",
+            "DATA_ROOT": tmp_path,
+            "DATABASE_URL": f"sqlite:///{(tmp_path / 'release-gate.sqlite3').as_posix()}",
+        }
+    )
+
+
+def add_user(db, *, org_name: str, slug: str, email: str, role: str):
+    organization = create_organization(db, name=org_name, slug=slug)
+    user = provision_user(
+        db,
+        organization_id=organization["id"],
+        email=email,
+        password=PASSWORD,
+        display_name=email.split("@")[0],
+        role=role,
+    )
+    return organization, user
+
+
+def login(client, email: str):
+    response = client.post("/login", data={"email": email, "password": PASSWORD})
+    assert response.status_code == 302
+
+
+def upload_csv(client, filename: str = "release-gate.csv") -> str:
+    response = client.post(
+        "/datasets/upload",
+        data={"file": (io.BytesIO(CSV), filename)},
+        content_type="multipart/form-data",
+    )
+    assert response.status_code == 302
+    return response.headers["Location"].rstrip("/").split("/")[-1]
+
+
+def test_cross_tenant_dataset_idor_is_not_found_for_read_mutate_and_report(tmp_path):
+    app = make_app(tmp_path)
+    db = app.extensions["db"]
+    org_a, _ = add_user(
+        db,
+        org_name="Release Gate Tenant A",
+        slug="release-gate-tenant-a",
+        email="owner-a@release-gate.test",
+        role="owner",
+    )
+    add_user(
+        db,
+        org_name="Release Gate Tenant B",
+        slug="release-gate-tenant-b",
+        email="owner-b@release-gate.test",
+        role="owner",
+    )
+    client_a = app.test_client()
+    login(client_a, "owner-a@release-gate.test")
+    dataset_id = upload_csv(client_a)
+    assert client_a.get(f"/datasets/{dataset_id}").status_code == 200
+
+    client_b = app.test_client()
+    login(client_b, "owner-b@release-gate.test")
+    assert client_b.get(f"/datasets/{dataset_id}").status_code == 404
+    assert client_b.get(f"/datasets/{dataset_id}/report.pdf").status_code == 404
+    assert client_b.post(f"/datasets/{dataset_id}/delete").status_code == 404
+    assert client_b.post(f"/datasets/{dataset_id}/train", data={}).status_code == 404
+
+    with db.transaction(org_id=org_a["id"]) as session:
+        row = session.fetchone(
+            "SELECT id, deleted_at FROM datasets WHERE organization_id = ? AND id = ?",
+            (org_a["id"], dataset_id),
+        )
+    assert row is not None and row["deleted_at"] is None
+
+
+def test_viewer_cannot_upload_train_or_delete_even_with_known_dataset_id(tmp_path):
+    app = make_app(tmp_path)
+    db = app.extensions["db"]
+    organization = create_organization(db, name="RBAC Gate Org", slug="rbac-gate-org")
+    provision_user(
+        db,
+        organization_id=organization["id"],
+        email="owner@rbac-gate.test",
+        password=PASSWORD,
+        display_name="Owner",
+        role="owner",
+    )
+    provision_user(
+        db,
+        organization_id=organization["id"],
+        email="viewer@rbac-gate.test",
+        password=PASSWORD,
+        display_name="Viewer",
+        role="viewer",
+    )
+    owner = app.test_client()
+    login(owner, "owner@rbac-gate.test")
+    dataset_id = upload_csv(owner)
+
+    viewer = app.test_client()
+    login(viewer, "viewer@rbac-gate.test")
+    assert viewer.get(f"/datasets/{dataset_id}").status_code == 200
+    assert viewer.get("/datasets/upload").status_code == 403
+    assert viewer.post(
+        f"/datasets/{dataset_id}/train",
+        data={"target_column": "subscribed", "positive_label": "yes"},
+    ).status_code == 403
+    assert viewer.post(f"/datasets/{dataset_id}/unsupervised", data={}).status_code == 403
+    assert viewer.post(f"/datasets/{dataset_id}/delete").status_code == 403
+    assert viewer.get("/audit").status_code == 403
+
+
+def _csrf_from_html(html: str) -> str:
+    match = re.search(r'name="csrf_token"\s+value="([^"]+)"', html)
+    if not match:
+        match = re.search(r'value="([^"]+)"\s+name="csrf_token"', html)
+    assert match, "Expected a CSRF token in the rendered form."
+    return match.group(1)
+
+
+def test_csrf_is_required_for_login_and_mutations_and_rotates_after_login(tmp_path):
+    app = make_app(tmp_path, csrf_enabled=True)
+    db = app.extensions["db"]
+    add_user(
+        db,
+        org_name="CSRF Gate Org",
+        slug="csrf-gate-org",
+        email="csrf@release-gate.test",
+        role="owner",
+    )
+    client = app.test_client()
+    pre_auth_token = _csrf_from_html(client.get("/login").get_data(as_text=True))
+
+    denied_login = client.post(
+        "/login",
+        data={"email": "csrf@release-gate.test", "password": PASSWORD},
+    )
+    assert denied_login.status_code == 400
+    accepted_login = client.post(
+        "/login",
+        data={
+            "email": "csrf@release-gate.test",
+            "password": PASSWORD,
+            "csrf_token": pre_auth_token,
+        },
+    )
+    assert accepted_login.status_code == 302
+
+    post_auth_token = _csrf_from_html(
+        client.get("/datasets/upload").get_data(as_text=True)
+    )
+    assert post_auth_token != pre_auth_token
+    denied_upload = client.post(
+        "/datasets/upload",
+        data={"file": (io.BytesIO(CSV), "missing-csrf.csv")},
+        content_type="multipart/form-data",
+    )
+    assert denied_upload.status_code == 400
+    accepted_upload = client.post(
+        "/datasets/upload",
+        data={
+            "csrf_token": post_auth_token,
+            "file": (io.BytesIO(CSV), "valid-csrf.csv"),
+        },
+        content_type="multipart/form-data",
+    )
+    assert accepted_upload.status_code == 302
+
+
+def test_csv_parser_rejects_ragged_duplicate_empty_and_oversized_cells():
+    with pytest.raises(DatasetReadError):
+        read_dataset(io.BytesIO(b"age,segment\n24,retail,extra\n"), "ragged.csv")
+    with pytest.raises(DatasetReadError):
+        read_dataset(io.BytesIO(b"age, age \n24,retail\n"), "duplicate-header.csv")
+    with pytest.raises(DatasetReadError):
+        read_dataset(io.BytesIO(b",segment\n24,retail\n"), "empty-header.csv")
+    with pytest.raises(DatasetReadError):
+        read_dataset(
+            io.BytesIO(("comment\n" + ("x" * 4_097) + "\n").encode("utf-8")),
+            "oversized-cell.csv",
+        )
+
+
+def test_idempotency_and_prediction_contract_reject_replay_conflict_and_malicious_json(tmp_path):
+    app = make_app(tmp_path)
+    db = app.extensions["db"]
+    organization, user = add_user(
+        db,
+        org_name="Idempotency Gate Org",
+        slug="idempotency-gate-org",
+        email="jobs@release-gate.test",
+        role="owner",
+    )
+    client = app.test_client()
+    login(client, "jobs@release-gate.test")
+    dataset_id = upload_csv(client)
+
+    first = enqueue_job(
+        db,
+        organization_id=organization["id"],
+        requested_by=user["id"],
+        kind="train",
+        dataset_id=dataset_id,
+        payload={"target_column": "subscribed", "positive_label": "yes"},
+        idempotency_key="qa-release-gate-key-001",
+    )
+    replay = enqueue_job(
+        db,
+        organization_id=organization["id"],
+        requested_by=user["id"],
+        kind="train",
+        dataset_id=dataset_id,
+        payload={"target_column": "subscribed", "positive_label": "yes"},
+        idempotency_key="qa-release-gate-key-001",
+    )
+    assert replay["id"] == first["id"]
+    assert replay["deduplicated"] is True
+
+    with pytest.raises(IdempotencyConflictError):
+        enqueue_job(
+            db,
+            organization_id=organization["id"],
+            requested_by=user["id"],
+            kind="train",
+            dataset_id=dataset_id,
+            payload={"target_column": "balance", "positive_label": "yes"},
+            idempotency_key="qa-release-gate-key-001",
+        )
+
+    bundle = {
+        "input_columns": ["age", "active", "city"],
+        "numeric_columns": ["age"],
+        "boolean_columns": ["active"],
+        "date_columns": [],
+    }
+    valid = parse_prediction_record(
+        json.dumps({"age": 27, "active": True, "city": "Kolkata"}), bundle
+    )
+    assert valid == {"age": 27, "active": True, "city": "Kolkata"}
+    malformed = (
+        '{"age": 24, "age": 25}',
+        '{"age": NaN}',
+        '{"age": 24, "unknown_feature": 1}',
+        '{"age": "twenty-four"}',
+        json.dumps({"age": 24, "city": "x" * 65_000}),
+    )
+    for payload in malformed:
+        with pytest.raises(ValueError):
+            parse_prediction_record(payload, bundle)
+    deeply_nested = '{"city":' + ("[" * 26) + '"x"' + ("]" * 26) + "}"
+    with pytest.raises(ValueError):
+        parse_prediction_record(deeply_nested, bundle)

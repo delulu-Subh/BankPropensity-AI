@@ -1,0 +1,85 @@
+# BankPropensity AI — QA / STLC Release Audit
+
+Reviewed baseline: main at 20117f3, version 2.3.28.
+Hardening branch: feat/qa-release-hardening-2.3.29.
+Decision: the baseline free Render deployment is a demo and is not approved for production use.
+
+## Reviewed architecture
+
+Flask/Jinja and browser JavaScript; SQLite and PostgreSQL database adapter; tenant/RLS migrations; authentication, RBAC and CSRF; CSV/XLSX parser; training, forecasting, clustering, anomaly detection and scoring; signed/encrypted local artifacts; database-backed job queue and worker; export routes; health/readiness endpoints; GitHub Actions CI.
+
+User-visible flows covered: login/logout; dataset upload/profile; automatic analysis; supervised training; target-free analysis; forecasting; single and batch scoring; reports/exports; job status/cancellation; dataset/model deletion; audit and operational health.
+
+## Ranked findings
+
+| Priority | Finding | Status |
+|---|---|---|
+| P1 | Render Free deployment is not durable production infrastructure: SQLite, guest access, memory rate limiting and ephemeral files | Open by design; keep demo-only |
+| P1 | Dataset/model/export persistence and off-site backup/restore are not evidenced | Open |
+| P1 | Production readiness did not verify background worker liveness | Addressed on this branch with shared-volume heartbeat and 90-second freshness gate |
+| P2 | Log redaction missed nested lists and exception tracebacks | Addressed on this branch |
+| P2 | Concurrent idempotency and worker-claim races need live PostgreSQL testing | Open |
+| P2 | Existing load smoke test covered health only, not ML workflows | k6 readiness profile added; authenticated workload test remains open |
+| P2 | Browser coverage is primarily Chromium smoke | Firefox/WebKit, accessibility and responsive coverage remain open |
+
+## Functional / edge-case matrix
+
+| Flow | Positive path | Negative path | Boundary / race |
+|---|---|---|---|
+| Authentication | Valid login/logout | Wrong password, inactive user, revoked session | Brute force, session fixation, cookie replay |
+| Upload/profile | Valid CSV/XLSX | Missing file, unsupported type, invalid workbook | Empty file, duplicate headers, ragged rows, row/column/cell limits, ZIP expansion |
+| Analysis/training | Valid binary, multiclass, regression, clustering, anomaly and forecast tasks | Missing/ambiguous target, invalid split, unsupported task | Null labels, constant columns, imbalance, timezone/DST, worker kill |
+| Prediction | Valid schema-aligned input | Malformed JSON, unknown fields, wrong types | Duplicate JSON keys, NaN/Infinity, nested objects, 64 KiB cap, Unicode |
+| Batch scoring | Valid file with trained schema | Missing file, forbidden role | Empty/oversized file, missing columns, duplicate idempotency key |
+| Jobs | Queue → running → terminal | Unknown job, unauthorized cancel | Concurrent duplicate enqueue, worker claim race, stale heartbeat, retry ceiling |
+| Exports/deletion | Tenant-owned export and deletion | Cross-tenant ID, missing artifact | Repeated delete, storage failure after metadata state changes |
+| Audit/operations | Owner/admin access | Viewer/anonymous access | Nested secrets, DSN credentials, traceback leakage |
+
+## Security exploit scenarios
+
+- IDOR: create resources in tenant A, then replay dataset/model/job/export IDs from tenant B. Expect 404/403 and no changes to tenant A.
+- RBAC: a viewer must not upload, train, score, cancel another user's job, delete or access audit even when direct POSTs are sent.
+- CSRF/session: mutation without a token fails; successful login rotates the token; logout revokes old session versions.
+- Injection/XSS: place SQL metacharacters and stored HTML/SVG payloads in IDs, filenames and dataset values; SQL uses parameter binding and Jinja must escape output. Spreadsheet formulas must be neutralized on export.
+- Artifact integrity: alter joblib, metadata, manifest, organization ID or signing key; reject before deserialization.
+- Operational secrets: inject fake password/token/DSN values into nested audit details and exceptions; rendered logs must not disclose any secret or customer rows.
+- PostgreSQL RLS: verify all tenant-owned tables with the exact web/worker roles; both remain NOBYPASSRLS; web cannot claim jobs and worker cannot read identity/password data.
+- Scope: current app uses cookie sessions rather than JWT; no NoSQL store or user-controlled remote URL fetch path was identified in the reviewed route surface.
+
+## API/database resilience
+
+Exercise malformed requests and documented 400/401/403/404/405/413/429/503 contracts; inject transaction failure between metadata/outbox/idempotency/audit writes; simulate PostgreSQL timeout, wrong CA/hostname, pool exhaustion and disconnects around COMMIT; take Redis offline to confirm rate limits fail closed; terminate workers during model/export writes and verify stale-job recovery without duplicate outputs or orphaned rows.
+
+## Performance/chaos acceptance
+
+Run only against isolated staging with synthetic data, never the public free Render demo.
+
+| Profile | Load | Gate |
+|---|---|---|
+| Smoke | 1 VU, 5 minutes | 0 unexpected 5xx; readiness p95 <750 ms |
+| Baseline | 5 concurrent users, 15 minutes, 2 MiB uploads plus reads/jobs | Error rate <1%; read p95 <500 ms; profiling p95 <5 s |
+| Spike | 5→50 VUs in 10 seconds, hold 2 minutes | Graceful 429/503; no duplicate jobs or corruption; recover in 2 minutes |
+| Stress | 10→25→50→100 VUs in 5-minute stages | Find saturation; before saturation p95 <2 s and 5xx <1% |
+| Soak | 10 VUs for 2 hours | p95 degradation <25%; memory growth <10% after warm-up; no stuck jobs |
+| Worker chaos | 50 small jobs, 10 claimers, kill one worker | One claim per job; requeued jobs recover within 90+60 seconds of worker restoration |
+
+The k6 script in performance/k6_readiness_gate.js is readiness-only, not an authenticated ML workload benchmark.
+
+## Changes in hardening branch
+
+- Production /health/ready now requires a live worker heartbeat no older than 90 seconds.
+- Web and worker default to the same instance-volume path: .worker-heartbeat. BANKPROPENSITY_WORKER_HEARTBEAT_FILE overrides it when the same file is mounted in both processes.
+- Logging recursively redacts sensitive dictionary/list/tuple values, bearer tokens, credentialed PostgreSQL/Redis/MySQL URLs and formatted exception tracebacks.
+- Added regression tests for IDOR, viewer RBAC, CSRF token rotation, malformed CSV, prediction JSON, idempotency, worker heartbeat and log redaction.
+- Patch version bumped to 2.3.29.
+
+## Remaining release gates
+
+- [ ] GitHub Actions pass across Python 3.10/3.11/3.12, PostgreSQL/RLS, browser, dependency audit and Docker.
+- [ ] Confirm production web/worker processes share the heartbeat volume.
+- [ ] Configure durable storage and encrypted off-site backups, then execute a real restore drill.
+- [ ] Extend PostgreSQL RLS and rollback tests across tenant-owned tables.
+- [ ] Run authenticated upload → analysis → train → score → export load tests.
+- [ ] Add Firefox/WebKit, accessibility and responsive browser tests.
+
+This is a source-based audit and release-hardening report, not evidence of a completed penetration test, DAST scan, full chaos exercise or live restore test.

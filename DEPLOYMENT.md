@@ -1,4 +1,4 @@
-# BankPropensity AI — Setup and Deployment (2.3.27)
+# BankPropensity AI — Setup and Deployment (2.3.29)
 
 ## Local development (Windows PowerShell)
 
@@ -44,6 +44,7 @@ Production startup requires:
 | `BANKPROPENSITY_POSTGRES_CA_FILE` | Required in production; readable trusted CA file for PostgreSQL `sslmode=verify-full` |
 | `BANKPROPENSITY_REDIS_CA_FILE` | Optional production CA file for Redis/Valkey; system trust is used when omitted |
 | `BANKPROPENSITY_INSTANCE` | Persistent private single-node storage path |
+| `BANKPROPENSITY_WORKER_HEARTBEAT_FILE` | Optional override; defaults to `<BANKPROPENSITY_INSTANCE>/.worker-heartbeat`. Web and worker must see the same private volume. Production readiness returns 503 if the heartbeat is missing or older than 90 seconds. |
 | `BANKPROPENSITY_MIGRATIONS_DIR` | Directory containing `sqlite/` and `postgres/` migration folders; Docker sets `/app/migrations` |
 | `BANKPROPENSITY_METRICS_TOKEN` | Optional scrape token for `/metrics` |
 
@@ -71,6 +72,8 @@ GRANT bankpropensity_web_runtime TO bp_web;
 Replace `bp_web` with the exact web login role name. The existing web login must not inherit `bankpropensity_worker_runtime`; the worker login must not inherit `bankpropensity_web_runtime`. Restart each process only after the role memberships have been verified.
 
 Set `BANKPROPENSITY_DATABASE_URL` to the `bp_web` DSN in the web container and `BANKPROPENSITY_WORKER_DATABASE_URL` to the separate `bp_worker` DSN in the worker container. Set `BANKPROPENSITY_ADMIN_DATABASE_URL` only in the shell running the administrative CLI/migration service. The superuser migration creates and assigns ownership of the narrowly scoped `SECURITY DEFINER` functions to `bankpropensity_definer`; do not grant membership in that role to either application login. Startup fails if the web or worker DSN does not have its expected role membership, forced RLS, or exact queue-function privileges.
+
+The production readiness probe checks the web service dependencies and the worker heartbeat. The web and worker processes must share the configured heartbeat path on the same private instance volume. The worker refreshes it while polling; if the worker stops or loses access to the shared volume, `/health/ready` returns HTTP 503. Do not deploy the web and worker onto isolated filesystems while relying on this local heartbeat file.
 
 Run the migrations:
 

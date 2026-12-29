@@ -164,6 +164,7 @@ def test_production_app_accepts_explicit_secure_configuration(tmp_path, monkeypa
             "SESSION_COOKIE_SECURE": True,
             "CSRF_ENABLED": True,
             "DATA_ROOT": tmp_path,
+            "WORKER_HEARTBEAT_FILE": tmp_path / ".worker-heartbeat",
             "DATABASE_URL": database_url,
             "RATELIMIT_STORAGE_URI": "rediss://localhost:6379/0",
             "AUTO_MIGRATE": False,
@@ -179,7 +180,19 @@ def test_production_app_accepts_explicit_secure_configuration(tmp_path, monkeypa
     database = app.extensions["db"]
     assert "sslmode=verify-full" in database.url
     assert database.backend == "postgres"
-    assert app.test_client().get("/health/ready").status_code == 200
+    # Production readiness also requires a fresh worker heartbeat.
+    heartbeat = tmp_path / ".worker-heartbeat"
+    heartbeat.write_text("healthy", encoding="ascii")
+    client = app.test_client()
+    assert client.get("/health/ready").status_code == 200
+    import os
+    import time
+    stale = time.time() - 120
+    os.utime(heartbeat, (stale, stale))
+    assert client.get("/health/ready").status_code == 503
+    os.utime(heartbeat, None)
+    heartbeat.unlink()
+    assert client.get("/health/ready").status_code == 503
 
 
 @pytest.mark.parametrize(

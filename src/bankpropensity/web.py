@@ -89,6 +89,7 @@ from bankpropensity.reporting import (
     build_decision_report,
 )
 from bankpropensity.storage import Storage, new_id, validate_id
+from bankpropensity.worker_health import worker_heartbeat_status
 
 bp = Blueprint("main", __name__)
 PAGE_SIZE = 20
@@ -534,6 +535,12 @@ def readiness():
         except Exception:
             current_app.logger.exception("Redis readiness check failed.")
             checks["redis"] = "unavailable"
+
+    if current_app.config.get("ENVIRONMENT") == "production":
+        checks["worker"] = worker_heartbeat_status(
+            current_app.config["WORKER_HEARTBEAT_FILE"],
+            max_age_seconds=current_app.config["WORKER_HEARTBEAT_MAX_AGE_SECONDS"],
+        )
 
     all_ok = all(value == "ok" for value in checks.values())
     status_code = 200 if all_ok else 503
@@ -2586,6 +2593,10 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         ARTIFACT_SIGNING_KEY=os.environ.get("BANKPROPENSITY_ARTIFACT_SIGNING_KEY"),
         STORAGE_ENCRYPTION_KEY=os.environ.get("BANKPROPENSITY_STORAGE_ENCRYPTION_KEY"),
         DATA_ROOT=instance_root,
+        WORKER_HEARTBEAT_FILE=os.environ.get(
+            "BANKPROPENSITY_WORKER_HEARTBEAT_FILE", str(instance_root / ".worker-heartbeat")
+        ),
+        WORKER_HEARTBEAT_MAX_AGE_SECONDS=90,
         DATABASE_URL=db_url,
         MAX_CONTENT_LENGTH=20 * 1024 * 1024,
         MAX_FORM_MEMORY_SIZE=512 * 1024,

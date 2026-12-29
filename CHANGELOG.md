@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.3.29 — 2026-12-29 · QA release hardening
+
+- Fail production readiness when the shared worker heartbeat is missing, stale, invalid, or unavailable; keep the public free demo profile unchanged.
+- Default web and worker heartbeat paths to the same private instance volume and document the shared-volume deployment requirement.
+- Recursively redact sensitive fields inside nested dictionaries, lists and tuples; redact bearer tokens and common credentialed database/cache URLs.
+- Sanitize formatted exception tracebacks before structured logs are emitted.
+- Add regression tests for worker liveness, nested log redaction, exception leakage, cross-tenant IDOR, viewer RBAC, CSRF rotation, malformed ingestion, idempotency and prediction input validation.
+- Add a source-based STLC/security report and a readiness-only k6 profile; full ML workload performance and backup/restore verification remain release gates.
+
 ## 2.3.28 — 2026-12-29 · Advanced dataset intelligence and consolidated reporting
 
 - Add bounded association-rule mining with support, confidence, and lift; category values are mapped to anonymized frequency levels and never persisted.
