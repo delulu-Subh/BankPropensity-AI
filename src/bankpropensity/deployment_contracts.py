@@ -97,4 +97,7 @@ def validate_compose_contract(config: dict[str, Any]) -> None:
     web_volume = _artifact_volume_source(config, "web", volume_target)
     worker_volume = _artifact_volume_source(config, "worker", volume_target)
     if not web_volume or web_volume != worker_volume:
-        _fail("Web and worker must mount the same named artifact volume at BANKPROPENSITY_INSTANCE.")
+        _fail(
+            "Web and worker must mount the same named artifact volume "
+            "at BANKPROPENSITY_INSTANCE."
+        )
