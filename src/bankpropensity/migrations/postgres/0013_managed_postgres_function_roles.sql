@@ -65,10 +65,9 @@ DROP POLICY IF EXISTS audit_events_definer_privacy_backfill ON audit_events;
 DROP POLICY IF EXISTS audit_events_definer_privacy_backfill_select ON audit_events;
 
 -- UPDATE statements evaluate both the legacy-row visibility policy and this
--- narrowly constrained transition policy. The UPDATE policy is PUBLIC because
--- PostgreSQL role membership checks inside SECURITY DEFINER calls can differ
--- across managed providers; the column ACL below is the actual write boundary.
--- The ordinary runtime role has no UPDATE privilege on audit_events.
+-- narrowly constrained transition policy. The UPDATE policy is role-agnostic;
+-- column-level privileges provide the write boundary. The ordinary runtime role
+-- has no UPDATE privilege on audit_events.
 CREATE POLICY audit_events_definer_privacy_backfill_select ON audit_events
     FOR SELECT TO bankpropensity_definer
     USING (source_ip IS NOT NULL);
