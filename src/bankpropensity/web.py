@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import math
 import os
 import secrets
 import time
@@ -61,6 +62,7 @@ from bankpropensity.data.io import (
     read_dataset,
     validate_and_sanitize_filename,
 )
+from bankpropensity.data.dates import date_value_to_epoch_days
 from bankpropensity.data.profiling import profile_dataset
 from bankpropensity.data.request_validation import parse_prediction_record
 from bankpropensity.db import (
@@ -764,6 +766,200 @@ def list_datasets_page():
 @limiter.limit("10 per hour", methods=["POST"])
 @limiter.limit("30 per hour", methods=["POST"], key_func=_client_ip_rate_limit_key)
 @limiter.limit("150 per day", methods=["POST"], key_func=_service_rate_limit_key)
+def _infer_automatic_positive_label(candidate: dict[str, Any]) -> str | None:
+    """Choose only an explicit positive semantic class; never guess arbitrary labels."""
+    classes = [str(value).strip() for value in (candidate.get("classes") or [])]
+    preferred = (
+        "yes",
+        "true",
+        "1",
+        "positive",
+        "success",
+        "subscribed",
+        "converted",
+        "approved",
+        "passed",
+        "fraud",
+        "churned",
+    )
+    by_normalized = {value.casefold(): value for value in classes}
+    for label in preferred:
+        if label in by_normalized:
+            return by_normalized[label]
+    return None
+
+
+def _queue_automatic_dataset_analyses(
+    *,
+    dataset_id: str,
+    frame: pd.DataFrame,
+    profile: dict[str, Any],
+) -> list[dict[str, str]]:
+    """Queue every analysis that can run without inventing a target or measure."""
+    organization_id = str(g.user["organization_id"])
+    requested_by = str(g.user["user_id"])
+    queued: list[dict[str, str]] = []
+
+    def queue(kind: str, payload: dict[str, Any], key_suffix: str) -> None:
+        try:
+            job = enqueue_job(
+                _db(),
+                organization_id=organization_id,
+                requested_by=requested_by,
+                kind=kind,
+                dataset_id=dataset_id,
+                payload=payload,
+                idempotency_key=f"auto:{dataset_id}:{key_suffix}",
+                request_id=getattr(g, "request_id", None),
+                source_ip=request.remote_addr,
+            )
+            queued.append({"id": str(job["id"]), "kind": kind})
+        except Exception:
+            # Upload success and the saved source dataset take priority. A queue error
+            # is logged and does not roll back a committed upload or delete its file.
+            current_app.logger.exception(
+                "Could not queue automatic dataset analysis dataset_id=%s kind=%s",
+                dataset_id,
+                kind,
+            )
+
+    plan = profile.get("analysis_plan") or {}
+    workflows = {
+        str(item.get("key")): item
+        for item in (plan.get("workflows") or [])
+        if isinstance(item, dict)
+    }
+
+    if workflows.get("clustering", {}).get("status") == "recommended":
+        queue(
+            "unsupervised_analysis",
+            {"method": "kmeans", "cluster_count": None, "contamination": 0.05},
+            "clustering",
+        )
+    if workflows.get("anomaly", {}).get("status") == "recommended":
+        queue(
+            "unsupervised_analysis",
+            {"method": "isolation_forest", "cluster_count": None, "contamination": 0.05},
+            "anomaly",
+        )
+
+    automl = profile.get("automl") or {}
+    recommended_name = automl.get("recommended_target")
+    candidates = automl.get("target_candidates") or []
+    candidate = next(
+        (
+            item
+            for item in candidates
+            if isinstance(item, dict) and item.get("name") == recommended_name
+        ),
+        None,
+    )
+    if (
+        automl.get("training_supported")
+        and automl.get("problem_type") != "undetermined"
+        and candidate
+        and str(candidate.get("confidence", "")).lower() == "high"
+    ):
+        task_type = str(candidate.get("task_type") or automl.get("problem_type") or "")
+        positive_label = ""
+        can_auto_train = task_type in {
+            "multiclass_classification",
+            "regression",
+        }
+        if task_type == "binary_classification":
+            inferred_positive = _infer_automatic_positive_label(candidate)
+            if inferred_positive is not None:
+                positive_label = inferred_positive
+                can_auto_train = True
+        if can_auto_train:
+            queue(
+                "train",
+                {
+                    "target_column": str(recommended_name),
+                    "task_type": task_type,
+                    "positive_label": positive_label,
+                    "test_size": 0.2,
+                    "scratch_epochs": 200,
+                    "rf_estimators": 25,
+                    "exclude_columns": [],
+                    "include_columns": None,
+                    "split_strategy": "random",
+                    "threshold_objective": "f1",
+                    "false_positive_cost": 1.0,
+                    "false_negative_cost": 5.0,
+                },
+                "supervised",
+            )
+
+    # Forecast only when the upload has one defensible date field and one numeric
+    # measure. With several possible measures, the business objective is ambiguous.
+    column_profiles = {
+        str(item.get("name")): item
+        for item in (profile.get("columns") or [])
+        if isinstance(item, dict)
+    }
+    date_candidates = [
+        str(name)
+        for name in (profile.get("date_columns") or [])
+        if (
+            str(name) in frame.columns
+            and int((column_profiles.get(str(name), {}).get("date_summary") or {}).get("unique_dates") or 0) >= 20
+        )
+    ]
+    numeric_candidates = [
+        str(name)
+        for name in (profile.get("numeric_columns") or [])
+        if (
+            str(name) in frame.columns
+            and str(name) not in set(profile.get("boolean_columns") or [])
+            and str(name) not in set(profile.get("identifier_columns") or [])
+            and not bool(column_profiles.get(str(name), {}).get("sensitive"))
+            and int(column_profiles.get(str(name), {}).get("unique") or 0) >= 10
+            and not any(
+                token in str(name).casefold()
+                for token in ("call_duration", "result_after_call", "duration_after_call")
+            )
+        )
+    ]
+    if len(date_candidates) == 1 and len(numeric_candidates) == 1:
+        date_column = date_candidates[0]
+        measure_column = numeric_candidates[0]
+        epoch_values = [
+            float(value)
+            for value in frame[date_column].dropna().map(date_value_to_epoch_days).tolist()
+            if value is not None and math.isfinite(float(value))
+        ]
+        unique_dates = sorted(set(epoch_values))
+        if len(unique_dates) >= 20:
+            span_days = unique_dates[-1] - unique_dates[0]
+            gaps = [
+                right - left
+                for left, right in zip(unique_dates, unique_dates[1:])
+                if right > left
+            ]
+            median_gap = sorted(gaps)[len(gaps) // 2] if gaps else 9999.0
+            if median_gap <= 1.5:
+                frequency, expected_periods = "D", math.ceil(span_days) + 1
+            elif median_gap <= 10:
+                frequency, expected_periods = "W", math.ceil(span_days / 7.0)
+            else:
+                frequency, expected_periods = "M", math.ceil(span_days / 30.4375)
+            if expected_periods >= 20:
+                queue(
+                    "time_series_forecast",
+                    {
+                        "date_column": date_column,
+                        "target_column": measure_column,
+                        "frequency": frequency,
+                        "aggregation": "mean",
+                        "horizon": 12,
+                    },
+                    "forecast",
+                )
+
+    return queued
+
+
 def upload_dataset():
     if request.method == "POST":
         upload = request.files.get("file")
@@ -853,8 +1049,14 @@ def upload_dataset():
         except (DatasetReadError, ValueError, UnicodeDecodeError) as exc:
             flash(str(exc), "error")
             return render_template("upload.html"), 400
+        automatic_jobs = _queue_automatic_dataset_analyses(
+            dataset_id=dataset_id,
+            frame=frame,
+            profile=profile,
+        )
         flash(
-            f"Dataset uploaded and profiled: {len(frame):,} rows, {len(frame.columns)} columns.",
+            f"Dataset uploaded and profiled: {len(frame):,} rows, {len(frame.columns)} columns. "
+            f"{len(automatic_jobs)} automatic analysis job(s) queued.",
             "success",
         )
         return redirect(url_for("main.dataset_detail", dataset_id=dataset_id))
