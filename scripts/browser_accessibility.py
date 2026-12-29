@@ -15,6 +15,19 @@ def assert_axe_clean(page: Any, phase: str) -> None:
             f"The same-origin axe-core bundle is unavailable: HTTP {response.status}."
         )
     page.add_script_tag(url=axe_url)
+    # Let first-paint transitions settle before measuring color contrast.
+    page.evaluate(
+        """() => {
+          for (const animation of document.getAnimations({subtree: true})) {
+            try {
+              animation.finish();
+            } catch (error) {
+              animation.cancel();
+            }
+          }
+        }"""
+    )
+    page.wait_for_timeout(100)
     result = page.evaluate(
         """async () => {
           const audit = await window.axe.run(document, {
