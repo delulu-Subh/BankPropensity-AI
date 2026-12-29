@@ -291,3 +291,5 @@ jobs:
         # Temporary exception: no patched Pillow wheel is available on the configured index.
         # The application accepts CSV/XLSX only and does not invoke Pillow ImageMath.
         run: pip-audit --skip-editable --ignore-vuln CVE-2026-137940
+      - name: Verify dependency exception remains unreachable
+        run: python scripts/check_dependency_exceptions.py
