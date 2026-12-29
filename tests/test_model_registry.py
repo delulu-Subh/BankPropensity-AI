@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from bankpropensity.auth import create_organization, provision_user
@@ -211,7 +213,7 @@ def test_registry_endpoint_is_readable_but_lifecycle_is_admin_only(tmp_path):
     # Authentication is required; the route is still tenant-scoped.
     assert response.status_code == 302
 
-    analyst = provision_user(
+    provision_user(
         db,
         organization_id=org["id"],
         email="registry-analyst@example.test",
@@ -220,13 +222,21 @@ def test_registry_endpoint_is_readable_but_lifecycle_is_admin_only(tmp_path):
         role="analyst",
     )
     analyst_client = application.test_client()
-    from tests.test_web_routes import _login as login_web_route
-
-    login_web_route(
-        analyst_client,
-        email="registry-analyst@example.test",
-        password="RegistryAnalyst!12345",
+    login_page = analyst_client.get("/login")
+    csrf_match = re.search(
+        r'name="csrf_token" value="([^"]+)"',
+        login_page.get_data(as_text=True),
     )
+    login_response = analyst_client.post(
+        "/login",
+        data={
+            "email": "registry-analyst@example.test",
+            "password": "RegistryAnalyst!12345",
+            "csrf_token": csrf_match.group(1) if csrf_match else "",
+        },
+        follow_redirects=False,
+    )
+    assert login_response.status_code == 302
     readable = analyst_client.get(f"/models/{run_id}/registry")
     assert readable.status_code == 200
     assert readable.get_json() == {"entry": None, "versions": [], "events": []}
