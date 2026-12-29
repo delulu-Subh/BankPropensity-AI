@@ -12,7 +12,12 @@ from sklearn.ensemble import RandomForestClassifier
 from sklearn.linear_model import LogisticRegression
 from sklearn.model_selection import GroupShuffleSplit, train_test_split
 
-from bankpropensity.data.column_detection import (\n    infer_boolean_columns,\n    infer_date_columns,\n    infer_identifier_columns,\n    infer_numeric_columns,\n)
+from bankpropensity.data.column_detection import (
+    infer_boolean_columns,
+    infer_date_columns,
+    infer_identifier_columns,
+    infer_numeric_columns,
+)
 from bankpropensity.data.validation import validate_binary_target
 from bankpropensity.modeling.metrics import (
     classification_metrics,
@@ -26,7 +31,9 @@ from bankpropensity.modeling.preprocessing import (
 )
 from bankpropensity.models.logistic_regression import LogisticRegressionScratch
 
-# Outcome leakage is assessed from the selected target and dataset evidence, not column names.\n\ndef _make_feature_map(
+# Outcome leakage is assessed from the selected target and dataset evidence, not column names.
+
+def _make_feature_map(
     feature_names: list[str], numeric: list[str], categorical: list[str]
 ) -> list[str]:
     mapping: list[str] = []
