@@ -26,7 +26,10 @@ def main() -> int:
     except (OSError, json.JSONDecodeError, ComposeContractError) as exc:
         print(f"Compose release-contract failure: {exc}", file=sys.stderr)
         return 1
-    print("Compose release contract passed: secrets, distinct DB roles and shared volume/heartbeat.")
+    print(
+        "Compose release contract passed: secrets, distinct DB roles, "
+        "and shared volume/heartbeat."
+    )
     return 0
 
 
