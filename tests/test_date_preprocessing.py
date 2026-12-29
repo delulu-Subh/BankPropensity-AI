@@ -16,7 +16,8 @@ from bankpropensity.modeling.preprocessing import (
 
 def test_month_names_and_numeric_month_codes_remain_categories():
     names = pd.Series(
-        ["Jan", "FEB", "mar.", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Sept", "Oct", "Nov", "Dec"],
+        ["Jan", "FEB", "mar.", "Apr", "May", "Jun", "Jul", "Aug",
+         "Sep", "Sept", "Oct", "Nov", "Dec"],
         name="month",
     )
     numeric = pd.Series([f"{month:02d}" for month in range(1, 13)], name="month")
@@ -37,7 +38,10 @@ def test_month_year_and_real_calendar_dates_are_still_parseable():
 
 def test_date_conversion_handles_ancient_dates_and_rejects_ambiguous_short_years():
     values = pd.Series(
-        ["2024-08-01", "0001-08-01", "20240103", "1704326400", "1704412800000", "1-08-01", "not-a-date", None],
+        [
+            "2024-08-01", "0001-08-01", "20240103", "1704326400",
+            "1704412800000", "1-08-01", "not-a-date", None,
+        ],
         name="opened_at",
     )
     converted = _date_to_days(values)
