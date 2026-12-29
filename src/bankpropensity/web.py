@@ -1234,7 +1234,11 @@ def upload_dataset():
     try:
         display_name, extension = validate_and_sanitize_filename(upload.filename)
         upload_request_key = str(request.form.get("upload_request_key") or "")
-        if (
+        if not upload_request_key:
+            # Keep compatibility with older multipart clients that do not render the
+            # upload form. Current browser forms always submit their stable token.
+            upload_request_key = secrets.token_hex(16)
+        elif (
             len(upload_request_key) != 32
             or any(character not in "0123456789abcdef" for character in upload_request_key)
         ):
