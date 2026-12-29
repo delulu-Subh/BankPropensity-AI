@@ -90,11 +90,15 @@ def test_csv_reader_accepts_quoted_multiline_cells_with_consistent_width():
 
 
 def test_profile_detects_dates_separately_from_identifiers():
+    month_labels = [
+        "jan", "feb", "mar", "apr", "may", "jun",
+        "jul", "aug", "sep", "oct", "nov", "dec",
+    ]
     frame = pd.DataFrame(
         {
             "customer_id": [f"C-{index:04d}" for index in range(40)],
             "signup_date": pd.date_range("2024-01-01", periods=40, freq="D").astype(str),
-            "month": (["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"] * 4)[:40],
+            "month": (month_labels * 4)[:40],
             "monthly_spend": [float(index) + 0.25 for index in range(40)],
             "region": ["east", "west"] * 20,
         }
