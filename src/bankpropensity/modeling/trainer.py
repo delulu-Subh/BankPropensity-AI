@@ -12,6 +12,7 @@ from sklearn.ensemble import RandomForestClassifier
 from sklearn.linear_model import LogisticRegression
 from sklearn.model_selection import GroupShuffleSplit, train_test_split
 
+from bankpropensity.data.automl import detect_target_leakage
 from bankpropensity.data.column_detection import (
     infer_boolean_columns,
     infer_date_columns,
@@ -349,6 +350,17 @@ def train_models(
     # target has already been removed from X; only explicit user/AutoML exclusions,
     # high-confidence identifiers, constant fields, and validation-only columns are dropped.
     explicit_excluded = {col.strip() for col in (exclude_columns or []) if col.strip()}
+    leakage_assessment = detect_target_leakage(frame, target_column)
+    excluded_target_proxy_columns = [
+        str(item["column"])
+        for item in leakage_assessment
+        if item.get("severity") == "critical" and item.get("auto_exclude")
+    ]
+    excluded_post_outcome_columns = [
+        str(item["column"])
+        for item in leakage_assessment
+        if item.get("severity") == "warning" and item.get("auto_exclude")
+    ]
     excluded_outcome_columns = [
         str(column) for column in X.columns if str(column) in explicit_excluded
     ]
@@ -358,10 +370,11 @@ def train_models(
     ]
     excluded_group_columns = [group_column] if split_strategy == "group" and group_column else []
     excluded_subgroup_columns = [subgroup_column] if subgroup_column else []
-    excluded_post_outcome_columns: list[str] = []
     columns_to_drop = list(
         dict.fromkeys(
             excluded_outcome_columns
+            + excluded_target_proxy_columns
+            + excluded_post_outcome_columns
             + excluded_identifier_columns
             + excluded_constant_columns
             + excluded_group_columns
@@ -376,8 +389,8 @@ def train_models(
 
     if X.shape[1] == 0:
         raise ValueError(
-            "No predictor columns remain after excluding outcome, identifier, group, and "
-            "subgroup fields. Provide genuine customer attributes available at prediction time."
+            "No predictor columns remain after excluding the selected target, confirmed leakage, "
+            "identifiers, constants, and validation-only fields. Review the dataset's feature set."
         )
 
     # Normalise the raw schema once; scoring applies the exact same coercion rules.
@@ -683,6 +696,7 @@ def train_models(
         "excluded_outcome_columns": excluded_outcome_columns,
         "excluded_identifier_columns": excluded_identifier_columns,
         "excluded_constant_columns": excluded_constant_columns,
+        "excluded_target_proxy_columns": excluded_target_proxy_columns,
         "excluded_post_outcome_columns": excluded_post_outcome_columns,
         "leakage_warning_columns": leakage_warnings,
         "numeric_columns": numeric_columns,
