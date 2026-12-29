@@ -1,0 +1,93 @@
+"""Tests for encrypted backup envelopes and restore archive safety."""
+
+from __future__ import annotations
+
+# isort: skip_file
+
+import io
+import tarfile
+
+import pytest
+
+from bankpropensity.backup import (
+    BackupError,
+    _atomic_decrypt_file,
+    _atomic_encrypt_file,
+    _extract_artifacts,
+    _safe_member_path,
+    derive_backup_key,
+    postgres_environment,
+)
+
+
+SECRET = "backup-recovery-test-key-with-at-least-32-characters"
+
+
+def test_backup_envelope_round_trip_and_tamper_detection(tmp_path):
+    source = tmp_path / "source.tar"
+    source.write_bytes(b"database-and-artifacts" * 1000)
+    encrypted = tmp_path / "backup.bpbackup"
+    restored = tmp_path / "restored.tar"
+    key = derive_backup_key(SECRET)
+
+    _atomic_encrypt_file(source, encrypted, key)
+    _atomic_decrypt_file(encrypted, restored, key)
+    assert restored.read_bytes() == source.read_bytes()
+
+    payload = bytearray(encrypted.read_bytes())
+    payload[len(payload) // 2] ^= 0x01
+    encrypted.write_bytes(payload)
+    tampered_output = tmp_path / "tampered.tar"
+    with pytest.raises(BackupError, match="authentication failed"):
+        _atomic_decrypt_file(encrypted, tampered_output, key)
+    assert not tampered_output.exists()
+
+
+def test_backup_key_rejects_short_secrets():
+    with pytest.raises(BackupError, match="at least 32 characters"):
+        derive_backup_key("too-short")
+
+
+def test_postgres_backup_dsn_requires_verify_full_and_readable_ca(tmp_path, monkeypatch):
+    ca = tmp_path / "ca.crt"
+    ca.write_text("synthetic CA for parsing test", encoding="ascii")
+    monkeypatch.delenv("BANKPROPENSITY_POSTGRES_CA_FILE", raising=False)
+    dsn = (
+        "postgresql://backup%5Fadmin:p%40ss%3Aword@db.example.test:5433/bankpropensity"
+        f"?sslmode=verify-full&sslrootcert={ca}"
+    )
+    environment, database = postgres_environment(dsn)
+    assert database == "bankpropensity"
+    assert environment["PGUSER"] == "backup_admin"
+    assert environment["PGPASSWORD"] == "p@ss:word"
+    assert environment["PGHOST"] == "db.example.test"
+    assert environment["PGPORT"] == "5433"
+    assert environment["PGSSLMODE"] == "verify-full"
+    assert environment["PGSSLROOTCERT"] == str(ca.resolve())
+
+
+def test_postgres_backup_dsn_rejects_non_verifying_tls(tmp_path):
+    ca = tmp_path / "ca.crt"
+    ca.write_text("synthetic CA", encoding="ascii")
+    dsn = f"postgresql://backup_admin@db.example.test/bankpropensity?sslmode=require&sslrootcert={ca}"
+    with pytest.raises(BackupError, match="verify-full"):
+        postgres_environment(dsn)
+
+
+def test_restore_member_path_rejects_parent_traversal_and_absolute_paths():
+    with pytest.raises(BackupError, match="unsafe path"):
+        _safe_member_path("../outside.txt")
+    with pytest.raises(BackupError, match="unsafe path"):
+        _safe_member_path("/etc/passwd")
+
+
+def test_artifact_restore_rejects_symlink_members(tmp_path):
+    archive_path = tmp_path / "unsafe.tar.gz"
+    with tarfile.open(archive_path, "w:gz") as archive:
+        link = tarfile.TarInfo("instance/escape")
+        link.type = tarfile.SYMTYPE
+        link.linkname = "../../etc/passwd"
+        archive.addfile(link)
+
+    with pytest.raises(BackupError, match="link or unsupported"):
+        _extract_artifacts(archive_path, tmp_path / "restore")
