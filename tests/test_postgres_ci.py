@@ -70,11 +70,13 @@ def test_postgres_tenant_rls_and_worker_role_separation():
         )
         admin.execute(
             "INSERT INTO jobs "
-            "(id, organization_id, requested_by, kind, dataset_id, status, attempt_count, "
-            "max_attempts, worker_id, heartbeat_at, created_at, started_at) "
-            "VALUES (%s, %s, %s, 'train', %s, 'running', 0, 3, 'dead-worker', "
-            "now() - interval '1 hour', now() - interval '2 hours', now() - interval '1 hour'), "
-            "(%s, %s, %s, 'train', %s, 'failed', 1, 3, NULL, NULL, now(), now())",
+            "(id, organization_id, requested_by, kind, dataset_id, status, progress, "
+            "attempt_count, max_attempts, worker_id, heartbeat_at, error_code, "
+            "error_message, created_at, started_at) "
+            "VALUES (%s, %s, %s, 'train', %s, 'running', 82, 0, 3, 'ci-worker', "
+            "now() - interval '1 hour', 'previous_error', 'Previous attempt failed.', "
+            "now() - interval '2 hours', now() - interval '1 hour'), "
+            "(%s, %s, %s, 'train', %s, 'failed', 0, 1, 3, NULL, NULL, NULL, NULL, now(), now())",
             (job_id, org_a, user_a, dataset_a, job_b_id, org_b, user_b, dataset_b),
         )
         admin.execute(
@@ -541,9 +543,48 @@ def test_postgres_tenant_rls_and_worker_role_separation():
             reclaimed = worker.execute("SELECT reclaim_stale_jobs(300)").fetchone()[0]
             assert reclaimed == 1
             claimed = worker.execute(
-                "SELECT id FROM claim_next_queued_job('ci-worker')"
+                "SELECT id, status, progress, attempt_count, worker_id, "
+                "error_code, error_message "
+                "FROM claim_next_queued_job('ci-worker')"
             ).fetchone()
-            assert claimed is not None and claimed[0] == job_id
+            assert claimed == (job_id, "running", 0, 1, "ci-worker", None, None)
+
+            # Same worker identifier, new claim generation: stale attempt 0 must
+            # no longer refresh the heartbeat, alter progress, or finish the job.
+            with worker.transaction():
+                worker.execute(
+                    "SELECT set_config('app.current_org_id', %s, true), "
+                    "set_config('app.current_user_id', %s, true)",
+                    (str(org_a), str(user_a)),
+                )
+                stale_heartbeat = worker.execute(
+                    "UPDATE jobs SET heartbeat_at = now() "
+                    "WHERE organization_id = %s AND id = %s AND worker_id = %s "
+                    "AND attempt_count = 0 AND status = 'running'",
+                    (org_a, job_id, "ci-worker"),
+                )
+                stale_progress = worker.execute(
+                    "UPDATE jobs SET progress = 99 "
+                    "WHERE organization_id = %s AND id = %s AND worker_id = %s "
+                    "AND attempt_count = 0 AND status = 'running'",
+                    (org_a, job_id, "ci-worker"),
+                )
+                stale_terminal = worker.execute(
+                    "UPDATE jobs SET status = 'succeeded', progress = 100, "
+                    "completed_at = now() WHERE organization_id = %s AND id = %s "
+                    "AND worker_id = %s AND attempt_count = 0 AND status = 'running'",
+                    (org_a, job_id, "ci-worker"),
+                )
+                assert stale_heartbeat.rowcount == 0
+                assert stale_progress.rowcount == 0
+                assert stale_terminal.rowcount == 0
+                current = worker.execute(
+                    "SELECT status, progress, attempt_count, worker_id, "
+                    "error_code, error_message FROM jobs "
+                    "WHERE organization_id = %s AND id = %s",
+                    (org_a, job_id),
+                ).fetchone()
+                assert current == ("running", 0, 1, "ci-worker", None, None)
             with pytest.raises(psycopg.errors.InsufficientPrivilege):
                 worker.execute("SELECT purge_expired_idempotency_keys(10)").fetchone()
     finally:
