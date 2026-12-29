@@ -995,6 +995,29 @@ class S3Storage(Storage):
         self._sync_local_directory(directory)
         return bundle
 
+    def load_dataset(self, dataset_id: str) -> pd.DataFrame:
+        directory = self.dataset_dir(dataset_id)
+        self._download_directory(directory)
+        frame = super().load_dataset(dataset_id)
+        # Persist any legacy-format upgrade or metadata repair performed by the base reader.
+        self._sync_local_directory(directory)
+        return frame
+
+    def dataset_metadata(self, dataset_id: str) -> dict[str, Any]:
+        metadata_path = self.dataset_dir(dataset_id) / "metadata.json"
+        if not self._download_remote_file(metadata_path):
+            raise FileNotFoundError("Dataset metadata was not found.")
+        metadata = super().dataset_metadata(dataset_id)
+        # Base metadata access can transparently upgrade legacy encryption envelopes.
+        self._upload_local_file(metadata_path)
+        return metadata
+
+    def model_metadata(self, run_id: str) -> dict[str, Any]:
+        metadata_path = self.model_dir(run_id) / "metadata.json"
+        if not self._download_remote_file(metadata_path):
+            raise FileNotFoundError("Model metadata was not found.")
+        return super().model_metadata(run_id)
+
     def list_datasets(self) -> list[dict[str, Any]]:
         ids = set()
         for key in self._list_object_keys(self._object_prefix("datasets")):
