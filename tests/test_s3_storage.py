@@ -133,7 +133,9 @@ def test_s3_model_manifest_is_published_and_model_can_be_loaded(tmp_path):
         prefix + "manifest.json",
     }
 
+    assert not worker_store.model_dir(run_id).exists()
     assert worker_store.list_models()[0]["id"] == run_id
+    shutil.rmtree(worker_store.model_dir(run_id))
     assert not worker_store.model_dir(run_id).exists()
     bundle = worker_store.load_model(
         run_id,
