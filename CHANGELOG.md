@@ -6,7 +6,7 @@
 - Replace Pandas nanosecond datetime assignment with per-value Python datetime conversion.
 - Reject ambiguous short-year date strings rather than silently reinterpret them.
 - Preserve support for ISO dates, YYYYMMDD, Excel serials, Unix timestamp units, and ancient dates.
-- Add model-training regressions for a 50,000-row Bank Marketing-shaped dataset, a mixed-schema dataset, and a public binary benchmark.
+- Verify model training and scoring across a 50,000-row Bank Marketing shape, Titanic-style mixed data, and bundled scikit-learn binary, multiclass, and regression datasets.
 - Declare python-dateutil directly in the production dependency set.
 
 
