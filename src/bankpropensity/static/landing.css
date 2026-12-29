@@ -1013,6 +1013,12 @@ body.landing-body {
   min-width: 145px;
 }
 
+/* Keep the final CTA legible even when global link colors are customized. */
+.landing-final-cta > a.landing-button-light {
+  background-color: #f2f7fb !important;
+  color: #071522 !important;
+}
+
 .landing-footer {
   width: min(100%, 1160px);
   margin: 54px auto 0;
