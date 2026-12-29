@@ -41,6 +41,46 @@ def _allowed_upload_extensions(source: str) -> set[str]:
     raise ValueError("Could not verify the literal ALLOWED_EXTENSIONS declaration.")
 
 
+def _target_names(target: ast.expr) -> set[str]:
+    if isinstance(target, ast.Name):
+        return {target.id}
+    if isinstance(target, (ast.Tuple, ast.List)):
+        names = set()
+        for element in target.elts:
+            names.update(_target_names(element))
+        return names
+    return set()
+
+
+def _constant_string(node: ast.AST) -> str | None:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left = _constant_string(node.left)
+        right = _constant_string(node.right)
+        if left is not None and right is not None:
+            return left + right
+    return None
+
+
+def _is_builtin_import_call(
+    node: ast.AST,
+    *,
+    dynamic_import_aliases: set[str],
+    builtin_module_aliases: set[str],
+) -> bool:
+    if not isinstance(node, ast.Call):
+        return False
+    if isinstance(node.func, ast.Name):
+        return node.func.id in dynamic_import_aliases
+    return (
+        isinstance(node.func, ast.Attribute)
+        and node.func.attr == "__import__"
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id in builtin_module_aliases
+    )
+
+
 def _source_uses_pillow_imagemath(source: str, filename: str = "<source>") -> bool:
     """Fail closed on direct or dynamic Pillow imports and ImageMath references."""
     tree = ast.parse(source, filename=filename)
@@ -48,7 +88,8 @@ def _source_uses_pillow_imagemath(source: str, filename: str = "<source>") -> bo
     dynamic_import_aliases = {"__import__"}
     builtin_module_aliases = set()
 
-    for node in ast.walk(tree):
+    nodes = list(ast.walk(tree))
+    for node in nodes:
         if isinstance(node, ast.Import):
             for alias in node.names:
                 if alias.name == "PIL" or alias.name.startswith("PIL."):
@@ -73,6 +114,32 @@ def _source_uses_pillow_imagemath(source: str, filename: str = "<source>") -> bo
                     for alias in node.names
                     if alias.name == "__import__"
                 )
+
+    # Include aliases assigned from dynamic import calls, e.g.
+    # loader = __import__("importlib"); loader.import_module("PIL.ImageMath").
+    for node in nodes:
+        if isinstance(node, ast.Assign):
+            targets = set().union(*(_target_names(target) for target in node.targets))
+            value = node.value
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            targets = _target_names(node.target)
+            value = node.value
+        else:
+            continue
+        if _is_builtin_import_call(
+            value,
+            dynamic_import_aliases=dynamic_import_aliases,
+            builtin_module_aliases=builtin_module_aliases,
+        ):
+            if not value.args:
+                return True
+            imported_module = _constant_string(value.args[0])
+            if imported_module is None:
+                return True
+            if imported_module == "importlib":
+                importlib_aliases.update(targets)
+            elif imported_module == "builtins":
+                builtin_module_aliases.update(targets)
 
     for node in ast.walk(tree):
         if isinstance(node, ast.Name) and node.id == "ImageMath":
@@ -111,16 +178,10 @@ def _source_uses_pillow_imagemath(source: str, filename: str = "<source>") -> bo
         if is_dynamic_import:
             if not node.args:
                 return True
-            module_argument = node.args[0]
-            if not (
-                isinstance(module_argument, ast.Constant)
-                and isinstance(module_argument.value, str)
-            ):
+            module_argument = _constant_string(node.args[0])
+            if module_argument is None:
                 return True
-            if (
-                module_argument.value == "PIL"
-                or module_argument.value.startswith("PIL.")
-            ):
+            if module_argument == "PIL" or module_argument.startswith("PIL."):
                 return True
 
         if (
