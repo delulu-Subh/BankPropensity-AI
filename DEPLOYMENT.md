@@ -44,7 +44,9 @@ Production startup requires:
 | `BANKPROPENSITY_POSTGRES_CA_FILE` | Required in production; readable trusted CA file for PostgreSQL `sslmode=verify-full` |
 | `BANKPROPENSITY_REDIS_CA_FILE` | Optional production CA file for Redis/Valkey; system trust is used when omitted |
 | `BANKPROPENSITY_INSTANCE` | Private local cache/staging path. With `BANKPROPENSITY_STORAGE_BACKEND=filesystem`, this must be durable and shared by web/worker. With `s3`, it is only a per-instance cache and may be ephemeral. |
-| `BANKPROPENSITY_WORKER_HEARTBEAT_FILE` | Optional override; defaults to `<BANKPROPENSITY_INSTANCE>/.worker-heartbeat`. Web and worker must see the same private volume. Production readiness returns 503 if the heartbeat is missing or older than 90 seconds. |
+| `BANKPROPENSITY_WORKER_HEARTBEAT_BACKEND` | `file` (default) or `redis`; use `redis` when web and worker run as separate services/instances. |
+| `BANKPROPENSITY_WORKER_HEARTBEAT_FILE` | File-mode only. Optional override; defaults to `<BANKPROPENSITY_INSTANCE>/.worker-heartbeat`. Web and worker must see the same private volume. |
+| Redis heartbeat | Redis mode uses the verified `BANKPROPENSITY_RATE_LIMIT_STORAGE_URI` and the key `bankpropensity:worker:heartbeat` with a 180-second TTL. Readiness considers heartbeats older than 90 seconds stale and fails closed on Redis errors. |
 | `BANKPROPENSITY_MIGRATIONS_DIR` | Directory containing `sqlite/` and `postgres/` migration folders; Docker sets `/app/migrations` |
 | `BANKPROPENSITY_METRICS_TOKEN` | Optional scrape token for `/metrics` |
 | `BANKPROPENSITY_STORAGE_BACKEND` | `filesystem` (default) or `s3`; use `s3` for horizontally scaled production web/worker services |
@@ -56,6 +58,8 @@ Production startup requires:
 | AWS credentials | Prefer workload IAM roles. On Render, provide a dedicated restricted `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` pair as secret environment variables. Never share backup-bucket credentials. |
 
 `BANKPROPENSITY_STORAGE_ENCRYPTION_KEY` protects stored dataset CSVs/metadata, trained model artifacts/metadata, exports, and staged batch inputs using AES-256-GCM. It is a separate key from the Flask session and model-signing secrets and must be identical in the web and worker processes. Back it up in a secret manager. Loss of the key makes ciphertext unreadable; rotating it requires a controlled decrypt/re-encrypt procedure. The application does not encrypt SQLite database pages, so this is file-level encryption and not a complete database encryption-at-rest guarantee.
+
+For split web/worker deployments (for example, Render web and background-worker services), set `BANKPROPENSITY_WORKER_HEARTBEAT_BACKEND=redis` on both services. Do not set a file heartbeat path in this topology: Render services do not share their container filesystems. The worker refreshes a Redis key with a 180-second TTL; web readiness returns 503 when the key is missing, older than 90 seconds, malformed, or Redis is unavailable. The existing Docker Compose deployment may keep the default `file` backend because web and worker intentionally mount the same private named volume.
 
 ### Shared S3 artifact storage
 
