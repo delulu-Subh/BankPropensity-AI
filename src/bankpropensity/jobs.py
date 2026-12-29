@@ -462,11 +462,62 @@ def _execute_job_inner(
     requested_by = str(job["requested_by"])
     kind = str(job["kind"])
     payload = job.get("payload") or {}
+    worker_id = str(job.get("worker_id") or "")
     started = time.perf_counter()
+    result: dict[str, Any] = {}
 
     try:
-        result: dict[str, Any] = {}
-        if kind == "train":
+        with db.transaction(org_id=org_id, immediate=True) as lease_session:
+            owned = _owned_job_row(
+                lease_session,
+                db,
+                organization_id=org_id,
+                job_id=job_id,
+                worker_id=worker_id,
+            )
+            if owned is None:
+                raise JobLeaseLostError("This worker no longer owns the job lease.")
+            if owned.get("cancel_requested"):
+                raise JobCancelledError("Job cancellation was requested by the user.")
+
+        # A prior attempt may have committed the trained model and linked it to this
+        # job before losing its final acknowledgement. Resume from that checkpoint
+        # rather than training and publishing a second model.
+        if kind == "train" and job.get("model_run_id"):
+            resumed_model_id = str(job["model_run_id"])
+            with db.transaction(org_id=org_id, immediate=True) as s:
+                owned = _owned_job_row(
+                    s,
+                    db,
+                    organization_id=org_id,
+                    job_id=job_id,
+                    worker_id=worker_id,
+                )
+                if owned is None:
+                    raise JobLeaseLostError("This worker no longer owns the job lease.")
+                existing_model = s.fetchone(
+                    "SELECT id, champion_name, metadata FROM model_runs "
+                    "WHERE organization_id = ? AND id = ? AND status = 'succeeded'",
+                    (org_id, resumed_model_id),
+                )
+            if existing_model is None:
+                raise RuntimeError("The job's committed model checkpoint is missing.")
+            existing_metadata = json_loads(existing_model.get("metadata"), {})
+            if not isinstance(existing_metadata, dict):
+                existing_metadata = {}
+            result = {
+                "model_run_id": resumed_model_id,
+                "champion_name": str(existing_model.get("champion_name") or ""),
+                "target_rows_used": int(
+                    existing_metadata.get("target_rows_used", existing_metadata.get("rows", 0))
+                    or 0
+                ),
+                "target_rows_dropped": int(existing_metadata.get("target_rows_dropped", 0) or 0),
+            }
+
+        if kind == "train" and result:
+            pass
+        elif kind == "train":
             dataset_id = str(job["dataset_id"])
             with db.transaction(org_id=org_id) as s:
                 ds = s.fetchone(
