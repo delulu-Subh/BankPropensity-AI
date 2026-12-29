@@ -1100,7 +1100,7 @@ class S3Storage(Storage):
         root_prefix = self.prefix + "/"
         keys = self._list_object_keys(root_prefix)
         if not keys:
-            raise FileNotFoundError("S3 application artifact prefix is empty.")
+            return 0
 
         materialized = 0
         seen: set[str] = set()
