@@ -25,6 +25,8 @@ from bankpropensity.data.column_detection import (
     is_text_like,
     normalize_boolean_series,
 )
+from bankpropensity.data.association_rules import mine_association_rules
+from bankpropensity.data.text_analysis import summarize_text_columns
 from bankpropensity.data.dates import (
     date_value_to_epoch_days,
     epoch_days_to_iso,
@@ -1475,6 +1477,12 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
         row_count,
         analysis_sample,
     )
+    # Mining operates on a reproducible bounded sample. It stores only anonymized
+    # category/quantile levels and aggregate support, confidence, and lift statistics.
+    association_rules = mine_association_rules(analysis_sample, columns)
+    # Free-text analysis records aggregate structure/quality measures only; it never
+    # persists token strings, phrases, or example records.
+    text_analysis = summarize_text_columns(analysis_sample, columns)
     analysis_plan = _build_workflow_recommendations(
         frame,
         automl,
@@ -1505,6 +1513,8 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
         "columns": columns,
         "observations": observations,
         "insights": insights,
+        "association_rules": association_rules,
+        "text_analysis": text_analysis,
         "statistical_context": {
             "analysis_sample_rows": int(len(analysis_sample)),
             "sample_row_limit": PROFILE_SAMPLE_ROWS,
