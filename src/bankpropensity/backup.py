@@ -414,7 +414,7 @@ def _validate_restore_target(target_instance: Path) -> Path:
     for part in target.parts[1:-1]:
         current = current / part
         try:
-            mode = current.lstat().st_mode
+            current.lstat()
         except FileNotFoundError:
             continue
         if current.is_symlink():
