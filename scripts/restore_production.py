@@ -9,13 +9,26 @@ import tempfile
 from pathlib import Path
 
 from bankpropensity.artifacts import is_placeholder_secret
-from bankpropensity.backup import BackupError, restore_encrypted_backup
+from bankpropensity.backup import (
+    BackupError,
+    download_encrypted_backup_from_s3,
+    restore_encrypted_backup,
+)
 from bankpropensity.storage import S3Storage, create_storage
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--backup-file", required=True, type=Path)
+    backup_source = parser.add_mutually_exclusive_group(required=True)
+    backup_source.add_argument(
+        "--backup-file",
+        type=Path,
+        help="Existing encrypted local .bpbackup file.",
+    )
+    backup_source.add_argument(
+        "--backup-s3-uri",
+        help="Exact s3://bucket/object URI of an encrypted backup.",
+    )
     parser.add_argument(
         "--target-instance",
         required=True,
@@ -82,15 +95,33 @@ def main() -> int:
         parser.error("BANKPROPENSITY_STORAGE_BACKEND must be filesystem or s3.")
 
     try:
-        manifest = restore_encrypted_backup(
-            backup_file=args.backup_file,
-            dsn=dsn,
-            target_instance=args.target_instance,
-            confirmed_database=args.confirm_database_name,
-            encryption_secret=secret,
-            runtime_uid=args.runtime_uid,
-            runtime_gid=args.runtime_gid,
-        )
+        if args.backup_s3_uri:
+            with tempfile.TemporaryDirectory(
+                prefix="bankpropensity-backup-download-"
+            ) as temporary:
+                downloaded_backup = download_encrypted_backup_from_s3(
+                    args.backup_s3_uri,
+                    Path(temporary) / "backup.bpbackup",
+                )
+                manifest = restore_encrypted_backup(
+                    backup_file=downloaded_backup,
+                    dsn=dsn,
+                    target_instance=args.target_instance,
+                    confirmed_database=args.confirm_database_name,
+                    encryption_secret=secret,
+                    runtime_uid=args.runtime_uid,
+                    runtime_gid=args.runtime_gid,
+                )
+        else:
+            manifest = restore_encrypted_backup(
+                backup_file=args.backup_file,
+                dsn=dsn,
+                target_instance=args.target_instance,
+                confirmed_database=args.confirm_database_name,
+                encryption_secret=secret,
+                runtime_uid=args.runtime_uid,
+                runtime_gid=args.runtime_gid,
+            )
     except BackupError as exc:
         print(f"Restore failed: {exc}", file=sys.stderr)
         return 1
