@@ -975,6 +975,76 @@ def test_postgres_security_definer_function_privileges_are_least_privilege():
 
 
 
+def _postgres_upload_child_with_connection_drop(
+    notify_pipe,
+    database_url: str,
+    data_root: str,
+    email: str,
+    password: str,
+    upload_request_key: str,
+    csv_payload: bytes,
+) -> None:
+    """Submit an upload through a web-role connection selected by application_name."""
+    import io
+    import os
+    import traceback
+
+    from bankpropensity.web import create_app
+
+    app = None
+    try:
+        app = create_app(
+            {
+                "TESTING": True,
+                "ENVIRONMENT": "test",
+                "AUTO_MIGRATE": False,
+                "CSRF_ENABLED": False,
+                "SECRET_KEY": "postgres-commit-drop-session-secret-0123456789",
+                "ARTIFACT_SIGNING_KEY": "postgres-commit-drop-signing-key-0123456789",
+                "DATA_ROOT": data_root,
+                "DATABASE_URL": database_url,
+            }
+        )
+        db = app.extensions["db"]
+        db.close()
+        db._postgres_pool = None
+
+        client = app.test_client()
+        login = client.post(
+            "/login",
+            data={"email": email, "password": password},
+        )
+        if login.status_code != 302:
+            raise AssertionError(f"Child login failed: HTTP {login.status_code}")
+        notify_pipe.send(("request_started", os.getpid()))
+        response = client.post(
+            "/datasets/upload",
+            data={
+                "upload_request_key": upload_request_key,
+                "file": (io.BytesIO(csv_payload), "postgres-commit-drop.csv"),
+            },
+            content_type="multipart/form-data",
+        )
+        notify_pipe.send(("request_response", response.status_code))
+    except BaseException as exc:
+        try:
+            notify_pipe.send(
+                ("request_error", type(exc).__name__, str(exc), traceback.format_exc())
+            )
+        except Exception:
+            pass
+    finally:
+        if app is not None:
+            try:
+                app.extensions["db"].close()
+            except Exception:
+                pass
+        try:
+            notify_pipe.close()
+        except Exception:
+            pass
+
+
 def test_postgres_upload_reconciles_after_process_crash_post_commit(tmp_path, monkeypatch):
     """A killed web process after COMMIT must replay one dataset and one audit row."""
     import io
@@ -1141,6 +1211,230 @@ def test_postgres_upload_reconciles_after_process_crash_post_commit(tmp_path, mo
             )
             admin.execute("DELETE FROM users WHERE id = %s", (user_id,))
             admin.execute("DELETE FROM organizations WHERE id = %s", (organization_id,))
+
+def test_postgres_upload_reconciles_when_connection_drops_during_commit(
+    tmp_path, monkeypatch
+):
+    """Terminate PostgreSQL's backend while COMMIT is executing a deferred trigger."""
+    import multiprocessing
+    import time
+    from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+    from bankpropensity import web
+    from bankpropensity.auth import hash_password
+    from bankpropensity.web import create_app
+
+    organization_id = uuid.uuid4()
+    user_id = uuid.uuid4()
+    suffix = uuid.uuid4().hex[:12]
+    email = f"commit-drop-{suffix}@example.test"
+    password = "PostgresCommitDrop!2026"
+    request_key = uuid.uuid4().hex
+    application_name = f"bp-commit-drop-{suffix}"
+    csv_payload = (
+        b"age,segment,subscribed\\n"
+        b"24,retail,yes\\n"
+        b"28,small_business,no\\n"
+        b"31,retail,yes\\n"
+        b"35,small_business,no\\n"
+    )
+    data_root = tmp_path / "postgres-commit-drop"
+    function_name = f"ci_commit_delay_{suffix}"
+    trigger_name = f"ci_commit_delay_trigger_{suffix}"
+    process = None
+    parent_pipe = None
+    child_pipe = None
+    app = None
+    admin = None
+    trigger_created = False
+    terminated_backend = None
+
+    with psycopg.connect(ADMIN_DSN) as setup:
+        setup.execute(
+            "INSERT INTO organizations (id, name, slug) VALUES (%s, %s, %s)",
+            (organization_id, "PostgreSQL Commit Disconnect", f"commit-drop-{suffix}"),
+        )
+        setup.execute(
+            "INSERT INTO users (id, email, password_hash, display_name) "
+            "VALUES (%s, %s, %s, %s)",
+            (user_id, email, hash_password(password), "Commit Disconnect Test"),
+        )
+        setup.execute(
+            "INSERT INTO memberships (organization_id, user_id, role) "
+            "VALUES (%s, %s, 'owner')",
+            (organization_id, user_id),
+        )
+        setup.execute(
+            f"CREATE FUNCTION public.{function_name}() RETURNS trigger "
+            "LANGUAGE plpgsql AS $body$ BEGIN "
+            "PERFORM pg_sleep(20); RETURN NULL; END $body$"
+        )
+        setup.execute(
+            f"CREATE CONSTRAINT TRIGGER {trigger_name} "
+            "AFTER INSERT ON public.datasets DEFERRABLE INITIALLY DEFERRED "
+            f"FOR EACH ROW EXECUTE FUNCTION public.{function_name}()"
+        )
+        trigger_created = True
+
+    # Retain verified TLS parameters and add a unique PostgreSQL session label.
+    parts = urlsplit(WEB_DSN)
+    query = [
+        (key, value)
+        for key, value in parse_qsl(parts.query, keep_blank_values=True)
+        if key != "application_name"
+    ]
+    query.append(("application_name", application_name))
+    child_dsn = urlunsplit(
+        (parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment)
+    )
+
+    context = multiprocessing.get_context("spawn")
+    parent_pipe, child_pipe = context.Pipe(duplex=True)
+    process = context.Process(
+        target=_postgres_upload_child_with_connection_drop,
+        args=(
+            child_pipe,
+            child_dsn,
+            str(data_root),
+            email,
+            password,
+            request_key,
+            csv_payload,
+        ),
+    )
+
+    try:
+        admin = psycopg.connect(ADMIN_DSN, autocommit=True)
+        process.start()
+        child_pipe.close()
+        child_pipe = None
+        assert parent_pipe.poll(60), "Child did not start the upload request."
+        started = parent_pipe.recv()
+        assert started[0] == "request_started", (
+            f"Child failed before starting upload: {started!r}"
+        )
+
+        # A deferred constraint trigger sleeps inside COMMIT. Observe that exact
+        # backend statement and terminate it, forcing a real TCP disconnect while
+        # the server is still processing the commit.
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            active_commit = admin.execute(
+                "SELECT pid FROM pg_stat_activity "
+                "WHERE application_name = %s AND state = 'active' "
+                "AND query ~* '^\\s*COMMIT' LIMIT 1",
+                (application_name,),
+            ).fetchone()
+            if active_commit is not None:
+                terminated_backend = int(active_commit[0])
+                break
+            if parent_pipe.poll(0.1):
+                early = parent_pipe.recv()
+                raise AssertionError(
+                    f"Upload finished before reaching COMMIT: {early!r}"
+                )
+            if not process.is_alive():
+                raise AssertionError(
+                    f"Upload child exited before COMMIT; exit={process.exitcode}"
+                )
+        assert terminated_backend is not None, (
+            "No active COMMIT statement was observed for the upload connection."
+        )
+        terminated = admin.execute(
+            "SELECT pg_terminate_backend(%s)",
+            (terminated_backend,),
+        ).fetchone()[0]
+        assert terminated is True
+
+        assert parent_pipe.poll(30), (
+            "Web process did not receive/report the commit connection loss."
+        )
+        outcome = parent_pipe.recv()
+        assert outcome[0] == "request_error", (
+            f"Expected an upload database error after backend termination: {outcome!r}"
+        )
+        assert outcome[1] in {
+            "DatabaseUnavailableError",
+            "OperationalError",
+            "InterfaceError",
+        }, f"Unexpected upload failure after COMMIT disconnect: {outcome!r}"
+
+        process.join(timeout=20)
+        assert not process.is_alive()
+        assert process.exitcode == 0
+
+        counts = admin.execute(
+            "SELECT "
+            "(SELECT COUNT(*) FROM datasets "
+            " WHERE organization_id = %s AND created_by = %s "
+            " AND upload_request_key = %s), "
+            "(SELECT COUNT(*) FROM audit_events "
+            " WHERE organization_id = %s AND actor_user_id = %s "
+            " AND action = 'dataset.uploaded')",
+            (organization_id, user_id, request_key, organization_id, user_id),
+        ).fetchone()
+        assert counts == (0, 0)
+
+        dataset_root = data_root / "datasets"
+        assert not dataset_root.exists() or not list(dataset_root.iterdir())
+
+    finally:
+        if process is not None and process.is_alive():
+            process.kill()
+            process.join(timeout=15)
+        if child_pipe is not None:
+            child_pipe.close()
+        if parent_pipe is not None:
+            parent_pipe.close()
+        if admin is not None:
+            if trigger_created:
+                admin.execute(
+                    f"DROP TRIGGER IF EXISTS {trigger_name} ON public.datasets"
+                )
+                admin.execute(
+                    f"DROP FUNCTION IF EXISTS public.{function_name}()"
+                )
+            admin.execute(
+                "DELETE FROM audit_events WHERE organization_id = %s",
+                (organization_id,),
+            )
+            admin.execute(
+                "DELETE FROM datasets WHERE organization_id = %s",
+                (organization_id,),
+            )
+            admin.execute(
+                "DELETE FROM memberships WHERE organization_id = %s",
+                (organization_id,),
+            )
+            admin.execute("DELETE FROM users WHERE id = %s", (user_id,))
+            admin.execute("DELETE FROM organizations WHERE id = %s", (organization_id,))
+            admin.close()
+        elif trigger_created:
+            with psycopg.connect(ADMIN_DSN) as cleanup:
+                cleanup.execute(
+                    f"DROP TRIGGER IF EXISTS {trigger_name} ON public.datasets"
+                )
+                cleanup.execute(
+                    f"DROP FUNCTION IF EXISTS public.{function_name}()"
+                )
+                cleanup.execute(
+                    "DELETE FROM audit_events WHERE organization_id = %s",
+                    (organization_id,),
+                )
+                cleanup.execute(
+                    "DELETE FROM datasets WHERE organization_id = %s",
+                    (organization_id,),
+                )
+                cleanup.execute(
+                    "DELETE FROM memberships WHERE organization_id = %s",
+                    (organization_id,),
+                )
+                cleanup.execute("DELETE FROM users WHERE id = %s", (user_id,))
+                cleanup.execute(
+                    "DELETE FROM organizations WHERE id = %s",
+                    (organization_id,),
+                )
+
 
 def test_postgres_dataset_upload_reconciles_after_commit_acknowledgement_loss(
     tmp_path, monkeypatch
