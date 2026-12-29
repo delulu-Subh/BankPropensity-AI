@@ -179,7 +179,11 @@ def test_automl_recommends_binary_target_and_excludes_high_confidence_leakage():
     assert assessment["training_supported"] is True
     assert assessment["recommended_target"] == "subscribed"
     assert "target_copy" in assessment["auto_excluded_columns"]
-    assert "duration" in assessment["auto_excluded_columns"]
+    assert "duration" not in assessment["auto_excluded_columns"]
+    duration_warning = next(
+        item for item in assessment["leakage_suspects"] if item["column"] == "duration"
+    )
+    assert duration_warning["auto_exclude"] is False
     assert any(
         item["column"] == "target_copy" and item["severity"] == "critical"
         for item in assessment["leakage_suspects"]
