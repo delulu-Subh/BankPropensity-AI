@@ -649,9 +649,10 @@ def _binary_target_candidates(
     candidates: list[dict[str, Any]] = []
     for column in frame.columns:
         series = frame[column]
-        if series.isna().any():
-            continue
-        counts = series.astype(str).value_counts()
+        labels = series.astype("string").str.strip()
+        valid_target = series.notna() & labels.notna() & labels.ne("")
+        counts = labels.loc[valid_target].value_counts()
+        valid_rows = int(valid_target.sum())
         if len(counts) == 2 and int(counts.min()) >= 10:
             profile = profile_by_name.get(str(column), {})
             manual_only_reasons = []
@@ -661,11 +662,19 @@ def _binary_target_candidates(
                 manual_only_reasons.append("identifier-like field")
             if profile.get("date_like"):
                 manual_only_reasons.append("date field")
+            missing_target_rows = int(len(series) - valid_rows)
             candidates.append(
                 {
                     "name": str(column),
-                    "classes": sorted(counts.index.tolist()),
-                    "minority_pct": round(100.0 * float(counts.min()) / float(counts.sum()), 2),
+                    "classes": sorted(str(label) for label in counts.index.tolist()),
+                    "minority_pct": round(
+                        100.0 * float(counts.min()) / float(valid_rows), 2
+                    ),
+                    "rows_with_target": valid_rows,
+                    "rows_without_target": missing_target_rows,
+                    "target_coverage_pct": round(
+                        100.0 * valid_rows / max(1, len(series)), 2
+                    ),
                     "manual_only": bool(manual_only_reasons),
                     "manual_only_reasons": manual_only_reasons,
                 }
