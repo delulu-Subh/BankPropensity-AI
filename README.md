@@ -14,6 +14,137 @@ Try the deployed application: **[Open BankPropensity AI](https://bankpropensity-
 
 Dataset file contents and metadata, trained model artifacts and metadata, exports, and staged batch inputs are encrypted using authenticated AES-256-GCM file encryption. The separate `BANKPROPENSITY_STORAGE_ENCRYPTION_KEY` is shared by web and worker processes and must be backed up securely and kept stable. The SQLite database itself is not application-encrypted and the free Render filesystem is ephemeral; file encryption does not provide database encryption, backups, durable storage, or a restore guarantee. Do not upload real bank customer records, credentials, regulated data, or confidential datasets to the free demo.
 
+## Dataset requirements and analysis compatibility
+
+BankPropensity AI works with **structured, tabular data across industries**. Banking is the original use case, not a required schema. Datasets about students, employees, customers, sales, inventory, telecom usage, insurance operations, service activity, and other business processes can be analysed when their columns and observations meet the requirements of a supported task.
+
+A dataset does **not** need to contain every kind of column, a predefined set of names, or a target label for every analysis. Requirements are task-specific: a dataset may be suitable for profiling, segmentation, and anomaly detection while being unsuitable for supervised prediction or time-series forecasting.
+
+### Upload format and structure
+
+| Requirement | Current reader boundary |
+|---|---|
+| Accepted formats | CSV (.csv) and Excel (.xlsx) |
+| Maximum data rows | 50,000 |
+| Maximum columns | 200 |
+| Header | Required |
+| Column names | Must be non-empty and unique after trimming whitespace |
+| Data records | At least one non-empty record |
+| CSV structure | Every non-empty record must have the same number of fields as the header |
+| Text/cell safeguards | 4,096 characters per cell and 64 MiB of total text content |
+| Excel safeguards | One worksheet is read per import; expanded workbook limit and ZIP safeguards are enforced |
+
+CSV files must be valid UTF-8. For XLSX files, the active worksheet is used by default unless a worksheet is selected. Parquet, JSON/NDJSON, TSV, and direct database imports are not supported by the current upload reader.
+
+Use one row per observation (for example, one customer, student, employee, transaction, product-period, or service event) and one column per attribute. Keep column headers descriptive and stable. Numeric, categorical, Boolean, and date/time values can be useful, depending on the analysis.
+
+Example:
+
+| customer_id | age | region | monthly_charges | contract_type | churn |
+|---|---:|---|---:|---|---:|
+| C001 | 25 | Kolkata | 499 | Monthly | 0 |
+| C002 | 34 | Delhi | 899 | Annual | 1 |
+| C003 | 29 | Mumbai | 699 | Monthly | 0 |
+| C004 | 42 | Kolkata | 1,099 | Annual | 1 |
+
+Here, **churn** is the supervised target, while the other columns describe each customer. An identifier such as **customer_id** is useful for record tracking but should not normally be a model predictor.
+
+### Requirements by analysis type
+
+#### 1. Supervised machine learning — target required
+
+Supervised learning uses a target column containing the outcome the model should learn. At least one additional usable predictor column is required.
+
+| Task | Target requirements enforced by the trainer |
+|---|---|
+| Binary classification | Exactly 2 non-empty classes; at least 20 labelled rows in total and at least 10 rows in each class |
+| Multiclass classification | 3–12 classes; at least 30 non-empty labelled rows in total and at least 10 rows in each class |
+| Regression | At least 30 finite numeric target values and at least 10 distinct target values after invalid/missing target values are removed |
+
+For binary classification, select the positive class when it cannot be inferred unambiguously. Missing or blank target rows are excluded from supervised fitting and their counts are reported. These are minimum technical eligibility checks, not recommendations for statistically adequate sample size. A dataset that only just meets a minimum can produce unstable estimates, especially when classes are imbalanced or records are dependent.
+
+Examples of possible targets:
+
+| Domain | Classification target | Regression target |
+|---|---|---|
+| Banking | Deposit subscription, delinquency indicator | Transaction amount |
+| Telecom | Customer churn | Monthly usage or revenue |
+| Education | Pass/fail, performance category | Final marks |
+| HR | Employee attrition | Tenure or performance measure |
+| Retail | Purchase conversion | Sales revenue |
+| Insurance | Claim outcome | Claim amount |
+| Real estate | Property category | Property price |
+
+These are examples, not preconfigured industry schemas. Choose a target whose meaning is clear and whose value would genuinely be known at the time the prediction is made.
+
+#### 2. Segmentation / clustering — no target required
+
+Mini-batch K-Means clustering requires at least **10 records** and enough usable feature variation to form at least two distinct groups. Use descriptive columns such as spending, usage, attendance, tenure, service preferences, or operational measures.
+
+A target label is not needed. Identifier-like, sensitive/protected, selected outcome, constant, and otherwise unusable columns are excluded from the target-free feature matrix. A dataset can pass the row-count check and still be unsuitable if no useful features or distinct structure remain.
+
+#### 3. Anomaly detection — no target required
+
+Isolation Forest anomaly detection requires at least **20 records** and at least one usable feature after feature screening. The expected anomaly share is configurable from 1% to 20%; the default is **5%**.
+
+The flagged share is a modelling setting, not a measured fraud rate or proof that a record is erroneous. Anomaly scores are relative to the supplied dataset. Review flagged records in context before acting on them.
+
+#### 4. Time-series forecasting — date/time and numeric measure required
+
+Forecasting requires two distinct columns:
+
+- A date/time column whose values can be interpreted consistently.
+- A numeric measure to aggregate over time (for example, sales, revenue, attendance count, demand, usage, or transaction volume).
+
+The worker requires at least **20 source rows with valid date and numeric values** and at least **20 periods after aggregation**. Supported frequencies are daily, weekly, and monthly. Supported period aggregations are **sum**, **mean**, and **last**. The forecast horizon is 1–24 periods.
+
+Only short interior gaps of up to two consecutive periods are interpolated. Long gaps and missing periods at the beginning or end of the series are rejected rather than silently fabricated. Forecasting is not applicable to a plain customer snapshot with no usable time axis and measure. A date-looking column by itself is not enough.
+
+### Missing values, column handling, and data-quality warnings
+
+A dataset does not need to be perfectly clean, but missingness and inconsistent values can reduce the amount and quality of usable evidence.
+
+- **Missing predictor values:** supervised numeric predictors use median imputation; categorical predictors use most-frequent imputation and categorical encoding. Target-free preprocessing also imputes numeric and categorical features.
+- **Missing or invalid target values:** rows without a usable target are excluded from supervised fitting and counted in the run diagnostics.
+- **Numeric-looking text:** values may be coerced to numeric for analysis when appropriate; the uploaded source values are not rewritten.
+- **Categorical and Boolean fields:** supported through preprocessing and encoding/normalisation. Previously unseen categories at scoring time are handled through the configured infrequent-category behaviour.
+- **Identifiers and constant fields:** identifier-like fields are normally excluded from model predictors to reduce memorisation; constant or entirely missing fields cannot contribute useful variation. Review the model's feature-inclusion/exclusion report.
+- **Potential target leakage:** profiling and training checks look for suspicious outcome or post-outcome fields. These checks are heuristic; users must still ensure that every predictor would be available at the intended prediction time.
+- **Sensitive attributes:** the application can flag fields based on column names and profile evidence. Such flags are precautionary, not a definitive legal classification or fairness assessment. Review lawful basis, necessity, proxy risk, and subgroup performance before operational use.
+
+Do not put customer IDs, names, phone numbers, email addresses, account numbers, or other direct identifiers into a public demo dataset. Prefer synthetic or appropriately de-identified data.
+
+### What happens when a workflow is not suitable?
+
+The upload can still be valid even when one analysis is unavailable. For example:
+
+| Dataset characteristics | Suitable analyses |
+|---|---|
+| Customer snapshot with a labelled churn column, no date column | Supervised churn prediction; clustering; anomaly detection; profiling and statistics |
+| Customer snapshot with no target column | Clustering; anomaly detection; profiling and statistics |
+| Dated sales observations with a numeric sales measure | Forecasting; profiling and statistics; other tasks only if their own requirements are met |
+| Student records with a labelled pass/fail or marks column | Supervised classification or regression; clustering; anomaly detection when feature requirements are met |
+
+An analysis that lacks its required target, class support, usable features, or time axis should be reported as **not applicable**, with the missing requirement explained. It should not be treated as proof that the entire dataset is bad. If an ineligible workflow is nevertheless queued and fails, inspect the job's failure detail: that may indicate an eligibility/routing or worker issue that needs investigation, rather than a general upload/data-quality failure.
+
+Likewise, a job failure after a dataset has passed upload validation does not automatically mean the user supplied bad data. Use the job error, selected columns, profiling report, and data-quality diagnostics to distinguish invalid input, an unsuitable analysis, and an application defect.
+
+### Dataset preparation checklist
+
+Before uploading, confirm that:
+
+- The file is CSV or XLSX and within the row, column, cell, and workbook limits.
+- It has a clear header with unique, non-empty column names.
+- Each row represents one observation and the records have a consistent structure.
+- The selected target exists, is meaningful, and has enough labelled examples for the intended supervised task.
+- There is at least one useful predictor apart from the target.
+- Date and numeric measure columns are available when forecasting is intended.
+- Identifiers, post-outcome fields, leakage risks, and sensitive attributes have been reviewed.
+- Missing values, class imbalance, duplicate records, and unusual values are understood.
+- The data is synthetic or appropriately de-identified when using the public demo.
+
+**Do not force every dataset through every algorithm.** BankPropensity AI should run the analyses supported by the evidence in the uploaded data, explain which workflows are applicable, and state why an analysis cannot run when its requirements are not met. Meeting a minimum threshold only makes a run technically eligible; it does not guarantee reliable predictions, causal conclusions, or suitability for consequential decisions.
+
 ## Main workflow
 
 1. In local loopback SQLite development, the application opens a private local workspace automatically without an administrator password or login page. Remote and production deployments require authenticated user accounts; there is no public self-registration.
