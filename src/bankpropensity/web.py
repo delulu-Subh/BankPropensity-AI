@@ -816,13 +816,10 @@ def _automatic_forecast_date(
         candidates.append((semantic_score, str(name), unique_values))
     if not candidates:
         return None, None
-    candidates.sort(key=lambda item: (item[0], len(item[2])), reverse=True)
-    if len(candidates) > 1:
-        first, second = candidates[0], candidates[1]
-        if first[0] == second[0] and first[0] == 0:
-            return None, None
-        if first[0] == second[0] and len(first[2]) == len(second[2]):
-            return None, None
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    if len(candidates) > 1 and candidates[0][0] == candidates[1][0]:
+        # More rows do not make one of two equally plausible event-time axes correct.
+        return None, None
     gaps = [
         right - left
         for left, right in zip(candidates[0][2], candidates[0][2][1:])
@@ -880,6 +877,11 @@ def _automatic_forecast_measures(
                 "quantity",
                 "enrollment",
                 "admission",
+                "orders",
+                "transactions",
+                "spend",
+                "profit",
+                "total",
             )
             if token in lowered
         )
@@ -889,15 +891,25 @@ def _automatic_forecast_measures(
                 "score",
                 "rate",
                 "average",
+                "avg",
                 "price",
                 "balance",
                 "temperature",
                 "duration",
+                "ratio",
+                "percentage",
+                "margin",
             )
             if token in lowered
         )
-        aggregation = "sum" if sum_score > mean_score else "mean"
         semantic_score = max(sum_score, mean_score)
+        if semantic_score == 0:
+            continue
+        aggregation = (
+            "review"
+            if sum_score and mean_score and sum_score == mean_score
+            else "sum" if sum_score > mean_score else "mean"
+        )
         candidates.append((semantic_score, name, aggregation))
     candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
     return [(name, aggregation) for _score, name, aggregation in candidates[:limit]]
@@ -1067,8 +1079,25 @@ def _queue_automatic_dataset_analyses(
 
     date_column, frequency = _automatic_forecast_date(frame, profile)
     if date_column and frequency:
-        measures = _automatic_forecast_measures(frame, profile, limit=5)
-        if measures:
+        measures = _automatic_forecast_measures(frame, profile, limit=6)
+        if len(measures) > 5 or any(
+            aggregation == "review" for _name, aggregation in measures
+        ):
+            state["pending_decisions"].append(
+                {
+                    "task": "forecasting",
+                    "question": "Which numeric measure and aggregation should be forecast?",
+                    "reason": (
+                        "More than five plausible measures were found, or a measure name "
+                        "does not establish whether sum or mean is appropriate. No forecast "
+                        "was queued using an arbitrary aggregation."
+                    ),
+                    "date_column": date_column,
+                    "measure_candidates": profile.get("numeric_columns") or [],
+                    "aggregation_options": ["sum", "mean", "last"],
+                }
+            )
+        elif measures:
             for target_column, aggregation in measures:
                 queue(
                     "time_series_forecast",
@@ -1081,6 +1110,20 @@ def _queue_automatic_dataset_analyses(
                         "horizon": 12,
                     },
                 )
+        elif profile.get("numeric_columns"):
+            state["pending_decisions"].append(
+                {
+                    "task": "forecasting",
+                    "question": "Which numeric measure and aggregation should be forecast?",
+                    "reason": (
+                        "Numeric fields are present, but their names do not establish a "
+                        "defensible measure or aggregation. Choose the measure explicitly."
+                    ),
+                    "date_column": date_column,
+                    "measure_candidates": profile.get("numeric_columns") or [],
+                    "aggregation_options": ["sum", "mean", "last"],
+                }
+            )
         else:
             state["not_applicable"].append(
                 {
