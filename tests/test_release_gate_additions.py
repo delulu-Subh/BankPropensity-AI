@@ -65,7 +65,7 @@ def login(client, email: str):
 
 def upload_request_key_from_html(html: str) -> str:
     match = re.search(
-        r'name="upload_request_key"\\s+value="([a-f0-9]{32})"',
+        r'name="upload_request_key"\s+value="([a-f0-9]{32})"',
         html,
     )
     assert match, "Expected a 128-bit upload request token in the form."
