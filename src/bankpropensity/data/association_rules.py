@@ -29,7 +29,7 @@ def _numeric_values(series: pd.Series) -> pd.Series:
     values = (
         series.astype("string")
         .str.strip()
-        .str.replace(r"^[£$€₹]\\s*", "", regex=True)
+        .str.replace(r"^[£$€₹]\s*", "", regex=True)
         .str.replace(",", "", regex=False)
         .str.replace("%", "", regex=False)
     )
