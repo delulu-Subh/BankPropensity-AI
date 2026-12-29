@@ -84,6 +84,8 @@ def _feature_schema(
     )
     date_names = set(profile.get("date_columns") or infer_date_columns(frame))
     identifier_names = set(profile.get("identifier_columns") or infer_identifier_columns(frame))
+    detected_numeric = set(infer_numeric_columns(frame))
+    detected_boolean = set(infer_boolean_columns(frame))
 
     selected: list[str] = []
     excluded: dict[str, str] = {}
@@ -116,7 +118,7 @@ def _feature_schema(
             if not bool(parsed.any()):
                 excluded[name] = "no interpretable date values"
                 continue
-        elif name in set(infer_numeric_columns(frame)) or pd.api.types.is_numeric_dtype(series.dtype):
+        elif name in detected_numeric or pd.api.types.is_numeric_dtype(series.dtype):
             numeric_source = (
                 series.astype("string")
                 .str.strip()
@@ -147,8 +149,6 @@ def _feature_schema(
             "identifier-like, target, constant and unusable columns."
         )
 
-    detected_boolean = set(infer_boolean_columns(frame[selected]))
-    detected_numeric = set(infer_numeric_columns(frame[selected]))
     boolean_columns = [name for name in selected if name in detected_boolean]
     numeric_columns = [
         name
