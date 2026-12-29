@@ -217,3 +217,87 @@ def test_profile_handles_all_missing_and_constant_numeric_fields_without_crashin
     assert by_name["empty_measure"]["summary"] is None
     assert by_name["constant_measure"]["summary"]["zero_pct"] == 0.0
     assert profile["statistical_context"]["sample_method"] == "full_dataset"
+
+
+def test_analysis_plan_recommends_supervised_and_target_free_workflows_without_leaking_values():
+    from bankpropensity.data.profiling import profile_dataset
+
+    rows = 120
+    frame = pd.DataFrame(
+        {
+            "customer_id": [f"private-id-{index}" for index in range(rows)],
+            "age": np.arange(rows) + 18,
+            "balance": np.linspace(100.0, 5_000.0, rows),
+            "segment": ["private-a" if index % 2 else "private-b" for index in range(rows)],
+            "duration": np.arange(rows) + 20,
+            "subscribed": ["yes" if index % 5 == 0 else "no" for index in range(rows)],
+        }
+    )
+
+    profile = profile_dataset(frame)
+    workflows = {
+        item["key"]: item
+        for item in profile["analysis_plan"]["workflows"]
+    }
+
+    assert profile["analysis_plan"]["recommended_workflow"] == "supervised"
+    assert workflows["supervised"]["status"] == "recommended"
+    assert workflows["clustering"]["status"] == "recommended"
+    assert workflows["anomaly"]["status"] == "recommended"
+    assert workflows["forecast"]["status"] == "unavailable"
+    assert "duration" not in str(profile["analysis_plan"])
+    assert "private-id-0" not in str(profile["analysis_plan"])
+    assert profile["analysis_plan"]["requires_user_confirmation"] is True
+    assert profile["analysis_plan"]["execution_is_automatic"] is False
+
+
+def test_analysis_plan_recommends_forecasting_for_sufficient_date_and_numeric_history():
+    from datetime import date, timedelta
+
+    from bankpropensity.data.profiling import profile_dataset
+
+    start = date(2024, 1, 1)
+    frame = pd.DataFrame(
+        {
+            "event_date": [
+                (start + timedelta(days=index)).isoformat()
+                for index in range(90)
+            ],
+            "sales_value": np.linspace(100.0, 1_000.0, 90),
+            "region": ["north", "south", "west"] * 30,
+        }
+    )
+
+    profile = profile_dataset(frame)
+    workflows = {
+        item["key"]: item
+        for item in profile["analysis_plan"]["workflows"]
+    }
+
+    assert workflows["forecast"]["status"] == "recommended"
+    assert "aggregated periods" in workflows["forecast"]["reason"]
+    assert profile["analysis_plan"]["recommended_workflow"] in {
+        "forecast",
+        "clustering",
+    }
+
+
+def test_analysis_plan_marks_small_constant_datasets_unavailable():
+    from bankpropensity.data.profiling import profile_dataset
+
+    profile = profile_dataset(
+        pd.DataFrame(
+            {
+                "constant_a": [1.0] * 8,
+                "constant_b": ["same"] * 8,
+            }
+        )
+    )
+    workflows = {
+        item["key"]: item
+        for item in profile["analysis_plan"]["workflows"]
+    }
+
+    assert workflows["clustering"]["status"] == "unavailable"
+    assert workflows["anomaly"]["status"] == "unavailable"
+    assert workflows["forecast"]["status"] == "unavailable"
