@@ -10,6 +10,21 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 
+def _assert_responsive_layout(page, phase: str) -> None:
+    """Check the rendered page does not create horizontal viewport overflow."""
+    for width in (320, 768, 1024, 1440):
+        page.set_viewport_size({"width": width, "height": 900})
+        page.wait_for_timeout(40)
+        dimensions = page.evaluate(
+            "() => ({client: document.documentElement.clientWidth, "
+            "scroll: document.documentElement.scrollWidth})"
+        )
+        if dimensions["scroll"] > dimensions["client"] + 1:
+            raise AssertionError(
+                f"{phase} overflows horizontally at {width}px: {dimensions}"
+            )
+
+
 def main() -> int:
     base_url = sys.argv[1].rstrip("/") if len(sys.argv) > 1 else "http://127.0.0.1:8000"
     browser_name = sys.argv[2].lower() if len(sys.argv) > 2 else "chromium"
@@ -35,7 +50,20 @@ def main() -> int:
         if "BankPropensity AI" not in page.title():
             raise AssertionError("The application home page did not render.")
 
+        page.keyboard.press("Tab")
+        skip_link_focused = page.locator(".skip-link").evaluate(
+            "(element) => element === document.activeElement"
+        )
+        if not skip_link_focused:
+            raise AssertionError("The skip-to-main-content link is not first in keyboard order.")
+
         page.goto(f"{base_url}/datasets/upload", wait_until="networkidle")
+        file_input_labelled = page.locator("#dataset-file").evaluate(
+            "(element) => Boolean(element.labels && element.labels.length === 1)"
+        )
+        if not file_input_labelled:
+            raise AssertionError("The dataset file input has no programmatic label.")
+        _assert_responsive_layout(page, "Upload page")
         page.locator('input[type="file"][name="file"]').set_input_files(
             {
                 "name": "browser-smoke.csv",
@@ -55,6 +83,8 @@ def main() -> int:
             raise
         page.get_by_role("heading", name="browser-smoke.csv").wait_for()
         page.get_by_text("Column profile").wait_for()
+        _assert_responsive_layout(page, "Dataset profile")
+        page.set_viewport_size({"width": 1280, "height": 900})
 
         page.on("dialog", lambda dialog: dialog.accept())
         delete_responses = []
