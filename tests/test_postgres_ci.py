@@ -1400,7 +1400,7 @@ def test_postgres_worker_process_crash_reclaims_and_retries_claimed_job(
             worker_id="ci-replacement-worker-B",
         )
         assert replacement is not None
-        assert replacement["id"] == str(job_id)
+        assert str(replacement["id"]) == str(job_id)
         assert replacement["status"] == "running"
         assert replacement["attempt_count"] == 2
         assert replacement["worker_id"] == "ci-replacement-worker-B"
