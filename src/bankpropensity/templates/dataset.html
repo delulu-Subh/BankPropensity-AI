@@ -29,6 +29,43 @@
 </section>
 {% endif %}
 
+{% if metadata.profile.get('insights') %}
+<section class="panel">
+  <div class="panel-heading">
+    <div>
+      <p class="eyebrow">BUSINESS & STATISTICAL INTELLIGENCE</p>
+      <h2>What stands out in this dataset</h2>
+      <p class="panel-subtitle">Descriptive findings from column distributions, time coverage and cross-field comparisons. These are signals to investigate, not causal explanations or model predictions.</p>
+    </div>
+    <span class="pill">{{ metadata.profile.insights|length }} findings</span>
+  </div>
+  {% set context = metadata.profile.get('statistical_context', {}) %}
+  <p class="footnote">
+    {% if context.get('sample_method') == 'fixed_seed_random_sample' %}
+      Relationship and distribution diagnostics use a reproducible sample of {{ context.get('analysis_sample_rows', 0)|int }} rows, capped at {{ context.get('sample_row_limit', 5000) }}. Basic row counts and missingness are calculated on the full dataset.
+    {% else %}
+      Diagnostics use all {{ metadata.profile.rows }} uploaded rows.
+    {% endif %}
+  </p>
+  <ul class="warning-list">
+    {% for insight in metadata.profile.insights %}
+      <li>
+        <b>{{ insight.title }}</b>
+        <span class="pill">{{ insight.category }}</span>
+        <span class="pill">{{ insight.severity|title }}</span>
+        <p>{{ insight.detail }}</p>
+        {% if insight.evidence %}
+          <p class="footnote"><b>Evidence:</b> {{ insight.evidence|join(' · ') }}</p>
+        {% endif %}
+        {% if insight.recommendation %}
+          <p><b>Suggested review:</b> {{ insight.recommendation }}</p>
+        {% endif %}
+      </li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+
 {% set automl = metadata.profile.get('automl', {}) %}
 {% if automl %}
 <section class="panel">
@@ -141,8 +178,16 @@
                 {% elif column.summary %}
                   <span>Mean {{ '%.2f'|format(column.summary.mean) if column.summary.mean is not none else '—' }}</span>
                   <span>Median {{ '%.2f'|format(column.summary.median) if column.summary.median is not none else '—' }}</span>
-                  <span>Min {{ column.summary.min if column.summary.min is not none else '—' }}</span>
-                  <span>Max {{ column.summary.max if column.summary.max is not none else '—' }}</span>
+                  <span>Range {{ column.summary.min if column.summary.min is not none else '—' }} to {{ column.summary.max if column.summary.max is not none else '—' }}</span>
+                  {% if column.summary.p05 is defined and column.summary.p95 is defined %}
+                    <span>P05–P95 {{ column.summary.p05 if column.summary.p05 is not none else '—' }} to {{ column.summary.p95 if column.summary.p95 is not none else '—' }}</span>
+                  {% endif %}
+                  {% if column.summary.iqr_outlier_pct is defined %}
+                    <span>Outside 1.5×IQR: {{ column.summary.iqr_outlier_pct }}%</span>
+                  {% endif %}
+                  {% if column.summary.zero_pct is defined %}
+                    <span>Zero values: {{ column.summary.zero_pct }}%</span>
+                  {% endif %}
                 {% elif column.top_values %}
                   {% for item in column.top_values %}<span>{{ item.count }} records (label hidden)</span>{% endfor %}
                 {% else %}
