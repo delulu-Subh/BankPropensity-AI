@@ -9,7 +9,11 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from bankpropensity.data.automl import build_automl_assessment, is_post_call_duration
+from bankpropensity.data.automl import (
+    build_automl_assessment,
+    is_explicit_target_field_name,
+    is_post_call_duration,
+)
 from bankpropensity.data.column_detection import (
     infer_boolean_columns,
     infer_date_columns,
@@ -499,8 +503,14 @@ def _build_dataset_insights(
                 )
             )
 
-    # Numeric values stored as text are common in exported operational systems.
-    for column in categorical_columns:
+    # Numeric values stored as text remain text in the source frame, but can still
+    # be interpreted and summarized as numeric without mutating the uploaded data.
+    numeric_text_candidates = list(dict.fromkeys(
+        [*categorical_columns, *numeric_columns]
+    ))
+    for column in numeric_text_candidates:
+        if pd.api.types.is_numeric_dtype(frame[column].dtype):
+            continue
         name = str(column)
         item = by_name.get(name, {})
         metric_semantic = _metric_semantic(name)
@@ -511,7 +521,7 @@ def _build_dataset_insights(
         raw = analysis_sample[column].dropna()
         if len(raw) < 20:
             continue
-        converted = pd.to_numeric(raw, errors="coerce")
+        converted = _finite_numeric(raw)
         numeric_share = float(converted.notna().mean() * 100.0)
         if numeric_share >= 95.0 and int(converted.nunique(dropna=True)) >= 3:
             findings.append(
@@ -895,6 +905,7 @@ def _build_workflow_recommendations(
             name in identifier_columns
             or name in date_columns
             or name in target_names
+            or is_explicit_target_field_name(name)
             or bool(by_name.get(name, {}).get("sensitive"))
             or any(term in lowered for term in POST_OUTCOME_TERMS)
             or is_post_call_duration(frame, name)
