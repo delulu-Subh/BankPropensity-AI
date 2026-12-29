@@ -602,7 +602,10 @@ def test_s3_backup_upload_uses_artifact_kms_key_as_fallback(tmp_path, monkeypatc
     source = tmp_path / "backup.bpbackup"
     source.write_bytes(b"encrypted")
     monkeypatch.delenv("BANKPROPENSITY_BACKUP_S3_KMS_KEY_ID", raising=False)
-    monkeypatch.setenv("BANKPROPENSITY_S3_KMS_KEY_ID", "arn:aws:kms:ap-southeast-1:111122223333:key/test")
+    monkeypatch.setenv(
+        "BANKPROPENSITY_S3_KMS_KEY_ID",
+        "arn:aws:kms:ap-southeast-1:111122223333:key/test",
+    )
 
     class FakeS3:
         def upload_file(self, _filename, _bucket, _key, *, ExtraArgs):
