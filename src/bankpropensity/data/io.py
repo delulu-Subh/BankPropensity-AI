@@ -580,7 +580,7 @@ def read_dataset(
     if suffix == ".csv":
         frame = _read_csv_bounded(source)
     elif suffix == ".tsv":
-        frame = _read_csv_bounded(source, delimiter="\\t")
+        frame = _read_csv_bounded(source, delimiter="\t")
     elif suffix == ".xlsx":
         frame = _read_xlsx_bounded(source, sheet_name=sheet_name)
     elif suffix == ".json":

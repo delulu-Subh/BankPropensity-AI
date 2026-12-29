@@ -217,7 +217,7 @@ def test_automl_detects_supported_regression_and_multiclass_targets():
 
 
 def test_tsv_reader_uses_tab_delimiter_and_shared_structural_limits():
-    frame = read_dataset(BytesIO(b"age\\toutcome\\n25\\tyes\\n30\\tno\\n"), "students.tsv")
+    frame = read_dataset(BytesIO(b"age\toutcome\n25\tyes\n30\tno\n"), "students.tsv")
     assert frame.to_dict(orient="records") == [
         {"age": 25, "outcome": "yes"}, {"age": 30, "outcome": "no"}
     ]
@@ -235,7 +235,7 @@ def test_json_array_reader_preserves_missing_fields_as_null():
 
 def test_ndjson_reader_accepts_one_object_per_line():
     frame = read_dataset(
-        BytesIO(b'{"age":25,"outcome":"yes"}\\n{"age":30,"outcome":"no"}\\n'),
+        BytesIO(b'{"age":25,"outcome":"yes"}\n{"age":30,"outcome":"no"}\n'),
         "customers.ndjson",
     )
     assert frame["outcome"].tolist() == ["yes", "no"]
@@ -263,3 +263,16 @@ def test_parquet_reader_requires_optional_engine_with_actionable_error(monkeypat
     with pytest.raises(DatasetReadError, match="parquet extra"):
         read_dataset(BytesIO(b"not parquet"), "data.parquet")
 
+
+
+def test_parquet_reader_round_trips_when_optional_engine_is_installed():
+    pytest.importorskip("pyarrow")
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    source = BytesIO()
+    original = pd.DataFrame({"age": [21, 34, 45], "outcome": ["yes", "no", "yes"]})
+    pq.write_table(pa.Table.from_pandas(original, preserve_index=False), source)
+    source.seek(0)
+    loaded = read_dataset(source, "customers.parquet")
+    pd.testing.assert_frame_equal(loaded, original)

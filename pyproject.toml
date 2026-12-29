@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "bankpropensity-ai"
-version = "2.3.31"
+version = "2.3.32"
 description = "Domain-agnostic tabular data profiling, automated analysis, AutoML, scoring, and reporting"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -32,6 +32,9 @@ prod = [
 dev = [
   "pytest>=8.0,<10",
   "ruff>=0.5,<1",
+]
+parquet = [
+  "pyarrow>=18,<22",
 ]
 
 [project.scripts]
