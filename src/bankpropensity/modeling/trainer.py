@@ -369,9 +369,20 @@ def train_models(
         excluded_user_columns = [
             column for column in original_predictors if column not in explicit_included
         ]
-        X = X[[column for column in original_predictors if column in explicit_included]].copy()
+        excluded_time_columns = (
+            [str(time_column)]
+            if split_strategy == "time"
+            and time_column
+            and time_column not in explicit_included
+            else []
+        )
+        selected_for_pipeline = explicit_included | set(excluded_time_columns)
+        X = X[
+            [column for column in original_predictors if column in selected_for_pipeline]
+        ].copy()
     else:
         excluded_user_columns = []
+        excluded_time_columns = []
 
     explicit_excluded = {col.strip() for col in (exclude_columns or []) if col.strip()}
     leakage_assessment = detect_target_leakage(frame, target_column)
@@ -453,6 +464,12 @@ def train_models(
         group_column=group_column,
         group_values=group_values,
     )
+    if excluded_time_columns:
+        X = X.drop(columns=excluded_time_columns)
+        numeric_columns = [column for column in numeric_columns if column not in excluded_time_columns]
+        categorical_columns = [column for column in categorical_columns if column not in excluded_time_columns]
+        boolean_columns = [column for column in boolean_columns if column not in excluded_time_columns]
+        date_columns = [column for column in date_columns if column not in excluded_time_columns]
     X_train, X_val, X_test = X.iloc[train_idx], X.iloc[validation_idx], X.iloc[test_idx]
     y_train, y_val, y_test = y.iloc[train_idx], y.iloc[validation_idx], y.iloc[test_idx]
     _report(15)
@@ -727,6 +744,7 @@ def train_models(
         "input_columns": [str(column) for column in X.columns],
         "excluded_outcome_columns": excluded_outcome_columns,
         "excluded_user_columns": excluded_user_columns,
+        "excluded_time_columns": excluded_time_columns,
         "included_identifier_columns": included_identifier_columns,
         "excluded_identifier_columns": excluded_identifier_columns,
         "excluded_constant_columns": excluded_constant_columns,
