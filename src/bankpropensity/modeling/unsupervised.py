@@ -396,6 +396,11 @@ def run_unsupervised_analysis(
     )
     _notify(progress_callback, 20)
 
+    column_profiles = {
+        str(item.get("name")): item
+        for item in (dataset_profile or {}).get("columns") or []
+        if isinstance(item, dict) and item.get("name")
+    }
     output = frame.copy()
     summary: dict[str, Any] = {
         "method": method,
