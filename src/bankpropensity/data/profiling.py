@@ -231,7 +231,10 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
             if constant_field
             else "Identifier-like field; excluded by default to reduce memorization and leakage."
             if column_name in identifier_columns
-            else "Potentially sensitive field. It remains visible for review; assess legal basis and fairness before use."
+            else (
+                "Potentially sensitive field. It remains visible for review; "
+                "assess legal basis and fairness before use."
+            )
             if bool(SENSITIVE_PATTERN.search(column_name))
             else "Eligible predictor; included in the task-appropriate preprocessing pipeline."
         )
@@ -240,7 +243,9 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
             "boolean": "Normalized to a 0/1 numeric feature.",
             "numeric": "Numeric coercion, missing-value imputation, and scaling.",
             "text": "Frequency-aware categorical encoding; full semantic NLP is not yet enabled.",
-            "categorical": "Missing-value imputation and one-hot encoding; rare levels are grouped.",
+            "categorical": (
+                "Missing-value imputation and one-hot encoding; rare levels are grouped."
+            ),
         }[detected_type]
         item: dict[str, Any] = {
             "name": column_name,
