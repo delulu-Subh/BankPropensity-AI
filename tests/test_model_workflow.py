@@ -545,3 +545,28 @@ def test_large_training_uses_stratified_fit_sample_and_keeps_holdouts_complete()
     )
     assert total_partition_rows == len(frame)
     assert bundle["champion_test_metrics"]["roc_auc"] is not None
+
+
+def test_binary_training_omits_missing_or_blank_target_rows_and_reports_coverage():
+    frame = make_frame(520, seed=67)
+    frame.loc[[0, 5, 10, 15, 20, 25, 30, 35], "subscribed"] = None
+    frame.loc[[40, 45, 50], "subscribed"] = "   "
+
+    bundle = train_models(
+        frame,
+        "subscribed",
+        "yes",
+        scratch_epochs=200,
+        rf_estimators=25,
+    )
+
+    assert bundle["row_count"] == 520
+    assert bundle["target_rows_used"] == 509
+    assert bundle["target_rows_dropped"] == 11
+    assert (
+        bundle["split"]["train_rows"]
+        + bundle["split"]["validation_rows"]
+        + bundle["split"]["test_rows"]
+        == 509
+    )
+    assert bundle["target_counts"]["yes"] + bundle["target_counts"]["no"] == 509
