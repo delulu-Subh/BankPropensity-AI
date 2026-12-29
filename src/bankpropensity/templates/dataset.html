@@ -216,7 +216,76 @@
 <section class="panel">
   <div class="panel-heading">
     <div>
-      <p class="eyebrow">MODEL LABORATORY / 04</p>
+      <p class="eyebrow">TIME-SERIES INTELLIGENCE / 04</p>
+      <h2>Forecast a metric over time</h2>
+      <p class="panel-subtitle">Select a date field and numeric measure. The worker aggregates the series, compares chronological baselines and autoregression with expanding-window backtests, then forecasts the next periods.</p>
+    </div>
+  </div>
+  {% if metadata.profile.numeric_columns %}
+    <form method="post" action="{{ url_for('main.forecast_dataset', dataset_id=dataset_id) }}" class="form-grid">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="idempotency_key" value="{{ forecast_idempotency_key }}">
+      <label for="forecast-date-column">Date/time column
+        <select name="date_column" id="forecast-date-column" required>
+          <option value="">Select date field</option>
+          {% if metadata.profile.date_columns %}
+            <optgroup label="Detected date/time fields">
+              {% for name in metadata.profile.date_columns %}
+                <option value="{{ name }}" {% if form_values.get('forecast_date_column') == name %}selected{% endif %}>{{ name }}</option>
+              {% endfor %}
+            </optgroup>
+          {% endif %}
+          <optgroup label="Other fields · parsed and validated by the forecast worker">
+            {% for column in metadata.profile.columns %}
+              {% if column.name not in metadata.profile.date_columns|default([]) %}
+                <option value="{{ column.name }}" {% if form_values.get('forecast_date_column') == column.name %}selected{% endif %}>{{ column.name }}</option>
+              {% endif %}
+            {% endfor %}
+          </optgroup>
+        </select>
+        <small>Non-standard date formats can be selected manually. The worker rejects values it cannot interpret.</small>
+      </label>
+      <label for="forecast-target-column">Numeric target
+        <select name="target_column" id="forecast-target-column" required>
+          <option value="">Select numeric measure</option>
+          {% for name in metadata.profile.numeric_columns %}
+            <option value="{{ name }}" {% if form_values.get('forecast_target_column') == name %}selected{% endif %}>{{ name }}</option>
+          {% endfor %}
+        </select>
+        <small>Examples include daily sales, transaction totals, demand, balances or other numeric measures.</small>
+      </label>
+      <label for="forecast-frequency">Forecast frequency
+        <select name="frequency" id="forecast-frequency">
+          <option value="D" {% if form_values.get('forecast_frequency', 'M') == 'D' %}selected{% endif %}>Daily</option>
+          <option value="W" {% if form_values.get('forecast_frequency', 'M') == 'W' %}selected{% endif %}>Weekly</option>
+          <option value="M" {% if form_values.get('forecast_frequency', 'M') == 'M' %}selected{% endif %}>Monthly</option>
+        </select>
+      </label>
+      <label for="forecast-aggregation">Aggregate rows within each period
+        <select name="aggregation" id="forecast-aggregation">
+          <option value="sum" {% if form_values.get('forecast_aggregation', 'sum') == 'sum' %}selected{% endif %}>Sum · totals and volume</option>
+          <option value="mean" {% if form_values.get('forecast_aggregation') == 'mean' %}selected{% endif %}>Mean · average level</option>
+          <option value="last" {% if form_values.get('forecast_aggregation') == 'last' %}selected{% endif %}>Last · end-of-period value</option>
+        </select>
+      </label>
+      <label for="forecast-horizon">Forecast horizon (1–24 periods)
+        <input id="forecast-horizon" type="number" name="horizon" min="1" max="24" step="1" value="{{ form_values.get('forecast_horizon', '12') }}" required>
+      </label>
+      <div class="form-note">
+        <b>Chronological validation</b>
+        <span>Candidate methods are compared using three expanding-window backtests, never shuffled splits. Up to two missing interior periods may be interpolated; long or edge gaps are rejected. Forecast bands are residual-based estimates, not guaranteed prediction intervals. At least 20 valid aggregated periods are required.</span>
+      </div>
+      <div class="form-actions full"><button class="button primary" type="submit">Queue time-series forecast →</button></div>
+    </form>
+  {% else %}
+    <div class="empty-inline"><b>No numeric target fields detected.</b><p>Forecasting needs a numeric measure and a date/time column with repeated observations over time. Check the dataset column types before proceeding.</p></div>
+  {% endif %}
+</section>
+
+<section class="panel">
+  <div class="panel-heading">
+    <div>
+      <p class="eyebrow">MODEL LABORATORY / 05</p>
       <h2>Train and compare models (async job)</h2>
       <p class="panel-subtitle">Select a binary outcome, a multi-class label, or a numeric value to predict. Training runs in a background worker and uses metrics specific to that task.</p>
     </div>
