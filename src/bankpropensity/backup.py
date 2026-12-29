@@ -378,6 +378,23 @@ def upload_encrypted_backup_to_s3(
     return f"s3://{bucket}/{key}"
 
 
+def _prepare_private_download_parent(parent: Path) -> Path:
+    """Create a private download directory after rejecting traversal and symlink ancestors."""
+    expanded = Path(parent).expanduser()
+    if ".." in expanded.parts:
+        raise BackupError("S3 backup download path cannot contain parent traversal.")
+    absolute = Path(os.path.abspath(expanded))
+    current = Path(absolute.anchor)
+    for component in absolute.parts[1:]:
+        current = current / component
+        if current.is_symlink():
+            raise BackupError("S3 backup download path cannot traverse a symlink.")
+    absolute.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if absolute.is_symlink() or not absolute.is_dir():
+        raise BackupError("S3 backup download directory must be a regular directory.")
+    return absolute
+
+
 def download_encrypted_backup_from_s3(
     source_uri: str,
     destination: Path,
@@ -387,11 +404,12 @@ def download_encrypted_backup_from_s3(
     """Download one encrypted backup atomically into a private local file."""
     bucket, key = _parse_s3_object_uri(source_uri)
     target = Path(destination).expanduser()
+    if ".." in target.parts:
+        raise BackupError("S3 backup download target cannot contain parent traversal.")
     if target.exists() or target.is_symlink():
         raise BackupError("S3 backup download target must not already exist.")
-    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if target.parent.is_symlink():
-        raise BackupError("S3 backup download directory cannot be a symlink.")
+    private_parent = _prepare_private_download_parent(target.parent)
+    target = private_parent / target.name
     s3 = client if client is not None else _s3_client()
     temporary: Path | None = None
     try:
