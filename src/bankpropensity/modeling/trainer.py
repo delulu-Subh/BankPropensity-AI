@@ -25,6 +25,7 @@ from bankpropensity.data.column_detection import (
 )
 from bankpropensity.data.validation import validate_binary_target
 from bankpropensity.modeling.governance import attach_reproducibility_metadata
+from bankpropensity.modeling.monitoring import build_feature_drift_reference
 from bankpropensity.modeling.metrics import (
     classification_metrics,
     select_cost_threshold,
@@ -833,6 +834,7 @@ def train_models(
         "target_rows_used": target_rows_used,
         "target_rows_dropped": target_rows_dropped,
         "reference_values": reference_values(X_train, date_columns=date_columns),
+        "drift_reference": build_feature_drift_reference(X_train),
         "training_sample": {
             "sampled": sampled_training,
             "fit_rows": int(len(X_fit)),

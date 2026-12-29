@@ -45,6 +45,7 @@ from bankpropensity.data.column_detection import (
     infer_numeric_columns,
     is_sensitive_column_name,
 )
+from bankpropensity.modeling.monitoring import build_feature_drift_reference
 from bankpropensity.modeling.preprocessing import (
     align_scoring_features,
     build_preprocessor,
@@ -964,6 +965,7 @@ def train_multitask_models(
         "target_classes": class_labels,
         "target_counts": target_counts,
         "reference_values": reference_values(X_train, date_columns=date_columns),
+        "drift_reference": build_feature_drift_reference(X_train),
         "training_sample": {
             "sampled": sampled,
             "fit_rows": int(len(X_fit)),
