@@ -524,31 +524,46 @@ def train_multitask_models(
         raise ValueError("Select a target column that exists in the dataset.")
     if frame.columns.duplicated().any():
         raise ValueError("Dataset column names must be unique.")
+    input_row_count = int(len(frame))
     target = frame[target_column]
-    if target.isna().any():
-        raise ValueError(
-            "The selected target contains missing values. Resolve them before training."
-        )
 
     if task_type == "multiclass_classification":
-        y = target.astype(str).str.strip()
+        labels = target.astype("string").str.strip()
+        valid_target = target.notna() & labels.notna() & labels.ne("")
+        target_rows_dropped = int((~valid_target).sum())
+        labelled_frame = frame.loc[valid_target].copy()
+        y = labels.loc[valid_target].astype(str)
+        if len(y) < MIN_REGRESSION_ROWS:
+            raise ValueError(
+                f"Multiclass training requires at least {MIN_REGRESSION_ROWS} non-empty "
+                "labelled rows after missing/blank outcomes are removed."
+            )
         counts = y.value_counts()
         if not 3 <= len(counts) <= 12:
             raise ValueError("Multiclass training supports 3–12 target classes.")
         if int(counts.min()) < MIN_CLASS_ROWS:
             raise ValueError(
-                f"Each target class must contain at least {MIN_CLASS_ROWS} rows for "
-                "train/validation/test evaluation."
+                f"Each target class must contain at least {MIN_CLASS_ROWS} labelled rows "
+                "for train/validation/test evaluation."
             )
     else:
-        y = pd.to_numeric(target, errors="coerce").astype(float)
-        if y.isna().any() or not np.isfinite(y.to_numpy()).all():
-            raise ValueError("Regression target must contain finite numeric values only.")
+        numeric_target = pd.to_numeric(target, errors="coerce").astype(float)
+        valid_target = pd.Series(
+            np.isfinite(numeric_target.to_numpy(dtype=float)),
+            index=numeric_target.index,
+        )
+        target_rows_dropped = int((~valid_target).sum())
+        labelled_frame = frame.loc[valid_target].copy()
+        y = numeric_target.loc[valid_target].astype(float)
         if len(y) < MIN_REGRESSION_ROWS or int(y.nunique()) < 10:
             raise ValueError(
-                f"Regression requires at least {MIN_REGRESSION_ROWS} rows and 10 distinct values."
+                f"Regression requires at least {MIN_REGRESSION_ROWS} finite numeric target "
+                "rows and 10 distinct values after missing or invalid targets are removed."
             )
 
+    frame = labelled_frame
+    if frame.empty:
+        raise ValueError("No labelled rows remain after removing missing or invalid targets.")
     X = frame.drop(columns=[target_column]).copy()
     if X.shape[1] == 0:
         raise ValueError(
@@ -846,6 +861,8 @@ def train_multitask_models(
         "date_columns": date_columns,
         "date_parse_diagnostics": date_parse_diagnostics,
         "target_column": target_column,
+        "target_rows_used": int(len(y)),
+        "target_rows_dropped": target_rows_dropped,
         "positive_label": None,
         "negative_label": None,
         "target_classes": class_labels,
@@ -867,7 +884,7 @@ def train_multitask_models(
         "subgroup_note": None,
         "excluded_group_columns": excluded_group_columns,
         "excluded_subgroup_columns": [],
-        "row_count": int(len(frame)),
+        "row_count": input_row_count,
         "importance_by_model": importance,
     }
 
