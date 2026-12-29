@@ -140,33 +140,31 @@ def test_archive_root_must_exist_and_cannot_be_symlinked(tmp_path):
         _archive_instance(link, tmp_path / "linked.tar.gz")
 
 
-def test_restore_never_deletes_a_preexisting_path_when_copytree_fails(
-    tmp_path, monkeypatch
-):
+def test_restore_preserves_preexisting_target_and_does_not_restore_database(tmp_path):
     from bankpropensity import backup as backup_module
 
     target = tmp_path / "restore-target"
     target.mkdir()
     marker = target / "operator-owned.txt"
     marker.write_text("must survive", encoding="utf-8")
+    database_restore_called = False
 
-    def fail_copytree(_source, destination):
-        raise FileExistsError(str(destination))
+    def restore_database():
+        nonlocal database_restore_called
+        database_restore_called = True
 
-    monkeypatch.setattr(backup_module.shutil, "copytree", fail_copytree)
-    with pytest.raises(FileExistsError):
+    with pytest.raises(BackupError, match="must not already exist"):
         backup_module._restore_artifacts_and_database(
             source_instance=tmp_path / "source",
             target_instance=target,
-            restore_database=lambda: None,
+            restore_database=restore_database,
         )
 
+    assert not database_restore_called
     assert marker.read_text(encoding="utf-8") == "must survive"
 
 
-def test_restore_removes_only_its_own_partial_artifacts_when_database_restore_fails(
-    tmp_path, monkeypatch
-):
+def test_restore_removes_staged_artifacts_when_database_restore_fails(tmp_path):
     from bankpropensity import backup as backup_module
 
     source = tmp_path / "source-instance"
@@ -185,6 +183,40 @@ def test_restore_removes_only_its_own_partial_artifacts_when_database_restore_fa
         )
 
     assert not target.exists()
+    assert not list(tmp_path.glob(".restore-target.restore-*"))
+
+
+def test_restore_retains_staged_artifacts_if_atomic_publish_fails_after_db_commit(
+    tmp_path, monkeypatch
+):
+    from bankpropensity import backup as backup_module
+
+    source = tmp_path / "source-instance"
+    source.mkdir()
+    (source / "dataset.dat").write_bytes(b"recoverable")
+    target = tmp_path / "restore-target"
+    database_restored = False
+
+    def restore_database():
+        nonlocal database_restored
+        database_restored = True
+
+    def fail_replace(_source, _target):
+        raise PermissionError("simulated publication failure")
+
+    monkeypatch.setattr(backup_module.os, "replace", fail_replace)
+    with pytest.raises(BackupError, match="PostgreSQL restore committed"):
+        backup_module._restore_artifacts_and_database(
+            source_instance=source,
+            target_instance=target,
+            restore_database=restore_database,
+        )
+
+    staged = list(tmp_path.glob(".restore-target.restore-*"))
+    assert database_restored
+    assert not target.exists()
+    assert len(staged) == 1
+    assert (staged[0] / "dataset.dat").read_bytes() == b"recoverable"
 
 
 
