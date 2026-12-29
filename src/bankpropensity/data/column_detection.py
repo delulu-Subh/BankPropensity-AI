@@ -49,14 +49,26 @@ _SENSITIVE_NAME_PATTERN = re.compile(
     r"nationality|marital|pregnancy|health|dob|birth|date_of_birth)(?:$|[\W_])",
     re.IGNORECASE,
 )
-_BOOLEAN_LABELS = frozenset(
-    {"true", "false", "yes", "no", "y", "n", "t", "f", "1", "0"}
-)
+_BOOLEAN_TRUE_LABELS = frozenset({"true", "yes", "y", "t", "1", "1.0"})
+_BOOLEAN_FALSE_LABELS = frozenset({"false", "no", "n", "f", "0", "0.0"})
+_BOOLEAN_LABELS = _BOOLEAN_TRUE_LABELS | _BOOLEAN_FALSE_LABELS
 
 
 def is_sensitive_column_name(column_name: str) -> bool:
     """Flag likely sensitive fields without deciding their legal classification."""
     return bool(_SENSITIVE_NAME_PATTERN.search(str(column_name)))
+
+
+def normalize_boolean_series(series: pd.Series) -> pd.Series:
+    """Normalize supported native, numeric, and string Boolean labels to nullable bools."""
+    labels = series.astype("string").str.strip().str.casefold()
+    normalized = labels.map(
+        {
+            **{label: True for label in _BOOLEAN_TRUE_LABELS},
+            **{label: False for label in _BOOLEAN_FALSE_LABELS},
+        }
+    )
+    return normalized.astype("boolean")
 
 
 def infer_boolean_columns(frame: pd.DataFrame) -> list[str]:
