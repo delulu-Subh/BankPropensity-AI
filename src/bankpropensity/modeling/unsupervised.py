@@ -21,7 +21,7 @@ from sklearn.metrics import silhouette_score
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
-from bankpropensity.data.automl import is_post_call_duration
+from bankpropensity.data.automl import is_explicit_target_field_name, is_post_call_duration
 from bankpropensity.data.column_detection import (
     infer_boolean_columns,
     infer_date_columns,
@@ -105,6 +105,9 @@ def _feature_schema(
             continue
         if name in target_names:
             excluded[name] = "selected target for the supported supervised task"
+            continue
+        if is_explicit_target_field_name(name):
+            excluded[name] = "explicit outcome/target label, not a descriptive feature"
             continue
         if any(term in lowered for term in POST_OUTCOME_TERMS) or is_post_call_duration(
             frame, name
