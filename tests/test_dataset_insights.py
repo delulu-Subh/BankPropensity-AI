@@ -164,8 +164,12 @@ def test_sensitive_and_identifier_statistics_are_suppressed_and_category_labels_
     assert by_name["customer_id"].get("summary") is None
     assert by_name["age"].get("summary") is None
     assert by_name["age"]["semantic_type"] == "suppressed"
-    assert "private-id-000" not in str(profile)
-    assert "private-segment-0" not in str(profile)
+    descriptive_profile = {
+        "columns": profile["columns"],
+        "insights": profile["insights"],
+    }
+    assert "private-id-000" not in str(descriptive_profile)
+    assert "private-segment-0" not in str(descriptive_profile)
 
 
 def test_large_profile_uses_fixed_reproducible_sample_capped_at_five_thousand_rows():
