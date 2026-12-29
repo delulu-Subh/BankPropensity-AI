@@ -76,7 +76,6 @@ def _parse_unambiguous_numeric_date(text: str) -> datetime | None:
         return None
 
 
-
 def is_ambiguous_date_value(value: Any) -> bool:
     """Return True for numeric dates whose month/day order cannot be inferred."""
     if not isinstance(value, str):
@@ -96,6 +95,7 @@ def is_ambiguous_date_value(value: Any) -> bool:
         and second_value <= 12
         and first_value != second_value
     )
+
 
 def parse_datetime_value(value: Any) -> datetime | None:
     """Parse a textual or Python date value without forcing datetime64[ns]."""
