@@ -78,7 +78,15 @@ def _ensure_login_role(connection: Any, sql: Any, spec: RuntimeRole) -> None:
         ).format(sql.Identifier(spec.login_name), sql.Literal(spec.password))
         connection.execute(statement)
     else:
-        can_login, is_superuser, can_create_db, can_create_role, inherits, bypasses_rls, replication = row
+        (
+            can_login,
+            is_superuser,
+            can_create_db,
+            can_create_role,
+            inherits,
+            bypasses_rls,
+            replication,
+        ) = row
         if (
             not can_login
             or is_superuser
@@ -156,19 +164,13 @@ def main(argv: list[str] | None = None) -> int:
     try:
         from psycopg import connect, sql
 
-        from bankpropensity.db import Database
         from bankpropensity.connection_security import secure_postgres_url
+        from bankpropensity.db import Database
 
         secure_dsn = secure_postgres_url(admin_dsn, ca_file)
-        database = Database(
-            secure_dsn,
-            require_tls=True,
-            ca_file=ca_file,
-        )
-        migration_results = database.apply_migrations()
-        if not migration_results:
-            raise RuntimeError("Migration runner returned no results; aborting role provisioning.")
 
+        # Check cluster privileges before applying any migration. Migration 0003
+        # creates an isolated BYPASSRLS function-owner role and requires superuser.
         with connect(secure_dsn) as connection:
             is_superuser = connection.execute(
                 "SELECT rolsuper FROM pg_roles WHERE rolname = current_user"
@@ -179,6 +181,18 @@ def main(argv: list[str] | None = None) -> int:
                     "migration 0003 provisions the isolated BYPASSRLS function-owner role."
                 )
 
+        database = Database(
+            secure_dsn,
+            require_tls=True,
+            ca_file=ca_file,
+        )
+        migration_results = database.apply_migrations()
+        if not migration_results:
+            raise RuntimeError(
+                "Migration runner returned no results; aborting role provisioning."
+            )
+
+        with connect(secure_dsn) as connection:
             _require_safe_group(connection, "bankpropensity_web_runtime")
             _require_safe_group(connection, "bankpropensity_worker_runtime")
             for role in roles:
