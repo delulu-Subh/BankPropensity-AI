@@ -54,6 +54,27 @@ class DatabaseUnavailableError(RuntimeError):
     """Raised when PostgreSQL connectivity or the bounded connection pool is unavailable."""
 
 
+MANAGED_POSTGRES_MIGRATION_PROFILE = "managed-no-superuser"
+MANAGED_POSTGRES_DEFERRED_MIGRATIONS = frozenset(
+    {"0003_security_definer_role", "0007_web_worker_identity_privileges"}
+)
+
+
+def _should_defer_managed_postgres_migration(
+    backend: str,
+    version: str,
+    profile: str,
+) -> bool:
+    """Defer legacy superuser-only migrations to the scoped 0013 replacement."""
+    if profile not in {"", MANAGED_POSTGRES_MIGRATION_PROFILE}:
+        raise MigrationError("Unknown BANKPROPENSITY_POSTGRES_MIGRATION_PROFILE.")
+    return (
+        backend == "postgres"
+        and profile == MANAGED_POSTGRES_MIGRATION_PROFILE
+        and version in MANAGED_POSTGRES_DEFERRED_MIGRATIONS
+    )
+
+
 def _bounded_pool_sizes(pool_min_size: int, pool_max_size: int) -> tuple[int, int]:
     """Clamp PostgreSQL connection-pool sizing to a conservative hard ceiling."""
     minimum = max(1, min(int(pool_min_size), 64))
@@ -347,6 +368,13 @@ class Database:
             raise MigrationError(f"No SQL migration files found in: {root}")
 
         results: list[dict[str, str]] = []
+        migration_profile = os.environ.get(
+            "BANKPROPENSITY_POSTGRES_MIGRATION_PROFILE", ""
+        ).strip().lower()
+        if migration_profile not in {"", MANAGED_POSTGRES_MIGRATION_PROFILE}:
+            raise MigrationError(
+                "BANKPROPENSITY_POSTGRES_MIGRATION_PROFILE is not supported."
+            )
         # Check existing migrations table if present.
         applied_map: dict[str, str] = {}
         try:
@@ -368,6 +396,45 @@ class Database:
                     )
                 results.append(
                     {"version": version, "status": "already_applied", "checksum": checksum}
+                )
+                continue
+
+            if _should_defer_managed_postgres_migration(
+                self.backend,
+                version,
+                migration_profile,
+            ):
+                if dry_run:
+                    results.append(
+                        {
+                            "version": version,
+                            "status": "would_defer_to_0013",
+                            "checksum": checksum,
+                        }
+                    )
+                    continue
+                conn = self._connect_postgres()
+                try:
+                    with conn.cursor() as cursor:
+                        cursor.execute(
+                            "INSERT INTO schema_migrations "
+                            "(version, checksum_sha256, applied_at) VALUES (%s, %s, %s)",
+                            (version, checksum, utcnow_iso()),
+                        )
+                    conn.commit()
+                except Exception as exc:
+                    conn.rollback()
+                    raise MigrationError(
+                        f"Could not record deferred managed migration '{version}': {exc}"
+                    ) from exc
+                finally:
+                    conn.close()
+                results.append(
+                    {
+                        "version": version,
+                        "status": "deferred_to_managed_0013",
+                        "checksum": checksum,
+                    }
                 )
                 continue
 
