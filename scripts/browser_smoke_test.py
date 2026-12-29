@@ -165,7 +165,9 @@ def _simulate_lost_upload_response(page, base_url: str, csv_data: bytes) -> None
         raise AssertionError("The simulated lost acknowledgement unexpectedly navigated the UI.")
     token = page.locator('input[name="upload_request_key"]').input_value()
     if token != original_token:
-        raise AssertionError("The upload request token changed after a failed or discarded upload response.")
+        raise AssertionError(
+            "The upload request token changed after a failed or discarded response."
+        )
 
     page.get_by_role("button", name=re.compile("Upload and profile")).click()
     page.wait_for_url(re.compile(r"/datasets/[a-f0-9]{32}$"), timeout=15_000)
