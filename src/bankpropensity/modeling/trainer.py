@@ -401,7 +401,9 @@ def train_models(
         str(column) for column in X.columns if str(column) in explicit_excluded
     ]
     detected_sensitive_columns = [
-        str(column) for column in X.columns if is_sensitive_column_name(str(column))
+        str(column)
+        for column in frame.columns
+        if str(column) != target_column and is_sensitive_column_name(str(column))
     ]
     included_sensitive_columns = [
         column for column in detected_sensitive_columns
@@ -410,6 +412,11 @@ def train_models(
     excluded_sensitive_columns = [
         column for column in detected_sensitive_columns
         if column not in included_sensitive_columns
+    ]
+    excluded_user_columns = [
+        column
+        for column in excluded_user_columns
+        if column not in detected_sensitive_columns
     ]
     detected_identifier_columns = infer_identifier_columns(frame.drop(columns=[target_column]))
     included_identifier_columns = [
