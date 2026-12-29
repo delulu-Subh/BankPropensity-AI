@@ -12,7 +12,7 @@ from playwright.sync_api import sync_playwright
 
 def _assert_responsive_layout(page, phase: str) -> None:
     """Check the rendered page does not create horizontal viewport overflow."""
-    for width in (320, 768, 1024, 1440):
+    for width in (320, 640, 768, 1024, 1440):
         page.set_viewport_size({"width": width, "height": 900})
         page.wait_for_timeout(40)
         dimensions = page.evaluate(
@@ -23,6 +23,72 @@ def _assert_responsive_layout(page, phase: str) -> None:
             raise AssertionError(
                 f"{phase} overflows horizontally at {width}px: {dimensions}"
             )
+
+
+
+def _assert_upload_accessibility(page) -> None:
+    """Check upload help/error associations and keyboard access to every action."""
+    file_input = page.locator("#dataset-file")
+    if file_input.evaluate("(element) => element.labels.length") != 1:
+        raise AssertionError("The dataset file input must have one programmatic label.")
+
+    file_descriptions = set((file_input.get_attribute("aria-describedby") or "").split())
+    if file_descriptions != {"dataset-file-help", "dataset-file-error"}:
+        raise AssertionError(
+            f"The file input has incomplete help/error associations: {file_descriptions}."
+        )
+    error_region = page.locator("#dataset-file-error")
+    if error_region.get_attribute("role") != "alert":
+        raise AssertionError("Upload validation errors must use role=alert.")
+    if error_region.get_attribute("aria-live") != "assertive":
+        raise AssertionError("Upload validation errors must be announced assertively.")
+
+    sheet_input = page.locator("#sheet-name")
+    if sheet_input.evaluate("(element) => element.labels.length") != 1:
+        raise AssertionError("The worksheet name input must have one programmatic label.")
+    if sheet_input.get_attribute("aria-describedby") != "sheet-name-help":
+        raise AssertionError("The worksheet name input is missing its help-text association.")
+
+    # Verify a keyboard-only path from the file picker through worksheet input,
+    # cancel link and primary submit button.
+    file_input.focus()
+    active_file = page.evaluate(
+        "() => document.activeElement && document.activeElement.id"
+    )
+    if active_file != "dataset-file":
+        raise AssertionError("The dataset file picker is not keyboard focusable.")
+    page.keyboard.press("Tab")
+    active_sheet = page.evaluate(
+        "() => document.activeElement && document.activeElement.id"
+    )
+    if active_sheet != "sheet-name":
+        raise AssertionError("Tab from the file picker must reach worksheet name.")
+    page.keyboard.press("Tab")
+    if not page.evaluate("() => document.activeElement.matches('a.text-link')"):
+        raise AssertionError("Tab from worksheet name must reach the Cancel link.")
+    page.keyboard.press("Tab")
+    if not page.evaluate("() => document.activeElement.matches('button[type=submit]')"):
+        raise AssertionError("Tab from Cancel must reach the primary upload action.")
+
+    # A 640 CSS-pixel viewport approximates 200% zoom on a 1280px desktop viewport.
+    page.set_viewport_size({"width": 640, "height": 900})
+    _assert_responsive_layout(page, "Upload page at 200%-zoom-equivalent width")
+    for selector in ("#dataset-file", "#sheet-name", "a.text-link", "button[type=submit]"):
+        if not page.locator(selector).is_visible():
+            raise AssertionError(
+                f"Critical upload control is not visible at the zoom-equivalent width: {selector}"
+            )
+
+    # Invalid extensions must be announced and rejected before any upload is sent.
+    file_input.set_input_files(
+        {"name": "unsupported.txt", "mimeType": "text/plain", "buffer": b"not a dataset"}
+    )
+    if "Unsupported file type" not in error_region.inner_text():
+        raise AssertionError("An unsupported file selection did not produce an accessible error.")
+    if file_input.input_value():
+        raise AssertionError("The unsupported file remained selected after validation.")
+    if page.locator("[data-file-name]").inner_text() != "No file selected":
+        raise AssertionError("The file-name announcement was not reset after validation.")
 
 
 def _simulate_lost_upload_response(page, base_url: str, csv_data: bytes) -> None:
@@ -111,12 +177,8 @@ def main() -> int:
             raise AssertionError("The skip-to-main-content link is not first in keyboard order.")
 
         page.goto(f"{base_url}/datasets/upload", wait_until="networkidle")
-        file_input_labelled = page.locator("#dataset-file").evaluate(
-            "(element) => Boolean(element.labels && element.labels.length === 1)"
-        )
-        if not file_input_labelled:
-            raise AssertionError("The dataset file input has no programmatic label.")
-        _assert_responsive_layout(page, "Upload page")
+        _assert_upload_accessibility(page)
+        page.set_viewport_size({"width": 1280, "height": 900})
         page.locator('input[type="file"][name="file"]').set_input_files(
             {
                 "name": "browser-smoke.csv",
