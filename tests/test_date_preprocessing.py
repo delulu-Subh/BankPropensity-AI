@@ -15,7 +15,12 @@ from bankpropensity.modeling.preprocessing import (
 
 
 def test_month_names_with_unknown_values_remain_categorical_even_in_date_named_columns():
-    values = pd.Series(["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "unknown"])
+    values = pd.Series(
+        [
+            "jan", "feb", "mar", "apr", "may", "jun",
+            "jul", "aug", "sep", "oct", "nov", "unknown",
+        ]
+    )
     assert not is_date_like(values, "campaign_date")
 
 
