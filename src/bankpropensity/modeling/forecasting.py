@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 import re
+from collections.abc import Callable
 from io import BytesIO
 from math import isfinite
 from typing import Any
@@ -359,7 +359,11 @@ def _backtest(
     }
 
 
-def _future_index(history_index: pd.DatetimeIndex, frequency: str, horizon: int) -> pd.DatetimeIndex:
+def _future_index(
+    history_index: pd.DatetimeIndex,
+    frequency: str,
+    horizon: int,
+) -> pd.DatetimeIndex:
     last = history_index[-1]
     if frequency == "D":
         start = last + pd.Timedelta(days=1)
@@ -448,7 +452,7 @@ def run_time_series_forecast(
     horizon: int,
     progress_callback: Callable[[int], None] | None = None,
 ) -> tuple[dict[str, Any], bytes]:
-    """Aggregate a univariate series, compare chronological candidates, and forecast future periods."""
+    """Aggregate a univariate series, compare chronological candidates, and forecast periods."""
     if frame.empty:
         raise ValueError("The dataset contains no records.")
     if frame.columns.duplicated().any():
