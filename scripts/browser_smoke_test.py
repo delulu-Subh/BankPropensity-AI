@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import os
 import re
 import sys
+from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
@@ -47,6 +49,9 @@ def main() -> int:
         except Exception:
             print(f"Upload ended at: {page.url}")
             print("Upload page content:", page.locator("body").inner_text()[:5_000])
+            log_path = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / "gunicorn-e2e.log"
+            if log_path.exists():
+                print("Gunicorn server log:", log_path.read_text(errors="replace")[-15_000:])
             raise
         page.get_by_role("heading", name="browser-smoke.csv").wait_for()
         page.get_by_text("Column profile").wait_for()
