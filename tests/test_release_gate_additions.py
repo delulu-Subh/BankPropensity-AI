@@ -377,7 +377,10 @@ def test_user_membership_and_audit_event_roll_back_as_one_transaction(tmp_path):
         )
 
     with db.transaction(org_id=organization["id"]) as session:
-        user = session.fetchone("SELECT id FROM users WHERE email = ?", ("rollback@release-gate.test",))
+        user = session.fetchone(
+            "SELECT id FROM users WHERE email = ?",
+            ("rollback@release-gate.test",),
+        )
         membership = session.fetchone(
             "SELECT user_id FROM memberships WHERE organization_id = ?",
             (organization["id"],),
