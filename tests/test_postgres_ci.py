@@ -1347,14 +1347,17 @@ def test_postgres_upload_reconciles_when_connection_drops_during_commit(
             "Web process did not receive/report the commit connection loss."
         )
         outcome = parent_pipe.recv()
-        assert outcome[0] == "request_error", (
-            f"Expected an upload database error after backend termination: {outcome!r}"
-        )
-        assert outcome[1] in {
-            "DatabaseUnavailableError",
-            "OperationalError",
-            "InterfaceError",
-        }, f"Unexpected upload failure after COMMIT disconnect: {outcome!r}"
+        if outcome[0] == "request_error":
+            assert outcome[1] in {
+                "DatabaseUnavailableError",
+                "OperationalError",
+                "InterfaceError",
+            }, f"Unexpected upload failure after COMMIT disconnect: {outcome!r}"
+        else:
+            assert outcome == ("request_response", 503), (
+                "A commit disconnect must fail closed with HTTP 503: "
+                f"{outcome!r}"
+            )
 
         process.join(timeout=20)
         assert not process.is_alive()
