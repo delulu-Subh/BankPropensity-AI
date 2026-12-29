@@ -31,8 +31,8 @@ def test_postgres_tenant_rls_and_worker_role_separation():
     org_a, org_b = uuid.uuid4(), uuid.uuid4()
     user_a, user_b = uuid.uuid4(), uuid.uuid4()
     dataset_a, dataset_b = uuid.uuid4().hex, uuid.uuid4().hex
-    model_id = uuid.uuid4().hex
-    job_id = uuid.uuid4()
+    model_id, model_b_id = uuid.uuid4().hex, uuid.uuid4().hex
+    job_id, job_b_id = uuid.uuid4(), uuid.uuid4()
     suffix = uuid.uuid4().hex[:10]
 
     with psycopg.connect(ADMIN_DSN) as admin:
@@ -64,21 +64,40 @@ def test_postgres_tenant_rls_and_worker_role_separation():
         admin.execute(
             "INSERT INTO model_runs "
             "(id, organization_id, dataset_id, created_by, status, created_at) "
-            "VALUES (%s, %s, %s, %s, 'succeeded', now())",
-            (model_id, org_a, dataset_a, user_a),
+            "VALUES (%s, %s, %s, %s, 'succeeded', now()), "
+            "(%s, %s, %s, %s, 'succeeded', now())",
+            (model_id, org_a, dataset_a, user_a, model_b_id, org_b, dataset_b, user_b),
         )
         admin.execute(
             "INSERT INTO jobs "
             "(id, organization_id, requested_by, kind, dataset_id, status, attempt_count, "
             "max_attempts, worker_id, heartbeat_at, created_at, started_at) "
             "VALUES (%s, %s, %s, 'train', %s, 'running', 0, 3, 'dead-worker', "
-            "now() - interval '1 hour', now() - interval '2 hours', now() - interval '1 hour')",
-            (job_id, org_a, user_a, dataset_a),
+            "now() - interval '1 hour', now() - interval '2 hours', now() - interval '1 hour'), "
+            "(%s, %s, %s, 'train', %s, 'failed', 1, 3, NULL, NULL, now(), now())",
+            (job_id, org_a, user_a, dataset_a, job_b_id, org_b, user_b, dataset_b),
         )
         admin.execute(
             "INSERT INTO job_outbox (organization_id, job_id, event_type, status) "
-            "VALUES (%s, %s, 'job_enqueued', 'dispatched')",
-            (org_a, job_id),
+            "VALUES (%s, %s, 'job_enqueued', 'dispatched'), "
+            "(%s, %s, 'job_enqueued', 'dispatched')",
+            (org_a, job_id, org_b, job_b_id),
+        )
+        admin.execute(
+            "INSERT INTO idempotency_keys "
+            "(organization_id, user_id, idempotency_key, request_sha256, job_id, expires_at) "
+            "VALUES (%s, %s, %s, %s, %s, now() + interval '1 day'), "
+            "(%s, %s, %s, %s, %s, now() + interval '1 day')",
+            (
+                org_a, user_a, f"ci-key-a-{suffix}", "a" * 64, job_id,
+                org_b, user_b, f"ci-key-b-{suffix}", "b" * 64, job_b_id,
+            ),
+        )
+        admin.execute(
+            "INSERT INTO audit_events "
+            "(organization_id, actor_user_id, action, resource_type, outcome) "
+            "VALUES (%s, %s, %s, 'test', 'success')",
+            (org_b, user_b, f"ci.tenant-b.{suffix}"),
         )
 
     try:
@@ -116,6 +135,115 @@ def test_postgres_tenant_rls_and_worker_role_separation():
             visible_b = session.fetchall("SELECT id FROM datasets ORDER BY id")
         assert [row["id"].strip() for row in visible_a] == [dataset_a]
         assert [row["id"].strip() for row in visible_b] == [dataset_b]
+
+        # Exercise every tenant RLS table through the real web login, not a superuser.
+        def visible_ids(organization_id, user_id):
+            with web_db.transaction(org_id=str(organization_id), user_id=str(user_id)) as session:
+                return {
+                    "organizations": [row["id"] for row in session.fetchall("SELECT id FROM organizations")],
+                    "users": [row["id"] for row in session.fetchall("SELECT id FROM users")],
+                    "memberships": [row["user_id"] for row in session.fetchall("SELECT user_id FROM memberships")],
+                    "datasets": [row["id"].strip() for row in session.fetchall("SELECT id FROM datasets")],
+                    "model_runs": [row["id"].strip() for row in session.fetchall("SELECT id FROM model_runs")],
+                    "jobs": [str(row["id"]) for row in session.fetchall("SELECT id FROM jobs")],
+                    "job_outbox": [str(row["job_id"]) for row in session.fetchall("SELECT job_id FROM job_outbox")],
+                    "idempotency_keys": [row["idempotency_key"] for row in session.fetchall("SELECT idempotency_key FROM idempotency_keys")],
+                    "audit_events": [row["action"] for row in session.fetchall("SELECT action FROM audit_events")],
+                }
+
+        tenant_a_rows = visible_ids(org_a, user_a)
+        tenant_b_rows = visible_ids(org_b, user_b)
+        assert tenant_a_rows == {
+            "organizations": [str(org_a)],
+            "users": [str(user_a)],
+            "memberships": [str(user_a)],
+            "datasets": [dataset_a],
+            "model_runs": [model_id],
+            "jobs": [str(job_id)],
+            "job_outbox": [str(job_id)],
+            "idempotency_keys": [f"ci-key-a-{suffix}"],
+            "audit_events": ["ci.source_ip_hash"],
+        }
+        assert tenant_b_rows == {
+            "organizations": [str(org_b)],
+            "users": [str(user_b)],
+            "memberships": [str(user_b)],
+            "datasets": [dataset_b],
+            "model_runs": [model_b_id],
+            "jobs": [str(job_b_id)],
+            "job_outbox": [str(job_b_id)],
+            "idempotency_keys": [f"ci-key-b-{suffix}"],
+            "audit_events": [f"ci.tenant-b.{suffix}"],
+        }
+
+        # Confirm PostgreSQL is enforcing both ENABLE and FORCE RLS on every table.
+        tenant_tables = (
+            "organizations", "users", "memberships", "datasets", "model_runs",
+            "jobs", "job_outbox", "idempotency_keys", "audit_events",
+        )
+        with psycopg.connect(ADMIN_DSN) as admin:
+            policies = admin.execute(
+                "SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity "
+                "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+                "WHERE n.nspname = 'public' AND c.relname = ANY(%s)",
+                (list(tenant_tables),),
+            ).fetchall()
+        assert {name for name, enabled, forced in policies if enabled and forced} == set(tenant_tables)
+
+        # A web tenant cannot insert rows owned by the other tenant. Each failing
+        # statement runs in its own transaction so PostgreSQL abort semantics are tested.
+        cross_tenant_inserts = (
+            (
+                "INSERT INTO datasets "
+                "(id, organization_id, created_by, filename, extension, object_key, "
+                "row_count, column_count, status) "
+                "VALUES (?, ?, ?, 'forged.csv', '.csv', 'datasets/forged.csv', 1, 1, 'ready')",
+                (uuid.uuid4().hex, str(org_b), str(user_b)),
+            ),
+            (
+                "INSERT INTO model_runs "
+                "(id, organization_id, dataset_id, created_by, status, created_at) "
+                "VALUES (?, ?, ?, ?, 'succeeded', now())",
+                (uuid.uuid4().hex, str(org_b), dataset_b, str(user_b)),
+            ),
+            (
+                "INSERT INTO jobs "
+                "(id, organization_id, requested_by, kind, dataset_id, status, created_at) "
+                "VALUES (?, ?, ?, 'train', ?, 'queued', now())",
+                (str(uuid.uuid4()), str(org_b), str(user_b), dataset_b),
+            ),
+            (
+                "INSERT INTO job_outbox "
+                "(organization_id, job_id, event_type, status) "
+                "VALUES (?, ?, 'job_enqueued', 'pending')",
+                (str(org_b), str(job_b_id)),
+            ),
+            (
+                "INSERT INTO idempotency_keys "
+                "(organization_id, user_id, idempotency_key, request_sha256, expires_at) "
+                "VALUES (?, ?, ?, ?, now() + interval '1 day')",
+                (str(org_b), str(user_b), f"forged-{suffix}", "c" * 64),
+            ),
+            (
+                "INSERT INTO audit_events "
+                "(organization_id, actor_user_id, action, resource_type, outcome) "
+                "VALUES (?, ?, ?, 'test', 'success')",
+                (str(org_b), str(user_b), f"forged.audit.{suffix}"),
+            ),
+        )
+        for statement, parameters in cross_tenant_inserts:
+            with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                with web_db.transaction(org_id=str(org_a), user_id=str(user_a)) as session:
+                    session.execute(statement, parameters)
+
+        # A tenant-scoped UPDATE against another tenant's row is a no-op, not a leak.
+        with web_db.transaction(org_id=str(org_a), user_id=str(user_a)) as session:
+            cursor = session.execute(
+                "UPDATE model_runs SET status = 'deleted' WHERE organization_id = ? AND id = ?",
+                (str(org_b), model_b_id),
+            )
+            assert cursor.rowcount == 0
+
         with web_db.transaction(org_id=str(org_a), user_id=str(user_a)) as session:
             session.execute(
                 "UPDATE model_runs SET status = 'deleting' "
@@ -177,6 +305,10 @@ def test_postgres_tenant_rls_and_worker_role_separation():
         with psycopg.connect(ADMIN_DSN) as admin:
             admin.execute(
                 "DELETE FROM job_outbox WHERE organization_id IN (%s, %s)",
+                (org_a, org_b),
+            )
+            admin.execute(
+                "DELETE FROM idempotency_keys WHERE organization_id IN (%s, %s)",
                 (org_a, org_b),
             )
             admin.execute("DELETE FROM jobs WHERE organization_id IN (%s, %s)", (org_a, org_b))
