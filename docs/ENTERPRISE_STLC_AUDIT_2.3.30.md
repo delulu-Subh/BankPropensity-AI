@@ -11,6 +11,20 @@ Stack: Python 3.10–3.12, Flask/Jinja, HTML/CSS/JavaScript, Pandas, NumPy, SciP
 
 This is a source-code, CI-configuration and deployment-specification audit. It is not a third-party penetration test, live DAST scan, production backup restore or measured capacity test. Findings distinguish observed defects from limitations and unexecuted scenarios.
 
+## Current-state revalidation — 2026-12-30
+
+**This addendum supersedes time-sensitive deployment, CI and infrastructure statements in the original point-in-time review below.** The original audit remains as historical evidence for the 2.3.30 hardening work.
+
+- Current GitHub `main`: `609ec0d2a03b90ba09846413c50f5ce35bc1ff8f`. PR #27 is merged; the dataset-compatibility README update in PR #28 is also merged.
+- Latest verified application CI: [run 52622560904](https://github.com/delulu-Subh/BankPropensity-AI/actions/runs/52622560904), 7/7 jobs succeeded on `09103c924f0cda6e50facc972091962ae804f3e8`. Python 3.10/3.11/3.12 each report 435 passed and 1 skipped; dedicated PostgreSQL integration reports 9 passed; cross-browser and authenticated ML E2E, dependency audit and container build succeeded.
+- Render reports the public BankPropensity Free web service as live at deployment `dep-dcq2u759el5s73fkt3n0`, serving application commit `09103c924f0cda6e50facc972091962ae804f3e8`. Current `main` is one documentation-only README commit ahead; no application-code difference is implied by that doc commit.
+- The connected Render workspace inventory contains no managed PostgreSQL instance. The public service remains a Free web service. A separate production worker, durable production database, live S3/KMS bucket/role configuration, and verified off-site restore have not been evidenced. Do not use the public demo for confidential or customer data.
+- No paid infrastructure has been provisioned. Production hosting and disaster recovery remain P0 operational release blockers. The public demo must remain separate.
+- The current remediation branch `fix/enterprise-stlc-closeout-20261230` adds synchronous forecast-history preflight validation, a regression for long time-series gaps, a Python 3.13 CI matrix entry, CodeQL analysis for Python and GitHub Actions, an authenticated ML k6 workload, and refreshed QA documentation. These changes are pending CI and must not be described as passed until their workflow runs finish.
+- The current GitHub-reviewed Pillow advisory for [CVE-2026-137940](https://github.com/advisories/GHSA-rr9w-vmjp-9cg9) still lists affected versions through 13.0.0 and no patched version. Keep the existing narrow reachability exception; do not claim it is fixed.
+
+**Current release decision: NOT APPROVED for production.** This remains a source/CI/deployment-specification audit, not a completed third-party penetration test, live authenticated DAST, measured load/soak/chaos exercise, production backup, or restore certification.
+
 ## Executive release status
 
 | Severity | Count | Decision |
