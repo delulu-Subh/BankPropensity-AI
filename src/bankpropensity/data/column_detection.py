@@ -43,6 +43,88 @@ def _is_month_label_column(values: pd.Series, column_name: str) -> bool:
     return name_is_month and bool(labels.str.fullmatch(r"(?:0?[1-9]|1[0-2])").all())
 
 
+
+_SENSITIVE_NAME_PATTERN = re.compile(
+    r"(?:^|[_\\W])(age|gender|sex|race|ethnicity|religion|caste|disability|"
+    r"nationality|marital|pregnancy|health|dob|birth)(?:$|[_\\W])",
+    re.IGNORECASE,
+)
+_BOOLEAN_LABELS = frozenset(
+    {"true", "false", "yes", "no", "y", "n", "t", "f", "1", "0"}
+)
+
+
+def is_sensitive_column_name(column_name: str) -> bool:
+    """Flag likely sensitive fields without deciding their legal classification."""
+    return bool(_SENSITIVE_NAME_PATTERN.search(str(column_name)))
+
+
+def infer_boolean_columns(frame: pd.DataFrame) -> list[str]:
+    """Detect native and consistent string/numeric Boolean columns."""
+    detected: list[str] = []
+    for column in frame.columns:
+        series = frame[column].dropna()
+        if series.empty:
+            continue
+        if pd.api.types.is_bool_dtype(frame[column].dtype):
+            detected.append(str(column))
+            continue
+        if pd.api.types.is_numeric_dtype(series.dtype):
+            values = set(pd.to_numeric(series, errors="coerce").dropna().unique().tolist())
+            if values and values <= {0, 1, 0.0, 1.0}:
+                detected.append(str(column))
+            continue
+        labels = series.astype("string").str.strip().str.casefold()
+        if labels.isin(_BOOLEAN_LABELS).all() and labels.nunique() <= 2:
+            detected.append(str(column))
+    return detected
+
+
+def infer_numeric_columns(frame: pd.DataFrame) -> list[str]:
+    """Detect numeric measurements, including values stored as formatted text."""
+    dates = set(infer_date_columns(frame))
+    booleans = set(infer_boolean_columns(frame))
+    detected: list[str] = []
+    for column in frame.columns:
+        name = str(column)
+        series = frame[column]
+        if name in dates or name in booleans:
+            continue
+        if pd.api.types.is_numeric_dtype(series.dtype):
+            detected.append(name)
+            continue
+        values = series.dropna()
+        if values.empty or values.nunique(dropna=True) < 3:
+            continue
+        cleaned = (
+            values.astype("string")
+            .str.strip()
+            .str.replace(r"^[£$€₹]\\s*", "", regex=True)
+            .str.replace(",", "", regex=False)
+            .str.replace("%", "", regex=False)
+        )
+        parsed = pd.to_numeric(cleaned, errors="coerce")
+        if float(parsed.notna().mean()) >= 0.95:
+            detected.append(name)
+    return detected
+
+
+def is_text_like(series: pd.Series) -> bool:
+    """Identify longer free-text columns separately from ordinary categories."""
+    if not (
+        pd.api.types.is_object_dtype(series.dtype)
+        or pd.api.types.is_string_dtype(series.dtype)
+        or isinstance(series.dtype, pd.CategoricalDtype)
+    ):
+        return False
+    values = series.dropna().astype(str).head(2_000).str.strip()
+    if values.empty:
+        return False
+    lengths = values.str.len()
+    long_ratio = float((lengths >= 40).mean())
+    multiword_ratio = float((values.str.split().str.len() >= 4).mean())
+    return long_ratio >= 0.30 or (float(lengths.median()) >= 24 and multiword_ratio >= 0.20)
+
 def is_date_like(series: pd.Series, column_name: str) -> bool:
     """Identify real date columns without Pandas nanosecond timestamp parsing."""
     if pd.api.types.is_datetime64_any_dtype(series.dtype):
@@ -108,21 +190,22 @@ def is_identifier_like(series: pd.Series, column_name: str) -> bool:
         or pd.api.types.is_string_dtype(series.dtype)
         or isinstance(series.dtype, pd.CategoricalDtype)
     ):
-        return unique_count >= max(20, int(np.ceil(0.5 * count)))
+        sample = values.astype(str).head(2_000).str.strip()
+        if sample.empty:
+            return False
+        natural_text = (sample.str.len() >= 32) | (sample.str.split().str.len() >= 3)
+        if float(natural_text.mean()) >= 0.25:
+            return False
+        opaque = sample.str.fullmatch(
+            r"(?:[0-9]{6,}|[A-Fa-f0-9]{12,}|[A-Za-z0-9_-]{20,})"
+        )
+        return unique_count >= max(20, int(np.ceil(0.5 * count))) and float(
+            opaque.mean()
+        ) >= 0.80
 
-    # Also catch unlabelled sequential integer keys, but do not discard continuous
-    # numeric measurements merely because most values happen to be distinct.
-    numeric = pd.to_numeric(values, errors="coerce").dropna().to_numpy(dtype=float)
-    if len(numeric) != count or not np.all(np.isfinite(numeric)):
-        return False
-    if not np.allclose(numeric, np.round(numeric)):
-        return False
-
-    ordered = np.unique(np.round(numeric).astype(np.int64))
-    if len(ordered) < 20:
-        return False
-    span = int(ordered[-1] - ordered[0] + 1)
-    return span <= int(np.ceil(len(ordered) * 1.05))
+    # Numeric high-cardinality fields are ambiguous (duration, score, amount, etc.).
+    # Never auto-exclude them solely because values are unique or sequential.
+    return False
 
 
 def infer_identifier_columns(frame: pd.DataFrame) -> list[str]:
