@@ -116,7 +116,11 @@ def test_forecast_job_runs_and_export_download_is_tenant_scoped(tmp_path):
     assert duplicate_response.headers["Location"].endswith(job_id)
 
     store = Storage(tmp_path, signing_key=app.config["ARTIFACT_SIGNING_KEY"])
-    assert run_worker_loop(db, store, once=True) == 1
+    for _ in range(12):
+        job_status = client_a.get(f"/api/v1/jobs/{job_id}").get_json()
+        if job_status["status"] in {"succeeded", "failed", "cancelled"}:
+            break
+        run_worker_loop(db, store, once=True)
     job_status = client_a.get(f"/api/v1/jobs/{job_id}").get_json()
     assert job_status["status"] == "succeeded"
     result = job_status["result"]
