@@ -41,6 +41,35 @@ def _load_roles(environment: dict[str, str] | None = None) -> tuple[RuntimeRole,
     )
 
 
+def _migration_privilege_sufficient(
+    *,
+    is_superuser: bool,
+    can_create_role: bool,
+    managed_no_superuser: bool,
+) -> bool:
+    """Managed databases may use CREATEROLE; self-hosted bootstrap remains superuser-only."""
+    if managed_no_superuser:
+        return is_superuser or can_create_role
+    return is_superuser
+
+
+def _apply_migrations_with_profile(database: Any, *, managed_no_superuser: bool):
+    """Apply migrations under the selected, narrowly scoped profile and restore env."""
+    key = "BANKPROPENSITY_POSTGRES_MIGRATION_PROFILE"
+    previous = os.environ.get(key)
+    if managed_no_superuser:
+        os.environ[key] = "managed-no-superuser"
+    else:
+        os.environ.pop(key, None)
+    try:
+        return database.apply_migrations()
+    finally:
+        if previous is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = previous
+
+
 def _require_safe_group(connection: Any, group_name: str) -> None:
     row = connection.execute(
         "SELECT rolcanlogin, rolsuper, rolcreatedb, rolcreaterole, "
@@ -140,6 +169,14 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Apply pending migrations and provision the two restricted login roles.",
     )
+    parser.add_argument(
+        "--managed-postgres-no-superuser",
+        action="store_true",
+        help=(
+            "Use the managed PostgreSQL migration profile. Requires CREATEROLE and "
+            "defers legacy superuser-only SQL to the scoped NOBYPASSRLS migration 0013."
+        ),
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -157,6 +194,12 @@ def main(argv: list[str] | None = None) -> int:
 
     if not args.apply:
         print("Preflight passed. No database changes were made.")
+        profile = (
+            "managed PostgreSQL without superuser"
+            if args.managed_postgres_no_superuser
+            else "self-hosted PostgreSQL superuser"
+        )
+        print(f"Migration profile: {profile}")
         print("Migrations will run before provisioning the two runtime login roles:")
         print("  bankpropensity_web_login -> bankpropensity_web_runtime")
         print("  bankpropensity_worker_login -> bankpropensity_worker_runtime")
@@ -171,16 +214,25 @@ def main(argv: list[str] | None = None) -> int:
 
         secure_dsn = secure_postgres_url(admin_dsn, ca_file)
 
-        # Check cluster privileges before applying any migration. Migration 0003
-        # creates an isolated BYPASSRLS function-owner role and requires superuser.
+        # Render-managed PostgreSQL does not grant superuser. The managed profile
+        # records checksums for 0003/0007 without running their superuser-only SQL,
+        # then 0013 builds a scoped NOLOGIN/NOBYPASSRLS function owner with table RLS.
         with connect(secure_dsn) as connection:
-            is_superuser = connection.execute(
-                "SELECT rolsuper FROM pg_roles WHERE rolname = current_user"
+            privileges = connection.execute(
+                "SELECT rolsuper, rolcreaterole "
+                "FROM pg_roles WHERE rolname = current_user"
             ).fetchone()
-            if not is_superuser or not is_superuser[0]:
+            if not privileges or not _migration_privilege_sufficient(
+                is_superuser=bool(privileges[0]),
+                can_create_role=bool(privileges[1]),
+                managed_no_superuser=args.managed_postgres_no_superuser,
+            ):
+                if args.managed_postgres_no_superuser:
+                    requirement = "CREATEROLE (or superuser)"
+                else:
+                    requirement = "superuser; use --managed-postgres-no-superuser on managed PostgreSQL"
                 raise RuntimeError(
-                    "The migration DSN must connect as a PostgreSQL superuser because "
-                    "migration 0003 provisions the isolated BYPASSRLS function-owner role."
+                    f"The migration DSN requires {requirement} for runtime-role provisioning."
                 )
 
         database = Database(
@@ -188,7 +240,10 @@ def main(argv: list[str] | None = None) -> int:
             require_tls=True,
             ca_file=ca_file,
         )
-        migration_results = database.apply_migrations()
+        migration_results = _apply_migrations_with_profile(
+            database,
+            managed_no_superuser=args.managed_postgres_no_superuser,
+        )
         if not migration_results:
             raise RuntimeError(
                 "Migration runner returned no results; aborting role provisioning."
@@ -208,6 +263,8 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     print("Production PostgreSQL migrations applied.")
+    if args.managed_postgres_no_superuser:
+        print("Managed profile: legacy 0003/0007 SQL deferred to scoped migration 0013.")
     print("Created or rotated the restricted web/worker login roles.")
     print("Web login: bankpropensity_web_login (bankpropensity_web_runtime only).")
     print("Worker login: bankpropensity_worker_login (bankpropensity_worker_runtime only).")
