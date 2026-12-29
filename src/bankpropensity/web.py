@@ -83,8 +83,8 @@ from bankpropensity.jobs import (
 from bankpropensity.logging_utils import configure_logging
 from bankpropensity.metrics_obs import metrics
 from bankpropensity.modeling.explain import explain_record
-from bankpropensity.modeling.forecasting import validate_time_series_history
 from bankpropensity.modeling.exports import metrics_xlsx_bytes
+from bankpropensity.modeling.forecasting import validate_time_series_history
 from bankpropensity.modeling.trainer import score_frame
 from bankpropensity.reporting import (
     build_dataset_intelligence_report,
