@@ -40,6 +40,7 @@ from bankpropensity.data.column_detection import (
     infer_date_columns,
     infer_identifier_columns,
     infer_numeric_columns,
+    is_sensitive_column_name,
 )
 from bankpropensity.modeling.preprocessing import (
     build_preprocessor,
@@ -594,6 +595,17 @@ def train_multitask_models(
     excluded_outcome_columns = [
         str(column) for column in X.columns if str(column) in explicit_excluded
     ]
+    detected_sensitive_columns = [
+        str(column) for column in X.columns if is_sensitive_column_name(str(column))
+    ]
+    included_sensitive_columns = [
+        column for column in detected_sensitive_columns
+        if explicit_included is not None and column in explicit_included
+    ]
+    excluded_sensitive_columns = [
+        column for column in detected_sensitive_columns
+        if column not in included_sensitive_columns
+    ]
     detected_identifier_columns = infer_identifier_columns(frame.drop(columns=[target_column]))
     included_identifier_columns = [
         column for column in detected_identifier_columns
@@ -619,6 +631,7 @@ def train_multitask_models(
             + excluded_target_proxy_columns
             + excluded_post_outcome_columns
             + excluded_identifier_columns
+            + excluded_sensitive_columns
             + excluded_constant_columns
             + excluded_group_columns
         )
