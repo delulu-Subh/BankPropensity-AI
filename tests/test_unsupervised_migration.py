@@ -131,6 +131,24 @@ def test_sqlite_upgrade_preserves_jobs_outbox_and_idempotency_and_accepts_new_ki
     assert unsupervised_job["kind"] == "unsupervised_analysis"
     assert unsupervised_job["dataset_id"] == dataset_id
 
+    forecast_job = enqueue_job(
+        db,
+        organization_id=organization["id"],
+        requested_by=user["id"],
+        kind="time_series_forecast",
+        dataset_id=dataset_id,
+        payload={
+            "date_column": "created_at",
+            "target_column": "balance",
+            "frequency": "M",
+            "aggregation": "sum",
+            "horizon": 12,
+        },
+        idempotency_key="new-time-series-forecast",
+    )
+    assert forecast_job["kind"] == "time_series_forecast"
+    assert forecast_job["dataset_id"] == dataset_id
+
     with sqlite3.connect(database_path) as connection:
         violations = connection.execute("PRAGMA foreign_key_check").fetchall()
     assert violations == []
