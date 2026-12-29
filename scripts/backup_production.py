@@ -29,7 +29,7 @@ def main() -> int:
     )
     parser.add_argument(
         "--s3-uri",
-        help="Optional s3://bucket/prefix destination; AWS CLI credentials are used.",
+        help="Optional s3://bucket/prefix destination; boto3 uses the configured AWS credential chain.",
     )
     parser.add_argument(
         "--confirm-quiesced",
