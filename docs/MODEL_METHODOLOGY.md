@@ -1,59 +1,140 @@
-# Model Methodology
+# Model Methodology — BankPropensity AI 2.3.27
 
-## Prediction objective
+## Scope and prediction contract
 
-The initial target is binary bank-product subscription propensity. For input vector x, the classifier estimates P(Y=1 | x), where the user explicitly chooses which target label maps to Y=1.
+The application analyses structured CSV and XLSX tables across domains. It supports three supervised problem types—binary classification, multiclass classification, and regression—and two target-free row-analysis workflows—clustering and anomaly detection—plus univariate time-series forecasting.
 
-## Logistic regression from scratch
+The software does not infer causal effects. A model estimates patterns present in the supplied data under its selected validation design. Historical propensity is not incremental uplift, an anomaly score is not a verified incident, a cluster is not a ground-truth segment, and a forecast interval is not a guarantee.
 
-The linear score is z = Xw + b; the positive-class probability is p = sigmoid(z). The optimised objective is mean binary cross-entropy plus an L2 penalty on the weights (not the intercept):
+All preprocessing is fitted on training partitions only for supervised tasks. Validation data is used for model/decision selection, while the final test partition is reserved for held-out evaluation. Data rows with missing, blank, or invalid target values are omitted from supervised fitting and their counts are recorded.
 
-J(w,b) = mean(log(1 + exp(z)) - y*z) + (lambda/2) * ||w||^2
+## Type inference and feature handling
+
+Value-based detection distinguishes numeric values (including supported numeric text), Boolean labels, dates, identifiers, categorical fields, and longer free-text-like fields. Source values are not rewritten in the uploaded file. The trainer applies task-appropriate preprocessing to selected fields.
+
+- Numeric predictors use training-only median imputation and standard scaling.
+- Categorical predictors use training-only most-frequent imputation and one-hot encoding with bounded category handling.
+- Boolean values are normalized for profiling and model preprocessing.
+- Date predictors use the application's date parser and are transformed to numeric temporal values.
+- Constants and identifier-like fields are excluded by default.
+- Sensitive fields are flagged for human review and are excluded from target-free feature matrices by default; supervised inclusion is surfaced to the user.
+- Plausible secondary outcome fields are excluded from default supervised predictors because they may not exist when new records are scored. Users can explicitly include a field after verifying prediction-time availability.
+- Exact target copies/proxies and known post-event fields are separately identified and excluded by default. These safeguards are not a proof that every possible leakage relationship has been found.
+
+Feature selection is user-overridable where the workflow permits. The complete source-column inventory remains visible, and the model bundle records important exclusions and explicit inclusions.
+
+## Binary classification
+
+The binary trainer compares:
+
+1. **LogisticRegressionScratch** — a NumPy full-batch logistic regression implementation.
+2. **Logistic Regression (reference)** — scikit-learn logistic regression.
+3. **Random Forest** — a tree-ensemble comparison.
+
+For input matrix (X), weights (w), and intercept (b), the linear score and probability are:
+
+[
+z = Xw + b, qquad p = sigma(z) = rac{1}{1+e^{-z}}.
+]
+
+The data objective is mean binary cross-entropy with L2 regularization on weights:
+
+[
+J(w,b)=rac{1}{n}sum_{i=1}^{n}
+left(log(1+e^{z_i})-y_i z_iight)
++rac{lambda}{2}lVert wVert_2^2.
+]
 
 The gradients are:
 
-dJ/dw = X.T @ (p-y)/n + lambda*w
+[
+rac{partial J}{partial w} =
+rac{X^	op(p-y)}{n}+lambda w,
+qquad
+rac{partial J}{partial b} =
+rac{1}{n}sum_{i=1}^{n}(p_i-y_i).
+]
 
-dJ/db = mean(p-y)
+The implementation uses numerically stable sigmoid/loss calculations. Its analytical gradient is checked by finite differences in the test suite.
 
-The estimator applies full-batch gradient descent. Stable sigmoid branches avoid overflow, and numpy.logaddexp evaluates the data-loss term stably. A finite-difference unit test checks the analytical gradient.
+The default champion criterion is validation ROC-AUC, with average precision as a tie-break. The binary decision threshold is selected on validation predictions using either F1 or an operator-specified expected-error-cost objective. False-positive and false-negative costs are relative assumptions, not observed monetary loss. Final metrics are calculated on the held-out test data.
 
-## Preprocessing
+## Multiclass classification
 
-Numeric columns use median imputation and standard scaling. Categorical columns use most-frequent imputation and one-hot encoding with unknown categories handled safely. Mixed date strings, YYYYMMDD fields, common Unix timestamp units, and Excel serial dates are normalized to UTC epoch days. All transformations are fitted on training rows only and reused unchanged for validation, test, and new-customer scoring.
+The multiclass trainer compares:
 
-The application limits one-hot output to 600 dense features to keep the NumPy estimator's memory use predictable. High-cardinality columns should be reviewed, not blindly discarded. Identifier-like fields are excluded automatically.
+1. Multinomial logistic regression.
+2. RandomForestClassifier.
+3. HistGradientBoostingClassifier.
 
-## Split design and selection
+It reports accuracy, balanced accuracy, macro-averaged precision/recall/F1, multiclass ROC-AUC when defined, log loss, per-class results, and a confusion matrix. Multiclass predictions include the predicted class and per-class probabilities. A binary positive-class threshold is not applied to multiclass classification.
 
-Three validation strategies are available:
+Class counts and per-class validation feasibility are checked before fitting. Small or unsupported class structures are rejected rather than silently collapsed.
 
-1. Stratified random: reserves a random holdout and assumes rows are independent and identically distributed.
-2. Chronological: partitions distinct dates into earlier training, later validation, and latest test windows. This reduces future-to-past leakage and is preferred when the intended deployment is on future campaigns.
-3. Customer/group-disjoint: assigns each customer/group to exactly one partition to reduce leakage when customers have repeated rows.
+## Regression
 
-Every partition must contain both target classes. Chronological validation requires enough distinct time values; grouped validation requires enough distinct groups. Neither strategy eliminates all possible leakage or proves future performance.
+The regression trainer compares:
 
-Each estimator is trained on training rows. The champion is selected by validation ROC-AUC, with average precision as a tie-break. Decision thresholds are selected on validation data, either by F1 or by an operator-supplied weighted false-positive/false-negative error cost. Test rows are used only for final held-out evaluation.
+1. Ridge regression.
+2. RandomForestRegressor.
+3. HistGradientBoostingRegressor.
 
-## Models compared
+It reports MAE, RMSE, median absolute error, R-squared, and MAPE on non-zero actual target values. Numeric targets stored as text are parsed under a defined quality threshold; invalid/missing target rows are excluded and counted. R-squared can be negative when predictions perform worse than the test-set mean.
 
-1. NumPy LogisticRegressionScratch: linear decision surface.
-2. Scikit-learn LogisticRegression: reference implementation.
-3. RandomForestClassifier: nonlinear tree ensemble.
+## Validation design and resource limits
 
-The initial prototype uses fixed hyperparameters. No automated hyperparameter search is performed. Known post-contact fields, including call duration and result-after-call fields, are excluded from pre-contact predictors. This is a limited known-field safeguard, not a general-purpose leakage detector; review all features against the timestamp when a prediction would be made.
+Supervised workflows support:
 
-## Metrics and subgroup diagnostics
+- **Stratified random split:** suitable only when observations can reasonably be treated as independent and identically distributed.
+- **Chronological/out-of-time split:** keeps earlier periods for training and later periods for validation/test.
+- **Group-disjoint split:** keeps all rows for a customer/entity group in one partition.
 
-Accuracy, balanced accuracy, precision, recall, F1, ROC-AUC, average precision, log-loss, Brier score, expected calibration error, equal-width reliability bins, and the confusion matrix are reported. Thresholded metrics depend on the validation-selected cutoff. Ranking metrics assess ordering; probability metrics assess probability error. Reliability bins and expected calibration error are descriptive diagnostics, not a probability-calibration correction.
+Every split has explicit feasibility checks. Chronological splitting needs a valid time field and adequate distinct periods; group splitting needs enough groups. These designs reduce particular leakage risks but do not prove that the full data-generation process is leakage-free.
 
-Optional subgroup diagnostics report test-set positive rate, selection rate, true-positive rate, false-positive rate, and precision for groups with at least 20 records. The selected subgroup field is excluded from model predictors. These descriptive metrics are not a formal fairness certification; they are sensitive to sample size and do not identify all proxies or legal risks.
+To bound runtime and memory, training can use a reproducible bounded sample of training rows while retaining full validation and test partitions. Model families cap estimators/iterations for larger datasets, encoded feature counts are limited, and dense-memory estimates are checked against the configured per-job budget. Results disclose when a training fit used a subset. These are safety/performance limits, not a claim that an arbitrary dataset size can be processed.
 
-## Explainability
+## Clustering
 
-Linear explanations compute transformed-feature-value times model coefficient and group encoded categorical columns back to their source field. This is an additive contribution on the model's log-odds scale. Random-forest explanations compare the original row's probability with one-field-at-a-time replacements by training-set reference values, using the same date normalization as scoring. Global tree importance uses impurity-based feature importance. These values are descriptive associations, not causes. They can be distorted by correlated inputs, proxy variables, rare categories, and model misspecification.
+The segmentation workflow uses **MiniBatchKMeans** on a bounded numeric and categorical feature representation. Numeric values are median-imputed and scaled; categorical values are imputed and one-hot encoded with rare-level/category limits. Identifiers, sensitive fields, constants, known outcome labels, and post-event fields are excluded from unsupervised features by default.
 
-## Explicit limitations
+When cluster count is automatic, a bounded range of candidate values is compared using silhouette diagnostics on a deterministic sample. The final result contains row-level cluster assignments and cluster summaries. Silhouette is an internal separation diagnostic; a high score does not prove that clusters are stable, useful, or meaningful to a business.
 
-Historical propensity is not causal uplift. The product does not currently provide automated uplift estimation, campaign ROI optimization, time-series model families, live drift monitoring, a complete probability-calibration report, or automated fairness certification. Use out-of-time validation, human review, and appropriate governance for any operational decision.
+## Anomaly detection
+
+The anomaly workflow uses **IsolationForest** with a bounded maximum sample count and a user-configurable contamination parameter. It returns an anomaly score/label relative to the dataset on which it was fitted.
+
+The contamination parameter is a modelling setting, not an estimate of actual fraud, abuse, defects, or risk prevalence. Review flagged rows with domain knowledge and an independent process before taking action.
+
+## Time-series forecasting
+
+Forecasting first aggregates one numeric measure over a selected date axis at daily, weekly, or monthly frequency using sum, mean, or last-value aggregation. The supported horizon is 1–24 periods. At least 20 valid aggregated observations are required. Up to two short interior gaps can be interpolated; long and edge gaps are rejected.
+
+Candidate forecasting methods are:
+
+1. **Last value baseline** — projects the latest observed value.
+2. **Ridge autoregression** — uses lagged values with scaled Ridge regression.
+3. **Seasonal naive** — repeats the last observed seasonal pattern when enough history exists for every backtest origin.
+
+The candidates are compared using three expanding-window chronological backtests. The selected candidate is refit on the available history for the requested horizon. Forecast lower/upper ranges are derived from empirical residuals; they are not calibrated statistical prediction intervals and should not be interpreted as guaranteed coverage.
+
+The application reports model error and the last-value baseline error. Compare the selected method with that baseline before using the forecast. A method that does not beat the baseline has not demonstrated useful incremental forecasting value on the available backtests.
+
+## Metrics, explanations, and interpretation
+
+Binary classification reports ranking, thresholded, and probability-error diagnostics, including ROC-AUC, PR-AUC, precision, recall, F1, confusion matrix, Brier score, log loss, and descriptive reliability/calibration summaries. Multiclass and regression metrics are task-specific and described above.
+
+Grouped linear contributions describe model effects on the transformed/log-odds scale. Tree feature importance describes model reliance; one-feature-at-a-time sensitivity explanations compare predictions to reference values. Correlated predictors, proxies, rare categories, and misspecification can make importance unstable. None of these explanations establishes cause.
+
+Optional subgroup summaries use minimum-support rules and are descriptive. They are not legal fairness certification, a causal analysis, or a guarantee against proxy discrimination. An omitted sensitive field can still be represented by correlated predictors.
+
+## Explicit limitations and safe use
+
+- No causal uplift/treatment-effect estimator is implemented.
+- No formal fairness certification or automated legal compliance assessment is implemented.
+- No automated feature-semantic NLP/embedding pipeline is implemented for long free text.
+- No frequent-itemset or association-rule mining is implemented; categorical association strength uses Cramer's V.
+- No automated model drift monitoring, model registry lifecycle, or external inference API is implemented in this release.
+- File inputs are CSV/XLSX only, within the documented upload/row/column/resource bounds.
+- Fixed estimator families and bounded settings are not an exhaustive AutoML search or a guarantee of a good model for every dataset.
+
+Use predictions only with appropriate human review, lawful data processing, validation appropriate to the deployment population, and domain-specific governance. Do not use this application as the sole basis for lending, creditworthiness, employment, healthcare, or other high-impact decisions.
