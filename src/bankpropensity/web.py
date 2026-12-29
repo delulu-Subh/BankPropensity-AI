@@ -84,7 +84,10 @@ from bankpropensity.metrics_obs import metrics
 from bankpropensity.modeling.explain import explain_record
 from bankpropensity.modeling.exports import metrics_xlsx_bytes
 from bankpropensity.modeling.trainer import score_frame
-from bankpropensity.reporting import build_decision_report
+from bankpropensity.reporting import (
+    build_dataset_intelligence_report,
+    build_decision_report,
+)
 from bankpropensity.storage import Storage, new_id, validate_id
 
 bp = Blueprint("main", __name__)
@@ -1388,6 +1391,60 @@ def _render_dataset_detail(
             forecast_idempotency_key=secrets.token_hex(16),
         ),
         status_code,
+    )
+
+
+@bp.get("/datasets/<dataset_id>/report.pdf")
+@login_required
+@require_permission("export")
+@limiter.limit("20 per hour")
+def export_dataset_intelligence_report(dataset_id: str):
+    """Download the consolidated, tenant-scoped report for a dataset."""
+    dataset_row = _get_org_dataset(dataset_id)
+    org_id = str(g.user["organization_id"])
+    with _db().transaction(org_id=org_id) as s:
+        model_rows = s.fetchall(
+            "SELECT id, champion_name, target_column, status, metadata, created_at "
+            "FROM model_runs WHERE organization_id = ? AND dataset_id = ? "
+            "AND deleted_at IS NULL ORDER BY created_at DESC, id DESC LIMIT 30",
+            (org_id, dataset_id),
+        )
+        job_rows = s.fetchall(
+            "SELECT id, kind, status, progress, error_code, created_at, started_at, completed_at "
+            "FROM jobs WHERE organization_id = ? AND (dataset_id = ? OR model_run_id IN "
+            "(SELECT id FROM model_runs WHERE organization_id = ? AND dataset_id = ?)) "
+            "ORDER BY created_at DESC, id DESC LIMIT 50",
+            (org_id, dataset_id, org_id, dataset_id),
+        )
+    for row in model_rows:
+        row["metadata"] = json_loads(row.get("metadata"), {})
+    report = build_dataset_intelligence_report(
+        dataset_row,
+        model_runs=model_rows,
+        jobs=job_rows,
+    )
+    with _db().transaction(
+        org_id=org_id,
+        user_id=g.user["user_id"],
+        immediate=True,
+    ) as s:
+        record_audit_event(
+            s,
+            organization_id=org_id,
+            actor_user_id=g.user["user_id"],
+            action="dataset.export_intelligence_pdf",
+            resource_type="dataset",
+            resource_id=dataset_id,
+            outcome="success",
+            request_id=g.request_id,
+            source_ip=request.remote_addr,
+            details={"model_runs": len(model_rows), "analysis_jobs": len(job_rows)},
+        )
+    return send_file(
+        BytesIO(report),
+        mimetype="application/pdf",
+        as_attachment=True,
+        download_name=f"bankpropensity_dataset_report_{dataset_id[:8]}.pdf",
     )
 
 
