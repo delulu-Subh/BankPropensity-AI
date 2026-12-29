@@ -22,6 +22,7 @@ class FakeS3Client:
     def __init__(self):
         self.objects: dict[tuple[str, str], bytes] = {}
         self.upload_options: dict[tuple[str, str], dict[str, str]] = {}
+        self.fail_download = False
 
     def head_bucket(self, *, Bucket):
         if not Bucket:
@@ -374,6 +375,12 @@ def test_s3_model_refresh_failure_preserves_existing_reader_cache(tmp_path):
     model_directory.mkdir(parents=True)
     cached_model = model_directory / "model.joblib"
     cached_model.write_bytes(b"old-reader-still-has-this-file")
+    remote_key = (
+        "integration-tests/bankpropensity/models/"
+        + model_id
+        + "/model.joblib"
+    )
+    client.objects[("bankpropensity-test", remote_key)] = b"new-model-bytes"
 
     client.fail_download = True
     with pytest.raises(ArtifactIntegrityError, match="Could not retrieve"):
