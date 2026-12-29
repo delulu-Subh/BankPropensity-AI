@@ -68,7 +68,10 @@ def build_feature_drift_reference(frame: pd.DataFrame) -> dict[str, Any]:
                 "available": True,
                 "missing_rate": missing_rate,
                 "proportions": proportions,
-                "known_category_hashes": list(proportions.keys()),
+                "known_category_hashes": [
+                    key for key in proportions if key != "__other__"
+                ],
+                "top_category_limit": 50,
                 "rows": int(len(values)),
             }
     return {
@@ -139,7 +142,11 @@ def compare_feature_drift(
         else:
             value_hashes = valid.astype(str).map(_category_key)
             known = set(baseline.get("known_category_hashes") or [])
-            unseen = float((~value_hashes.isin(known)).mean()) if len(value_hashes) else 0.0
+            # Only the top 50 training categories are retained as individual hashes.
+            # Values outside that set may be new or may belong to the pooled training tail.
+            outside_top50 = (
+                float((~value_hashes.isin(known)).mean()) if len(value_hashes) else 0.0
+            )
             counts: dict[str, int] = {}
             for key in value_hashes:
                 bucket = key if key in known and key != "__other__" else "__other__"
@@ -151,7 +158,9 @@ def compare_feature_drift(
                 [float((baseline.get("proportions") or {}).get(key, 0.0)) for key in keys],
                 actual,
             )
-            record["unseen_category_pct"] = round(100.0 * unseen, 2)
+            record["outside_top50_training_levels_pct"] = round(
+                100.0 * outside_top50, 2
+            )
         psi = record["psi"]
         if psi is not None:
             if psi >= 0.25:

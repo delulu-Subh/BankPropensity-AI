@@ -706,3 +706,24 @@ def test_binary_training_compares_unweighted_and_balanced_logistic_regression():
     assert bundle["validation_metrics"]["Logistic Regression (balanced)"]["roc_auc"] is not None
     assert bundle["test_metrics"]["Logistic Regression (balanced)"]["recall"] is not None
 
+
+
+def test_categorical_drift_reports_levels_outside_top_fifty_as_a_pooled_signal():
+    from bankpropensity.modeling.monitoring import (
+        build_feature_drift_reference,
+        compare_feature_drift,
+    )
+
+    training = pd.DataFrame(
+        {"segment": [f"group-{index}" for index in range(60)] * 2}
+    )
+    reference = build_feature_drift_reference(training)
+    comparison = pd.DataFrame(
+        {"segment": ["group-59", "new-group", "group-01", "new-group"]}
+    )
+    result = compare_feature_drift(reference, comparison)
+    item = result["features"][0]
+
+    assert "outside_top50_training_levels_pct" in item
+    assert item["outside_top50_training_levels_pct"] == 75.0
+    assert "unseen_category_pct" not in item
