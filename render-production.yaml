@@ -27,6 +27,7 @@ databases:
   - name: bankpropensity-production-db
     databaseName: bankpropensity
     user: bp_admin
+    postgresMajorVersion: "18"
     region: singapore
     plan: 0.5c-1g
     diskSizeGB: 15
