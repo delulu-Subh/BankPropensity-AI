@@ -38,13 +38,20 @@ class FakeS3Client:
             raise MissingS3Object() from exc
         Path(filename).write_bytes(payload)
 
-    def list_objects_v2(self, *, Bucket, Prefix, ContinuationToken=None):
+    def list_objects_v2(
+        self,
+        *,
+        Bucket,
+        Prefix,
+        ContinuationToken=None,
+        MaxKeys=1000,
+    ):
         keys = sorted(
             key for bucket, key in self.objects if bucket == Bucket and key.startswith(Prefix)
         )
         if ContinuationToken:
             keys = [key for key in keys if key > ContinuationToken]
-        page = keys[:1000]
+        page = keys[:MaxKeys]
         truncated = len(keys) > len(page)
         return {
             "Contents": [{"Key": key} for key in page],
