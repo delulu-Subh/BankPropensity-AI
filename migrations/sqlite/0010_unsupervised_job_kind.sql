@@ -96,6 +96,8 @@ CREATE INDEX IF NOT EXISTS jobs_org_created_idx
 CREATE INDEX IF NOT EXISTS jobs_stale_heartbeat_idx
     ON jobs(status, heartbeat_at) WHERE status = 'running';
 CREATE INDEX IF NOT EXISTS job_outbox_pending_idx ON job_outbox(status, available_at);
+CREATE INDEX IF NOT EXISTS jobs_export_lookup_idx
+    ON jobs(organization_id, status, json_extract(result, '$.export_id'));
 
 COMMIT;
 PRAGMA foreign_keys = ON;
