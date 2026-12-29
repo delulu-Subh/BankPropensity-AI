@@ -241,6 +241,26 @@ def test_postgres_tenant_rls_and_worker_role_separation():
             "jobs", "job_outbox", "idempotency_keys", "audit_events",
         )
         with psycopg.connect(ADMIN_DSN) as admin:
+            definer_security = admin.execute(
+                "SELECT rolcanlogin, rolsuper, rolbypassrls, rolinherit "
+                "FROM pg_roles WHERE rolname = 'bankpropensity_definer'"
+            ).fetchone()
+            assert definer_security == (False, False, False, False)
+
+            scoped_policies = admin.execute(
+                "SELECT tablename, policyname FROM pg_policies "
+                "WHERE schemaname = 'public' AND policyname IN ("
+                "'users_definer_login_lookup', 'jobs_definer_queue_maintenance', "
+                "'job_outbox_definer_queue_maintenance', "
+                "'idempotency_definer_expiry_cleanup')"
+            ).fetchall()
+            assert {tuple(row) for row in scoped_policies} == {
+                ("users", "users_definer_login_lookup"),
+                ("jobs", "jobs_definer_queue_maintenance"),
+                ("job_outbox", "job_outbox_definer_queue_maintenance"),
+                ("idempotency_keys", "idempotency_definer_expiry_cleanup"),
+            }
+
             policies = admin.execute(
                 "SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity "
                 "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
