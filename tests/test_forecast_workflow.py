@@ -91,7 +91,7 @@ def test_forecast_job_runs_and_export_download_is_tenant_scoped(tmp_path):
     detail = client_a.get(f"/datasets/{dataset_id}")
     assert detail.status_code == 200
     assert b"Forecast a metric over time" in detail.data
-    assert b"Rolling-origin" in detail.data
+    assert b"three expanding-window backtests" in detail.data
 
     request_data = {
         "date_column": "event_date",
