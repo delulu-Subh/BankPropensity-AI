@@ -419,6 +419,17 @@ def train_models(
     ]
     excluded_group_columns = [group_column] if split_strategy == "group" and group_column else []
     excluded_subgroup_columns = [subgroup_column] if subgroup_column else []
+    columns_to_drop = list(
+        dict.fromkeys(
+            excluded_outcome_columns
+            + excluded_target_proxy_columns
+            + excluded_identifier_columns
+            + excluded_constant_columns
+            + excluded_group_columns
+            + excluded_subgroup_columns
+            + excluded_post_outcome_columns
+        )
+    )
     if columns_to_drop:
         X = X.drop(columns=[column for column in columns_to_drop if column in X.columns])
 
@@ -463,6 +474,20 @@ def train_models(
         group_column=group_column,
         group_values=group_values,
     )
+    if excluded_time_columns:
+        X = X.drop(columns=excluded_time_columns, errors="ignore")
+        numeric_columns = [
+            column for column in numeric_columns if column not in excluded_time_columns
+        ]
+        categorical_columns = [
+            column for column in categorical_columns if column not in excluded_time_columns
+        ]
+        boolean_columns = [
+            column for column in boolean_columns if column not in excluded_time_columns
+        ]
+        date_columns = [
+            column for column in date_columns if column not in excluded_time_columns
+        ]
     X_train, X_val, X_test = X.iloc[train_idx], X.iloc[validation_idx], X.iloc[test_idx]
     y_train, y_val, y_test = y.iloc[train_idx], y.iloc[validation_idx], y.iloc[test_idx]
     _report(15)
