@@ -1079,6 +1079,137 @@ class S3Storage(Storage):
         Storage.atomic_json(target, payload)
         self._upload_local_file(target)
 
+    def require_empty_prefix(self) -> None:
+        """Reject a restore destination that already contains application objects."""
+        if self._list_object_keys(self.prefix + "/"):
+            raise ArtifactIntegrityError(
+                "S3 restore destination prefix must be empty before import."
+            )
+
+    def materialize_backup_snapshot(self, destination: str | Path) -> int:
+        """Download every authoritative object under this prefix to a safe backup tree."""
+        target = _assert_no_symlink_ancestors(Path(destination))
+        if target.exists():
+            if not target.is_dir() or any(target.iterdir()):
+                raise ArtifactIntegrityError(
+                    "S3 backup snapshot destination must be a new or empty directory."
+                )
+        else:
+            target.mkdir(mode=0o700, parents=True, exist_ok=False)
+
+        root_prefix = self.prefix + "/"
+        keys = self._list_object_keys(root_prefix)
+        if not keys:
+            raise FileNotFoundError("S3 application artifact prefix is empty.")
+
+        materialized = 0
+        seen: set[str] = set()
+        for key in sorted(keys):
+            if not key.startswith(root_prefix):
+                raise ArtifactIntegrityError("S3 listing returned an object outside its prefix.")
+            suffix = key[len(root_prefix):]
+            if not suffix or suffix.endswith("/"):
+                continue
+            relative = PurePosixPath(suffix)
+            if (
+                relative.is_absolute()
+                or "\\\\" in suffix
+                or "\\x00" in suffix
+                or any(part in {"", ".", ".."} for part in relative.parts)
+                or (relative.parts and ":" in relative.parts[0])
+            ):
+                raise ArtifactIntegrityError("S3 backup contains an unsafe object key.")
+            normalized = relative.as_posix()
+            if normalized in seen:
+                raise ArtifactIntegrityError("S3 backup contains duplicate normalized object paths.")
+            seen.add(normalized)
+
+            local_path = _assert_no_symlink_ancestors(target.joinpath(*relative.parts))
+            local_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            _assert_no_symlink_ancestors(local_path.parent)
+            temporary: Path | None = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                    dir=local_path.parent,
+                    prefix=".s3-backup-",
+                    suffix=".tmp",
+                    delete=False,
+                ) as handle:
+                    temporary = Path(handle.name)
+                self.client.download_file(self.bucket, key, str(temporary))
+                os.chmod(temporary, 0o600)
+                os.replace(temporary, local_path)
+                temporary = None
+                materialized += 1
+            except Exception as exc:
+                raise ArtifactIntegrityError(
+                    "Could not materialize all S3 objects for the encrypted backup."
+                ) from exc
+            finally:
+                if temporary is not None:
+                    temporary.unlink(missing_ok=True)
+
+        if materialized == 0:
+            raise FileNotFoundError("S3 application artifact prefix has no files.")
+        return materialized
+
+    def import_backup_snapshot(self, source: str | Path) -> int:
+        """Import a restored artifact tree into an empty S3 application prefix."""
+        source_root = _assert_no_symlink_ancestors(Path(source))
+        if not source_root.is_dir():
+            raise ArtifactIntegrityError("S3 restore snapshot must be a regular directory.")
+        self.require_empty_prefix()
+
+        local_files: list[Path] = []
+        for parent, directories, filenames in os.walk(
+            source_root,
+            topdown=True,
+            followlinks=False,
+        ):
+            for name in directories:
+                candidate = Path(parent) / name
+                if candidate.is_symlink():
+                    raise ArtifactIntegrityError(
+                        "S3 restore snapshot contains a symlinked directory."
+                    )
+            for name in filenames:
+                candidate = Path(parent) / name
+                if candidate.is_symlink() or not candidate.is_file():
+                    raise ArtifactIntegrityError(
+                        "S3 restore snapshot contains a symlink or unsupported file."
+                    )
+                _assert_no_symlink_ancestors(candidate)
+                local_files.append(candidate)
+
+        local_files.sort(
+            key=lambda path: (path.name == "manifest.json", path.as_posix())
+        )
+        uploaded: list[str] = []
+        try:
+            for path in local_files:
+                relative = PurePosixPath(
+                    path.relative_to(source_root).as_posix()
+                )
+                key = self._object_key(relative)
+                self.client.upload_file(
+                    str(path),
+                    self.bucket,
+                    key,
+                    ExtraArgs=self._server_side_encryption(),
+                )
+                uploaded.append(key)
+        except Exception as exc:
+            try:
+                self._delete_object_keys(uploaded)
+            except Exception:
+                logger.exception(
+                    "Could not remove partially imported S3 restore snapshot."
+                )
+            raise ArtifactIntegrityError(
+                "Could not import the complete restore snapshot into S3."
+            ) from exc
+        return len(uploaded)
+
     def delete_export_file(self, export_id: str, extension: str) -> None:
         path = self.export_path(export_id, extension)
         key = self._object_key(self._relative_path(path))
