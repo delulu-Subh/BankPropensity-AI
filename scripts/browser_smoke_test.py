@@ -18,8 +18,31 @@ def _assert_responsive_layout(page, phase: str) -> None:
         page.set_viewport_size({"width": width, "height": 900})
         page.wait_for_timeout(40)
         dimensions = page.evaluate(
-            "() => ({client: document.documentElement.clientWidth, "
-            "scroll: document.documentElement.scrollWidth})"
+            """() => {
+              const client = document.documentElement.clientWidth;
+              const scroll = document.documentElement.scrollWidth;
+              const offenders = Array.from(document.body.querySelectorAll("*"))
+                .map(element => {
+                  const rect = element.getBoundingClientRect();
+                  const style = getComputedStyle(element);
+                  return {
+                    tag: element.tagName,
+                    id: element.id,
+                    className: typeof element.className === "string" ? element.className : "",
+                    left: Math.round(rect.left),
+                    right: Math.round(rect.right),
+                    width: Math.round(rect.width),
+                    minWidth: style.minWidth,
+                    position: style.position,
+                    overflowX: style.overflowX,
+                    text: (element.innerText || "").trim().slice(0, 90)
+                  };
+                })
+                .filter(item => item.right > client + 1 && item.width > 0)
+                .sort((a, b) => b.right - a.right)
+                .slice(0, 12);
+              return {client, scroll, offenders};
+            }"""
         )
         if dimensions["scroll"] > dimensions["client"] + 1:
             raise AssertionError(
