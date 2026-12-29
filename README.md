@@ -1,8 +1,8 @@
 # BankPropensity AI
 
-**Banking campaign propensity modelling and decision-support workspace**
+**Banking customer data intelligence, propensity modelling, segmentation, and anomaly analysis workspace**
 
-BankPropensity AI is a Flask application for importing customer campaign datasets, profiling and validating the data, comparing binary classification models, producing customer-level propensity scores, explaining model outputs, and exporting reports. The current application includes login, organization-scoped access control, a database-backed job queue, and signed model-artifact manifests.
+BankPropensity AI is a Flask application for importing customer campaign datasets, profiling and validating the data, comparing supervised classification and regression models, producing customer-level propensity scores, discovering customer segments without a target, detecting unusual records, explaining model outputs, and exporting reports. The current application includes login, organization-scoped access control, a database-backed job queue, and signed model-artifact manifests.
 
 The initial modelling task is **bank-product subscription propensity** (for example, term-deposit subscription). It is not a credit-default, creditworthiness, loan-approval, fraud, solvency, or causal-uplift model.
 
@@ -24,6 +24,9 @@ Dataset file contents and metadata, trained model artifacts and metadata, export
 6. The user compares a NumPy logistic-regression implementation, scikit-learn logistic regression, and random forest using validation-selected thresholds and held-out test metrics.
 7. Validation can be stratified-random, chronological/out-of-time, or customer/group-disjoint. Optional subgroup diagnostics are descriptive only; they are not a fairness certification.
 8. The user scores a customer or submits a batch, reviews explanations, and downloads reports.
+9. Without choosing a target, the user can run Mini-batch K-Means customer segmentation or Isolation Forest anomaly detection. Both jobs return an XLSX workbook containing method details, a summary, and row-level cluster/anomaly labels.
+
+Unsupervised analysis does not have a target or predictive-accuracy claim: cluster quality uses a bounded silhouette sample, and anomaly scores are relative to the fitted dataset rather than verified fraud labels. Review segment meaning and anomaly cases before operational action.
 
 Model selection and decision thresholds use validation data. The final test partition is reserved for evaluation. Expected-cost thresholds use relative false-positive/false-negative cost inputs supplied by the operator; they are assumptions, not measured monetary values. Historical classification propensity does not establish incremental campaign impact; causal uplift requires treatment/control data and a suitable causal design.
 
@@ -34,11 +37,12 @@ The public Render demo uses isolated anonymous guest workspaces. Guest creation 
 - Python 3.10+; Flask and Werkzeug.
 - Jinja templates, HTML, CSS, and JavaScript.
 - Pandas and NumPy for data handling and the from-scratch logistic regression implementation.
-- scikit-learn for reference logistic regression, random forest, preprocessing, and evaluation metrics.
+- scikit-learn for classification/regression estimators, Mini-batch K-Means, Isolation Forest, preprocessing, and evaluation metrics.
+- SciPy sparse matrices for memory-aware unsupervised feature representations.
 - SQLite for local development and tests; PostgreSQL with Row-Level Security for production.
 - Local filesystem storage for single-node development; not suitable for horizontally scaled production without an encrypted object-storage adapter.
 - Redis/Valkey-backed Flask-Limiter for production rate limits.
-- Database-polled background worker for training, batch scoring, and report jobs.
+- Database-polled background worker for training, batch scoring, report generation, clustering, and anomaly-detection jobs.
 - joblib model bundles protected by HMAC-SHA256 manifests; this protects artifact integrity only while the signing key and runtime remain trusted.
 - ReportLab PDF reports and openpyxl XLSX exports.
 - Pytest and Ruff for automated testing and linting.
