@@ -83,6 +83,7 @@ from bankpropensity.jobs import (
 from bankpropensity.logging_utils import configure_logging
 from bankpropensity.metrics_obs import metrics
 from bankpropensity.modeling.explain import explain_record
+from bankpropensity.modeling.forecasting import validate_time_series_history
 from bankpropensity.modeling.exports import metrics_xlsx_bytes
 from bankpropensity.modeling.trainer import score_frame
 from bankpropensity.reporting import (
@@ -1122,7 +1123,28 @@ def _queue_automatic_dataset_analyses(
                 }
             )
         elif measures:
+            queued_forecasts = 0
             for target_column, aggregation in measures:
+                try:
+                    validate_time_series_history(
+                        frame,
+                        date_column=date_column,
+                        target_column=target_column,
+                        frequency=frequency,
+                        aggregation=aggregation,
+                    )
+                except (TypeError, ValueError) as exc:
+                    state["not_applicable"].append(
+                        {
+                            "task": "forecasting",
+                            "measure": target_column,
+                            "reason": (
+                                "The selected date/measure/frequency does not contain "
+                                f"eligible forecast history: {str(exc)[:240]}"
+                            ),
+                        }
+                    )
+                    continue
                 queue(
                     "time_series_forecast",
                     f"Automatic forecast: {target_column}",
@@ -1133,6 +1155,16 @@ def _queue_automatic_dataset_analyses(
                         "aggregation": aggregation,
                         "horizon": 12,
                     },
+                )
+                queued_forecasts += 1
+            if queued_forecasts == 0 and not any(
+                item.get("task") == "forecasting" for item in state["not_applicable"]
+            ):
+                state["not_applicable"].append(
+                    {
+                        "task": "forecasting",
+                        "reason": "No candidate measure has a valid, continuous forecast history.",
+                    }
                 )
         elif profile.get("numeric_columns"):
             state["pending_decisions"].append(
@@ -1867,7 +1899,7 @@ def forecast_dataset(dataset_id: str):
             raise ValueError("Choose a numeric target to forecast.")
         if known_columns and date_column not in known_columns:
             raise ValueError("Choose a date/time column from this dataset.")
-        if numeric_columns and target_column not in numeric_columns:
+        if target_column not in numeric_columns:
             raise ValueError(
                 f"'{target_column}' is not a numeric feature. Forecasting requires "
                 "a numeric target column."
@@ -1881,6 +1913,16 @@ def forecast_dataset(dataset_id: str):
         horizon = int(horizon_raw)
         if not 1 <= horizon <= 24:
             raise ValueError("Forecast horizon must be between 1 and 24 periods.")
+
+        # Validate the actual uploaded values and aggregated time axis before creating
+        # an asynchronous job. This keeps unsuitable datasets out of the worker queue.
+        validate_time_series_history(
+            _storage().load_dataset(dataset_id),
+            date_column=date_column,
+            target_column=target_column,
+            frequency=frequency,
+            aggregation=aggregation,
+        )
 
         job = enqueue_job(
             _db(),
