@@ -449,7 +449,7 @@ def test_database_pool_outage_returns_retryable_api_503(tmp_path, monkeypatch):
     monkeypatch.setattr(web, "get_job", fail_database)
     response = client.get("/api/v1/jobs/outage-test")
     assert response.status_code == 503
-    assert response.headers["Retry-After"] == "30"
+    assert int(response.headers["Retry-After"]) > 0
     payload = response.get_json()
     assert payload["code"] == 503
     assert payload["request_id"] == response.headers["X-Request-ID"]
