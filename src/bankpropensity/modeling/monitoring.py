@@ -171,6 +171,7 @@ def compare_feature_drift(
                 moderate += 1
             else:
                 record["drift_band"] = "low"
+        feature_results.append(record)
     missing = sorted(set(missing_columns or []))
     unexpected = sorted(set(unexpected_columns or []))
     if high or missing:

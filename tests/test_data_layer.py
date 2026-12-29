@@ -16,7 +16,7 @@ def test_csv_reader_trims_columns_and_drops_empty_rows():
 
 def test_reader_rejects_unsupported_extension():
     with pytest.raises(DatasetReadError, match="Unsupported"):
-        read_dataset(BytesIO(b"data"), "dataset.json")
+        read_dataset(BytesIO(b"data"), "dataset.txt")
 
 
 def test_reader_rejects_duplicate_columns_after_trim():
