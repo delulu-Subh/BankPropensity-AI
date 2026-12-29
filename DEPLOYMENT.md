@@ -132,11 +132,16 @@ The S3 upload uses server-side KMS encryption in addition to the client-side AES
 2. Prepare a new PostgreSQL database on the target cluster. Run the full production migrations once against that database using the migration-owner DSN so the cluster-level roles (including `bankpropensity_definer`, `bankpropensity_runtime`, `bankpropensity_web_runtime` and `bankpropensity_worker_runtime`) exist before objects are restored. Create the target web/worker LOGIN roles and grant them to the correct runtime groups. Keep their passwords in a secret manager; the restore does not export or restore role passwords. Use a new instance path that does not already exist.
 3. Set the same backup key and a verified-TLS admin DSN. The explicit database confirmation is mandatory because `pg_restore --clean` replaces objects in the named database.
 
-```powershell
-$env:BANKPROPENSITY_ADMIN_DATABASE_URL = "<verified-TLS restore admin DSN>"
-$env:BANKPROPENSITY_POSTGRES_CA_FILE = "C:\secure\postgres-ca.crt"
-$env:BANKPROPENSITY_BACKUP_ENCRYPTION_KEY = "<same separate backup key>"
-python scripts/restore_production.py --backup-file ".\bankpropensity-<timestamp>.bpbackup" --target-instance "D:\BankPropensity\restored-instance" --confirm-database-name "bankpropensity"
+```bash
+export BANKPROPENSITY_ADMIN_DATABASE_URL='<verified-TLS restore admin DSN>'
+export BANKPROPENSITY_POSTGRES_CA_FILE='/etc/bankpropensity/postgres-ca.crt'
+export BANKPROPENSITY_BACKUP_ENCRYPTION_KEY='<same separate backup key>'
+python scripts/restore_production.py \
+  --backup-file ./bankpropensity-<timestamp>.bpbackup \
+  --target-instance /srv/bankpropensity/restored-instance \
+  --confirm-database-name bankpropensity \
+  --runtime-uid 10001 \
+  --runtime-gid 10001
 ```
 
 The restore tool verifies AES-GCM authenticity and archive SHA-256 checksums, rejects unsafe archive paths and links, preserves PostgreSQL object owners and ACLs from the dump, restores PostgreSQL in a single transaction, and writes artifacts to a new instance directory. It assigns the restored artifact tree to the non-root container identity (Docker default UID/GID `10001:10001`) while retaining private directory/file modes `0700/0600`. Run the restore on a POSIX host with permission to `chown` to that identity (typically as root); override `--runtime-uid` and `--runtime-gid` only when the deployed image uses different IDs. Windows hosts cannot perform this ownership operation and must use a Linux maintenance host or the target container. Do not remove the owner/ACL data from a custom dump: the `SECURITY DEFINER` functions must retain `bankpropensity_definer` ownership and table/function grants must be preserved. After restoration, verify database migration checksums, runtime role memberships, the original application signing/encryption keys, dataset/model counts and model artifact loading before enabling ingress or workers.
