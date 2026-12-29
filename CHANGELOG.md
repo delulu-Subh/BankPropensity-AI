@@ -1,14 +1,16 @@
 # Changelog
 
-## 2.3.25 — 2026-12-29 · Faster statistical and business-oriented dataset intelligence
+## 2.3.26 — 2026-12-29 · Supervised training target coverage and robustness
 
-- Expand upload-time profiling with numeric percentiles, robust IQR outlier share, skewness, coefficient of variation, zero and negative value rates.
-- Add categorical concentration, normalized entropy, rare-category tail and numeric-as-text diagnostics without persisting category labels.
-- Add safe date coverage, unique date, duplicate timestamp and row-order summaries.
-- Add bounded numeric association and low-cardinality segment comparisons using a fixed-seed sample capped at 5,000 rows; row counts, missingness and core quality checks continue to use the full dataset.
-- Generate structured findings with category, severity, supporting evidence and recommended review steps; render them in the dataset detail page.
-- Suppress sensitive and identifier aggregates and clarify that findings are descriptive associations, not causal claims or predictions.
-- Add regression tests for statistical findings, business metric checks, time coverage, privacy, deterministic sampling and low-variance edge cases.
+- Align target discovery with trainer requirements: binary, multiclass and regression candidates report usable labelled rows and rows that will be omitted.
+- Train binary and multiclass models using non-empty outcome labels, excluding null and blank target rows instead of failing the entire job.
+- Accept numeric regression targets stored as text when at least 95% of non-empty values parse as finite numbers; omit missing, blank and non-numeric target rows.
+- Align regression target discovery with the trainer's 30-row / 10-distinct-value minimum.
+- Persist target rows used and omitted in the model bundle, job result and model metadata; show the exclusion count on the job and model pages.
+- Explain that supervised training requires an outcome label and show target-free analysis choices when no supported target is detected.
+- Add profiler, direct trainer and authenticated upload-to-worker regression tests for incomplete binary/multiclass targets and numeric-text regression targets.
+
+## 2.3.25 — 2026-12-29 · Faster statistical and business-oriented dataset intelligence
 
 ## 2.3.24 — 2026-12-29 · Chronological time-series forecasting
 
