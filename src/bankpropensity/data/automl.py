@@ -225,7 +225,7 @@ def _leakage_suspects(frame: pd.DataFrame, target_column: str) -> list[dict[str,
                 }
             )
 
-    return suspects[:12]
+    return suspects
 
 
 def is_secondary_outcome_candidate(
