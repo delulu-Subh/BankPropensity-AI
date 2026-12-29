@@ -1326,7 +1326,7 @@ def upload_dataset():
 
     upload = request.files.get("file")
     if upload is None or not upload.filename:
-        flash("Choose a CSV or XLSX file to upload.", "error")
+        flash("Choose a supported CSV, TSV, XLSX, JSON, JSONL/NDJSON, or Parquet file to upload.", "error")
         return redirect(url_for("main.upload_dataset"))
 
     try:
@@ -2406,7 +2406,7 @@ def batch_score(run_id: str):
     if request.method == "POST":
         upload = request.files.get("file")
         if upload is None or not upload.filename:
-            flash("Choose a CSV or XLSX file containing the model input columns.", "error")
+            flash("Choose a supported tabular file containing the model input columns.", "error")
             return render_template(
                 "batch.html", run_id=run_id, bundle=bundle, metadata=metadata
             ), 400

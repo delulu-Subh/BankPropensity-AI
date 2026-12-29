@@ -4,7 +4,7 @@
 <div class="page-heading">
   <p class="eyebrow">DATA INTAKE / 01</p>
   <h1>Upload customer data</h1>
-  <p>Drag and drop a CSV or Excel file, or browse from disk. Limits are validated in both the browser and the server.</p>
+  <p>Drag and drop a CSV, TSV, XLSX, JSON, JSONL/NDJSON, or Parquet file. Limits are validated in both the browser and the server.</p>
 </div>
 <form class="upload-panel" method="post" enctype="multipart/form-data">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -12,11 +12,11 @@
   <label class="dropzone" for="dataset-file">
     <span class="upload-symbol" aria-hidden="true">↑</span>
     <b>Drag &amp; drop or choose a customer dataset</b>
-    <small id="dataset-file-help">CSV or XLSX · Maximum {{ max_upload_mb }} MB · Up to {{ '{:,}'.format(max_rows) }} rows and {{ max_columns }} columns</small>
+    <small id="dataset-file-help">CSV · TSV · XLSX · JSON/JSONL · Parquet* · Maximum {{ max_upload_mb }} MB · Up to {{ '{:,}'.format(max_rows) }} rows and {{ max_columns }} columns · *Parquet requires optional PyArrow support</small>
     <span class="button secondary" aria-hidden="true">Browse files</span>
     <span class="file-name" data-file-name aria-live="polite">No file selected</span>
   </label>
-  <input id="dataset-file" class="visually-hidden" type="file" name="file" accept=".csv,.xlsx" aria-describedby="dataset-file-help dataset-file-error" data-max-mb="{{ max_upload_mb }}" required>
+  <input id="dataset-file" class="visually-hidden" type="file" name="file" accept=".csv,.tsv,.xlsx,.json,.jsonl,.ndjson,.parquet" aria-describedby="dataset-file-help dataset-file-error" data-max-mb="{{ max_upload_mb }}" required>
   <div class="client-error" id="dataset-file-error" data-file-error role="alert" aria-live="assertive"></div>
   <label class="stack-label stack-label-spaced" for="sheet-name">Excel worksheet name (optional)
     <input id="sheet-name" type="text" name="sheet_name" aria-describedby="sheet-name-help" placeholder="Leave blank for active sheet">

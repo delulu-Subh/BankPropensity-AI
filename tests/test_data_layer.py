@@ -276,3 +276,20 @@ def test_parquet_reader_round_trips_when_optional_engine_is_installed():
     source.seek(0)
     loaded = read_dataset(source, "customers.parquet")
     pd.testing.assert_frame_equal(loaded, original)
+
+
+def test_supported_filename_extensions_cover_structured_tabular_inputs():
+    from bankpropensity.data.io import validate_and_sanitize_filename
+
+    for filename, expected in (
+        ("records.csv", ".csv"),
+        ("records.tsv", ".tsv"),
+        ("records.xlsx", ".xlsx"),
+        ("records.json", ".json"),
+        ("records.jsonl", ".jsonl"),
+        ("records.ndjson", ".ndjson"),
+        ("records.parquet", ".parquet"),
+    ):
+        _display_name, extension = validate_and_sanitize_filename(filename)
+        assert extension == expected
+
