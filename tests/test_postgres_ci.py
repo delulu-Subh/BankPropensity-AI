@@ -977,8 +977,8 @@ def test_postgres_security_definer_function_privileges_are_least_privilege():
 
 def test_postgres_upload_reconciles_after_process_crash_post_commit(tmp_path, monkeypatch):
     """A killed web process after COMMIT must replay one dataset and one audit row."""
+    import io
     import multiprocessing
-    import re
 
     from bankpropensity import web
     from bankpropensity.auth import hash_password
