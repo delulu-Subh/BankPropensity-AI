@@ -694,8 +694,6 @@ def test_postgres_dataset_upload_reconciles_after_commit_acknowledgement_loss(
     suffix = uuid.uuid4().hex[:12]
     email = f"commit-recovery-{suffix}@example.test"
     password = "PostgresCommitRecovery!2026"
-    upload_request_key = uuid.uuid4().hex
-    action = f"ci.postgres.commit_ack_loss.{suffix}"
 
     with psycopg.connect(ADMIN_DSN) as admin:
         admin.execute(
@@ -739,7 +737,7 @@ def test_postgres_dataset_upload_reconciles_after_commit_acknowledgement_loss(
 
         upload_form = client.get("/datasets/upload").get_data(as_text=True)
         match = re.search(
-            r'name="upload_request_key"\\s+value="([a-f0-9]{32})"',
+            r'name="upload_request_key"\s+value="([a-f0-9]{32})"',
             upload_form,
         )
         assert match is not None
