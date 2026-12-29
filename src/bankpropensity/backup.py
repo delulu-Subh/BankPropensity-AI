@@ -302,7 +302,14 @@ def create_encrypted_backup(
 
 def _safe_member_path(name: str) -> PurePosixPath:
     path = PurePosixPath(name)
-    if path.is_absolute() or not path.parts or any(part in {"", ".", ".."} for part in path.parts):
+    if (
+        path.is_absolute()
+        or "\\" in name
+        or ":" in name
+        or "\x00" in name
+        or not path.parts
+        or any(part in {"", ".", ".."} for part in path.parts)
+    ):
         raise BackupError("Backup archive contains an unsafe path.")
     return path
 
