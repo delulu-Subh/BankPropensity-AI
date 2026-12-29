@@ -69,12 +69,19 @@ def _source_uses_pillow_imagemath(source: str, filename: str = "<source>") -> bo
                 else ""
             )
             if function_name in {"__import__", "import_module"}:
-                for argument in node.args[:1]:
-                    if isinstance(argument, ast.Constant) and isinstance(
-                        argument.value, str
-                    ):
-                        if argument.value == "PIL" or argument.value.startswith("PIL."):
-                            return True
+                if not node.args:
+                    return True
+                module_argument = node.args[0]
+                if not (
+                    isinstance(module_argument, ast.Constant)
+                    and isinstance(module_argument.value, str)
+                ):
+                    return True
+                if (
+                    module_argument.value == "PIL"
+                    or module_argument.value.startswith("PIL.")
+                ):
+                    return True
             if (
                 function_name == "getattr"
                 and len(node.args) >= 2
