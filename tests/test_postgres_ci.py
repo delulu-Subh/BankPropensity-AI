@@ -582,16 +582,24 @@ def test_postgres_security_definer_function_privileges_are_least_privilege():
         "reclaim_stale_jobs(integer)": (False, True, False, True, False, True),
     }
 
+    with psycopg.connect(WEB_DSN, autocommit=True) as web:
+        web_login = web.execute("SELECT current_user").fetchone()[0]
+    with psycopg.connect(WORKER_DSN, autocommit=True) as worker:
+        worker_login = worker.execute("SELECT current_user").fetchone()[0]
+
     with psycopg.connect(ADMIN_DSN) as admin:
         rows = admin.execute(
             """
+            WITH runtime_logins AS (
+                SELECT %s::name AS web_login, %s::name AS worker_login
+            )
             SELECT
                 p.oid::regprocedure::text,
                 owner.rolname,
                 p.prosecdef,
                 COALESCE(p.proconfig, ARRAY[]::text[]),
-                has_function_privilege('bankpropensity_web_login', p.oid, 'EXECUTE'),
-                has_function_privilege('bankpropensity_worker_login', p.oid, 'EXECUTE'),
+                has_function_privilege(runtime_logins.web_login, p.oid, 'EXECUTE'),
+                has_function_privilege(runtime_logins.worker_login, p.oid, 'EXECUTE'),
                 has_function_privilege('bankpropensity_web_runtime', p.oid, 'EXECUTE'),
                 has_function_privilege('bankpropensity_worker_runtime', p.oid, 'EXECUTE'),
                 has_function_privilege('bankpropensity_runtime', p.oid, 'EXECUTE'),
@@ -607,6 +615,7 @@ def test_postgres_security_definer_function_privileges_are_least_privilege():
             FROM pg_proc AS p
             JOIN pg_namespace AS namespace ON namespace.oid = p.pronamespace
             JOIN pg_roles AS owner ON owner.oid = p.proowner
+            CROSS JOIN runtime_logins
             WHERE namespace.nspname = 'public'
               AND p.oid = ANY(ARRAY[
                   'public.lookup_user_for_login(citext)'::regprocedure,
@@ -614,7 +623,8 @@ def test_postgres_security_definer_function_privileges_are_least_privilege():
                   'public.claim_next_queued_job(text)'::regprocedure,
                   'public.reclaim_stale_jobs(integer)'::regprocedure
               ])
-            """
+            """,
+            (web_login, worker_login),
         ).fetchall()
 
         assert len(rows) == len(expected)
@@ -623,12 +633,12 @@ def test_postgres_security_definer_function_privileges_are_least_privilege():
             owner,
             security_definer,
             configuration,
-            web_login,
-            worker_login,
-            web_group,
-            worker_group,
-            shared_runtime,
-            definer_owner,
+            web_login_execute,
+            worker_login_execute,
+            web_group_execute,
+            worker_group_execute,
+            shared_runtime_execute,
+            definer_owner_execute,
             public_execute,
         ) in rows:
             function_name = signature.split(".", 1)[-1]
@@ -637,12 +647,12 @@ def test_postgres_security_definer_function_privileges_are_least_privilege():
             assert security_definer is True
             assert "search_path=pg_catalog, public, pg_temp" in configuration
             assert (
-                web_login,
-                worker_login,
-                web_group,
-                worker_group,
-                shared_runtime,
-                definer_owner,
+                web_login_execute,
+                worker_login_execute,
+                web_group_execute,
+                worker_group_execute,
+                shared_runtime_execute,
+                definer_owner_execute,
             ) == expected[function_name]
             assert public_execute is False, (
                 f"PUBLIC must not execute SECURITY DEFINER function {signature}"
@@ -658,10 +668,11 @@ def test_postgres_security_definer_function_privileges_are_least_privilege():
         forbidden_memberships = admin.execute(
             """
             SELECT
-                pg_has_role('bankpropensity_web_login', 'bankpropensity_definer', 'MEMBER'),
-                pg_has_role('bankpropensity_worker_login', 'bankpropensity_definer', 'MEMBER'),
+                pg_has_role(%s::name, 'bankpropensity_definer', 'MEMBER'),
+                pg_has_role(%s::name, 'bankpropensity_definer', 'MEMBER'),
                 pg_has_role('bankpropensity_web_runtime', 'bankpropensity_definer', 'MEMBER'),
                 pg_has_role('bankpropensity_worker_runtime', 'bankpropensity_definer', 'MEMBER')
-            """
+            """,
+            (web_login, worker_login),
         ).fetchone()
         assert forbidden_memberships == (False, False, False, False)
