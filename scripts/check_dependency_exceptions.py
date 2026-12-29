@@ -194,6 +194,16 @@ def _source_uses_pillow_imagemath(source: str, filename: str = "<source>") -> bo
             else:
                 continue
 
+            if isinstance(value, ast.Name):
+                if value.id in importlib_aliases:
+                    before = len(importlib_aliases)
+                    importlib_aliases.update(targets)
+                    changed = changed or len(importlib_aliases) != before
+                if value.id in builtin_module_aliases:
+                    before = len(builtin_module_aliases)
+                    builtin_module_aliases.update(targets)
+                    changed = changed or len(builtin_module_aliases) != before
+
             if _is_builtin_import_call(
                 value,
                 dynamic_import_aliases=dynamic_import_aliases,
