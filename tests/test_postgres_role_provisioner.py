@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 # isort: skip_file
+import os
+
 import pytest
 
 from scripts.provision_postgres_runtime_roles import (
@@ -95,7 +97,7 @@ def test_managed_migration_profile_is_applied_temporarily(monkeypatch):
             self.profile_seen = None
 
         def apply_migrations(self):
-            self.profile_seen = __import__("os").environ.get(
+            self.profile_seen = os.environ.get(
                 "BANKPROPENSITY_POSTGRES_MIGRATION_PROFILE"
             )
             return [{"version": "0013", "status": "applied"}]
@@ -106,7 +108,7 @@ def test_managed_migration_profile_is_applied_temporarily(monkeypatch):
 
     assert result == [{"version": "0013", "status": "applied"}]
     assert database.profile_seen == "managed-no-superuser"
-    assert "BANKPROPENSITY_POSTGRES_MIGRATION_PROFILE" not in __import__("os").environ
+    assert "BANKPROPENSITY_POSTGRES_MIGRATION_PROFILE" not in os.environ
 
 
 def test_existing_migration_profile_is_restored_after_apply(monkeypatch):
