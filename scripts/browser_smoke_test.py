@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import sys
+import time
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
@@ -169,8 +170,50 @@ def _simulate_lost_upload_response(page, base_url: str, csv_data: bytes) -> None
             "The upload request token changed after a failed or discarded response."
         )
 
-    page.get_by_role("button", name=re.compile("Upload and profile")).click()
-    page.wait_for_url(re.compile(r"/datasets/[a-f0-9]{32}$"), timeout=15_000)
+    duplicate_submit_state = {"post_count": 0}
+
+    def delay_and_count_upload(route) -> None:
+        if route.request.method == "POST":
+            duplicate_submit_state["post_count"] += 1
+            # Keep the request pending long enough to exercise the submit lock.
+            time.sleep(0.5)
+        route.continue_()
+
+    upload_route = f"{base_url}/datasets/upload"
+    page.route(upload_route, delay_and_count_upload)
+    try:
+        submit_state = page.evaluate(
+            """() => {
+              const form = document.querySelector("form.upload-panel");
+              const button = form && form.querySelector('button[type="submit"]');
+              if (!form || !button) throw new Error("Upload submit button is missing.");
+              button.click();
+              const disabledAfterFirstClick = button.disabled;
+              button.click();
+              return {
+                disabledAfterFirstClick,
+                disabledAfterSecondClick: button.disabled,
+                submitting: form.dataset.submitting,
+                busy: form.getAttribute("aria-busy")
+              };
+            }"""
+        )
+        if not submit_state["disabledAfterFirstClick"] or not submit_state["disabledAfterSecondClick"]:
+            raise AssertionError(
+                f"The upload button was not locked synchronously: {submit_state}."
+            )
+        if submit_state["submitting"] != "true" or submit_state["busy"] != "true":
+            raise AssertionError(
+                f"The upload form did not expose its submitting state: {submit_state}."
+            )
+        page.wait_for_url(re.compile(r"/datasets/[a-f0-9]{32}$"), timeout=15_000)
+    finally:
+        page.unroute(upload_route, delay_and_count_upload)
+    if duplicate_submit_state["post_count"] != 1:
+        raise AssertionError(
+            "Rapid double activation must emit exactly one upload POST; "
+            f"observed {duplicate_submit_state['post_count']}."
+        )
     if page.locator("body").inner_text().count("browser-smoke.csv") < 1:
         raise AssertionError("The idempotent retry did not reach the saved dataset page.")
     if page.url.rstrip("/") != first_committed_url:
