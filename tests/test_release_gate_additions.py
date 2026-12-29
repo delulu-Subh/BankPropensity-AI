@@ -353,27 +353,37 @@ def test_job_failure_messages_do_not_leak_internal_filesystem_paths():
 
 
 
-def test_organization_and_audit_event_roll_back_as_one_transaction(tmp_path):
+def test_user_membership_and_audit_event_roll_back_as_one_transaction(tmp_path):
     import sqlite3
 
     app = make_app(tmp_path)
     db = app.extensions["db"]
+    organization = create_organization(
+        db,
+        name="Audit Rollback Org",
+        slug="audit-rollback-org",
+    )
     with db.transaction(immediate=True) as session:
         session.execute("DROP TABLE audit_events")
 
     with pytest.raises(sqlite3.OperationalError):
-        create_organization(
+        provision_user(
             db,
-            name="Must Roll Back",
-            slug="must-roll-back",
+            organization_id=organization["id"],
+            email="rollback@release-gate.test",
+            password=PASSWORD,
+            display_name="Rollback User",
+            role="analyst",
         )
 
-    with db.transaction() as session:
-        row = session.fetchone(
-            "SELECT id FROM organizations WHERE slug = ?",
-            ("must-roll-back",),
+    with db.transaction(org_id=organization["id"]) as session:
+        user = session.fetchone("SELECT id FROM users WHERE email = ?", ("rollback@release-gate.test",))
+        membership = session.fetchone(
+            "SELECT user_id FROM memberships WHERE organization_id = ?",
+            (organization["id"],),
         )
-    assert row is None
+    assert user is None
+    assert membership is None
 
 
 def test_postgres_pool_exhaustion_maps_to_retryable_database_unavailable(tmp_path):
