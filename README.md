@@ -26,6 +26,114 @@ Dataset file contents and metadata, trained model artifacts and metadata, export
 8. Forecasting aggregates a selected numeric measure by day, week, or month and supports horizons of up to 24 periods. The worker compares a last-value baseline, Ridge autoregression, and a seasonal-naive baseline when enough history exists, using three expanding-window backtests. Forecast workbooks include historical series, fold predictions, model comparison, and empirical forecast ranges.
 9. Users can download a consolidated dataset PDF combining profile findings, schema/feature handling, automated workflow recommendations, association rules, text-quality diagnostics, model-run metrics, and job history. Once a supervised model exists, users can also score individual records or batches, review explanations, and download model/report exports. Job and export access is organization-scoped and report downloads are audited.
 
+
+## Dataset compatibility and preparation
+
+BankPropensity AI works with **structured, tabular data** from many domains. Banking is the original use case, not a required dataset schema. Education, telecom, retail, sales, HR, insurance, operational healthcare, universities, and other domains may be suitable when their data supports one or more of the analysis types below.
+
+**A dataset does not need to support every workflow.** Classification and regression require a meaningful outcome column; clustering and anomaly detection do not; forecasting requires a date axis and a numeric measure. The application should run only analyses for which the data provides the required evidence. A workflow marked unavailable or unsuitable does not mean that every other analysis is invalid.
+
+### Upload formats and hard limits
+
+| Requirement | Current application behaviour |
+| --- | --- |
+| Accepted formats | CSV (\`.csv\`) and Excel Open XML (\`.xlsx\`) |
+| Not currently accepted | Legacy Excel (\`.xls\`), TSV, Parquet, JSON/NDJSON, and direct database imports |
+| Header | A header row is required |
+| Column names | Must be non-empty and unique after trimming whitespace |
+| Maximum rows | 50,000 |
+| Maximum columns | 200 |
+| Cell text | Text cells are limited to 4,096 characters |
+| Text safety limit | 64 MiB of accumulated text content |
+| XLSX safety checks | Expanded workbook content is limited to 128 MiB, with ZIP-entry and compression-ratio safeguards |
+
+These are upload and resource-safety limits, **not** recommendations for statistical sample size. A file can satisfy every upload limit and still be unsuitable for a particular model.
+
+### Recommended table structure
+
+Use one row per observation and one column per variable. An observation could be a customer, student, employee, transaction, product, claim, property, or dated business measurement. Keep each column's meaning and units consistent.
+
+| customer_id | age | region | monthly_charges | contract_type | churn |
+| --- | ---: | --- | ---: | --- | ---: |
+| C001 | 25 | Kolkata | 499 | Monthly | 0 |
+| C002 | 34 | Delhi | 899 | Annual | 1 |
+| C003 | 29 | Mumbai | 649 | Monthly | 0 |
+| C004 | 42 | Kolkata | 1,099 | Annual | 1 |
+
+The example is illustrative only. The identifier can help users trace records, but identifier-like columns are generally excluded from predictors by default because they can encourage memorisation rather than generalisation.
+
+### Requirements by analysis type
+
+The minimums below are **technical eligibility checks implemented by the application**. They are not statistical guarantees, recommended sample sizes, or evidence that a model will perform well on new data. Larger, representative datasets are normally needed for reliable conclusions.
+
+| Analysis | Target required? | Minimum technical eligibility |
+| --- | --- | --- |
+| Binary classification | Yes | At least 20 non-empty labelled rows; exactly 2 target classes; at least 10 rows in each class; at least 1 predictor besides the target |
+| Multiclass classification | Yes | At least 30 non-empty labelled rows; 3–12 target classes; at least 10 rows in every class; at least 1 predictor |
+| Regression | Yes | At least 30 finite numeric target values and at least 10 distinct target values; at least 1 predictor |
+| Clustering / segmentation | No | At least 10 records and at least 1 usable feature after feature exclusions |
+| Anomaly detection | No | At least 20 records and at least 1 usable feature after feature exclusions |
+| Time-series forecasting | Date and numeric measure | At least 20 rows with valid date and numeric values, and at least 20 periods after aggregation |
+
+**Supervised learning examples by domain**
+
+| Domain | Example target |
+| --- | --- |
+| Banking | Deposit subscription, loan repayment outcome |
+| Telecom | Customer churn |
+| Education | Student result category, final marks |
+| Healthcare operations | Readmission indicator, length of stay |
+| Retail | Purchase conversion, sales amount |
+| HR | Employee attrition |
+| Insurance | Claim outcome, claim amount |
+| Real estate | Property price |
+
+Use targets that are defined consistently and are known at the time the prediction is meant to be made. Do not include columns that directly reveal the target or contain information recorded only after the outcome.
+
+**Clustering / segmentation** can group records by their usable characteristics without a target label. The current implementation uses Mini-batch K-Means and evaluates candidate cluster counts where possible. It needs enough non-constant, informative features to distinguish groups; merely meeting the row minimum does not guarantee meaningful segments.
+
+**Anomaly detection** also works without target labels. The current implementation uses Isolation Forest. Its default expected anomaly share is 5% (configurable from 1% to 20%); this is a modelling parameter, **not** a measured fraud rate or proof that flagged records are actually anomalous.
+
+**Time-series forecasting** needs two different columns: an interpretable date/time field and a numeric measure such as daily sales, weekly enrolments, monthly revenue, or transaction volume. The supported frequencies are daily, weekly, and monthly; period aggregation can use sum, mean, or last; the forecast horizon is 1–24 periods. At least 20 valid source rows and 20 periods after aggregation are required. Only gaps of up to two consecutive periods between observed values are interpolated; long gaps and missing periods at the beginning or end must be corrected before forecasting. A date column by itself, or a numeric column without a usable date axis, is not enough.
+
+### Missing values, identifiers, and unsuitable features
+
+A dataset does not have to be perfectly complete. The application profiles missingness and applies task-specific preprocessing where supported. However, preprocessing cannot make every poor-quality field useful.
+
+- Missing or blank target values are excluded from supervised training, and the number of excluded rows is reported. A target needs enough valid labels and class/value diversity for the selected task.
+- Missing predictor values may be imputed by the applicable preprocessing pipeline. Entirely missing, constant, non-numeric where numeric is required, or otherwise unusable columns may be excluded or cause an analysis to be rejected.
+- Identifier-like columns, constant columns, suspected target copies, post-outcome fields, and other leakage candidates may be excluded from predictors. Review the feature-inclusion and exclusion details in the result.
+- Sensitive or potentially protected attributes are flagged for review. Target-free feature analysis excludes fields identified as sensitive by its feature-selection rules. Name-based flags are precautionary and are not a legal classification or fairness assessment.
+- Duplicate records, inconsistent units, incorrect labels, selection bias, repeated-entity leakage, and time leakage still require human review. Profiling can report data-quality signals; it does not guarantee that the underlying data is correct.
+
+### Why a workflow may be unavailable or fail
+
+| Dataset condition | Expected interpretation |
+| --- | --- |
+| No target column or no valid target labels | Supervised learning is not applicable until a target is selected and valid labels are supplied; target-free analyses may still be possible |
+| Only one target class, too few examples per class, or too few distinct numeric target values | The selected supervised task does not meet its eligibility checks |
+| No usable predictors after exclusions | The affected model cannot be trained meaningfully |
+| No valid date field and numeric measure | Forecasting is not applicable; other compatible analyses may still run |
+| Too few aggregated periods or long/edge gaps | Forecasting needs more or corrected time-series history |
+| Constant, identifier-only, mostly unusable, or extremely high-cardinality fields | Some or all fields may be excluded; add informative predictors where appropriate |
+
+Jobs run independently. A failure in one optional workflow does not, by itself, invalidate a successfully completed training, clustering, or anomaly-detection result. Read the failed job's message and the dataset profile to identify the specific data or processing issue. A workflow's eligibility check is not a promise of model quality, and deeper validation can still reject a dataset after a job starts.
+
+### Practical pre-upload checklist
+
+- [ ] Upload a CSV or XLSX file within the documented row, column, and content limits.
+- [ ] Include a clear header with non-empty, unique column names.
+- [ ] Keep one observation per row and consistent meanings/units within each column.
+- [ ] For classification or regression, identify a valid target with sufficient examples or numeric variation.
+- [ ] Include at least one informative predictor apart from the target.
+- [ ] Remove or review post-outcome fields, duplicate target copies, and leakage risks.
+- [ ] For forecasting, include a separate date/time field and numeric measure with enough regular history.
+- [ ] Review missingness, duplicates, identifiers, sensitive fields, and the feature exclusions in the report.
+- [ ] Use representative data; passing a minimum row threshold does not establish that the sample is adequate.
+- [ ] Use synthetic or appropriately de-identified, non-confidential data in the public demo.
+
+If a workflow is shown as available but fails on a dataset that appears to meet these requirements, retain the job identifier and exact error message when reporting the issue. This helps distinguish an unsupported dataset from a validation or worker defect.
+
 Unsupervised analysis does not have a target or predictive-accuracy claim: cluster quality uses a bounded silhouette sample, and anomaly scores are relative to the fitted dataset rather than verified fraud labels. Review segment meaning and anomaly cases before operational action. Forecasts use chronological validation; their empirical residual ranges are exploratory and are not guaranteed prediction intervals. Forecast quality should be compared with the last-value baseline, and long gaps in the historical series must be resolved rather than silently filled.
 
 Model selection and decision thresholds use validation data. The final test partition is reserved for evaluation. Expected-cost thresholds use relative false-positive/false-negative cost inputs supplied by the operator; they are assumptions, not measured monetary values. Historical classification propensity does not establish incremental campaign impact; causal uplift requires treatment/control data and a suitable causal design.
