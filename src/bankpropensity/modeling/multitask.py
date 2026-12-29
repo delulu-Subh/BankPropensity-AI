@@ -34,7 +34,10 @@ from sklearn.metrics import (
 )
 from sklearn.model_selection import GroupShuffleSplit, train_test_split
 
-from bankpropensity.data.automl import detect_target_leakage
+from bankpropensity.data.automl import (
+    detect_target_leakage,
+    is_secondary_outcome_candidate,
+)
 from bankpropensity.data.column_detection import (
     infer_boolean_columns,
     infer_date_columns,
@@ -615,20 +618,20 @@ def train_multitask_models(
         and item.get("category") != "secondary_outcome"
         and item.get("auto_exclude")
     ]
+    secondary_outcome_columns = [
+        str(column)
+        for column in frame.columns
+        if is_secondary_outcome_candidate(frame, str(column), target_column)
+    ]
     excluded_secondary_outcome_columns = [
-        str(item["column"])
-        for item in leakage_assessment
-        if item.get("category") == "secondary_outcome"
-        and item.get("auto_exclude")
-        and (explicit_included is None or str(item["column"]) not in explicit_included)
+        column
+        for column in secondary_outcome_columns
+        if explicit_included is None or column not in explicit_included
     ]
     explicitly_included_secondary_outcome_columns = [
-        str(item["column"])
-        for item in leakage_assessment
-        if item.get("category") == "secondary_outcome"
-        and item.get("auto_exclude")
-        and explicit_included is not None
-        and str(item["column"]) in explicit_included
+        column
+        for column in secondary_outcome_columns
+        if explicit_included is not None and column in explicit_included
     ]
     excluded_outcome_columns = [
         str(column) for column in X.columns if str(column).strip() in explicit_excluded
