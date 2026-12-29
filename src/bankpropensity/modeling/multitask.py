@@ -602,7 +602,7 @@ def train_multitask_models(
     ]
     included_sensitive_columns = [
         column for column in detected_sensitive_columns
-        if explicit_included is not None and column in explicit_included
+        if explicit_included is None or column in explicit_included
     ]
     excluded_sensitive_columns = [
         column for column in detected_sensitive_columns
@@ -638,7 +638,6 @@ def train_multitask_models(
             + excluded_target_proxy_columns
             + excluded_post_outcome_columns
             + excluded_identifier_columns
-            + excluded_sensitive_columns
             + excluded_constant_columns
             + excluded_group_columns
         )
