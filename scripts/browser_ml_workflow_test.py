@@ -38,6 +38,17 @@ def _seed_owner(instance: Path) -> None:
             display_name="Browser ML E2E Owner",
             role="owner",
         )
+        with db.transaction() as session:
+            seeded = session.fetchone(
+                "SELECT id, is_active FROM users WHERE email = ?",
+                (EMAIL,),
+            )
+            membership = session.fetchone(
+                "SELECT role FROM memberships WHERE organization_id = ? AND user_id = ?",
+                (organization["id"], seeded["id"] if seeded else ""),
+            )
+        if not seeded or not seeded["is_active"] or not membership:
+            raise AssertionError("The authenticated E2E owner was not persisted.")
     finally:
         db.close()
 
@@ -111,10 +122,25 @@ def main() -> int:
         page.goto(f"{base_url}/login", wait_until="networkidle")
         page.locator("#login-email").fill(EMAIL)
         page.locator("#login-password").fill(PASSWORD)
-        page.get_by_role("button", name=re.compile("Sign in")).click()
-        page.wait_for_url(re.compile(r"/(?:|datasets)$"), timeout=20_000)
-        if page.locator("#login-email").count():
-            raise AssertionError("The seeded owner account did not authenticate.")
+        with page.expect_response(
+            lambda response: (
+                response.request.method == "POST"
+                and response.url.endswith("/login")
+            )
+        ) as login_response_info:
+            page.get_by_role("button", name=re.compile("Sign in")).click()
+        login_response = login_response_info.value
+        if login_response.status != 302:
+            message = page.locator("body").inner_text()
+            raise AssertionError(
+                "The seeded owner login was rejected: "
+                f"HTTP {login_response.status}, page={message!r}, email={EMAIL}."
+            )
+        page.wait_for_load_state("networkidle")
+        if page.url.endswith("/login") or page.locator("#login-email").count():
+            raise AssertionError(
+                f"Login returned a redirect but the browser remained on the login page: {page.url}"
+            )
 
         page.goto(f"{base_url}/datasets/upload", wait_until="networkidle")
         page.locator("#dataset-file").set_input_files(
