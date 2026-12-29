@@ -924,6 +924,7 @@ def _render_dataset_detail(
             form_values=form_values or {},
             idempotency_key=secrets.token_hex(16),
             analysis_idempotency_key=secrets.token_hex(16),
+            forecast_idempotency_key=secrets.token_hex(16),
         ),
         status_code,
     )
@@ -1097,6 +1098,93 @@ def unsupervised_dataset_analysis(dataset_id: str):
         return jsonify({"job_id": job["id"], "status": job["status"]}), 202
     flash(
         "Unsupervised analysis queued. The XLSX report will be available when the worker finishes.",
+        "success",
+    )
+    return redirect(url_for("main.job_detail", job_id=job["id"]))
+
+
+@bp.post("/datasets/<dataset_id>/forecast")
+@login_required
+@require_permission("train")
+@limiter.limit("5 per hour")
+@limiter.limit("10 per hour", key_func=_client_ip_rate_limit_key)
+@limiter.limit("100 per day", key_func=_service_rate_limit_key)
+def forecast_dataset(dataset_id: str):
+    dataset_row = _get_org_dataset(dataset_id)
+    date_column = request.form.get("date_column", "").strip()
+    target_column = request.form.get("target_column", "").strip()
+    frequency = request.form.get("frequency", "M").strip().upper()
+    aggregation = request.form.get("aggregation", "sum").strip().lower()
+    horizon_raw = request.form.get("horizon", "12").strip()
+    idempotency_key = (
+        request.form.get("idempotency_key")
+        or request.headers.get("Idempotency-Key")
+    )
+    form_values = {
+        "forecast_date_column": date_column,
+        "forecast_target_column": target_column,
+        "forecast_frequency": frequency,
+        "forecast_aggregation": aggregation,
+        "forecast_horizon": horizon_raw,
+    }
+
+    try:
+        profile = (dataset_row.get("metadata") or {}).get("profile") or {}
+        date_columns = set(profile.get("date_columns") or [])
+        numeric_columns = set(profile.get("numeric_columns") or [])
+        if not date_column:
+            raise ValueError("Choose a date/time column for the forecast.")
+        if not target_column:
+            raise ValueError("Choose a numeric target to forecast.")
+        if date_columns and date_column not in date_columns:
+            raise ValueError(
+                f"'{date_column}' is not recognized as a date/time column. "
+                "Review its date format in the dataset profile."
+            )
+        if numeric_columns and target_column not in numeric_columns:
+            raise ValueError(
+                f"'{target_column}' is not a numeric feature. Forecasting requires "
+                "a numeric target column."
+            )
+        if target_column == date_column:
+            raise ValueError("Date and numeric target columns must be different.")
+        if frequency not in {"D", "W", "M"}:
+            raise ValueError("Choose daily, weekly or monthly forecasting frequency.")
+        if aggregation not in {"sum", "mean", "last"}:
+            raise ValueError("Choose sum, mean or last for period aggregation.")
+        horizon = int(horizon_raw)
+        if not 1 <= horizon <= 24:
+            raise ValueError("Forecast horizon must be between 1 and 24 periods.")
+
+        job = enqueue_job(
+            _db(),
+            organization_id=g.user["organization_id"],
+            requested_by=g.user["user_id"],
+            kind="time_series_forecast",
+            dataset_id=dataset_id,
+            payload={
+                "date_column": date_column,
+                "target_column": target_column,
+                "frequency": frequency,
+                "aggregation": aggregation,
+                "horizon": horizon,
+            },
+            idempotency_key=idempotency_key,
+            request_id=g.request_id,
+            source_ip=request.remote_addr,
+        )
+    except IdempotencyConflictError as exc:
+        flash(str(exc), "error")
+        return _render_dataset_detail(dataset_row, form_values=form_values, status_code=409)
+    except (ValueError, TypeError) as exc:
+        flash(str(exc), "error")
+        return _render_dataset_detail(dataset_row, form_values=form_values, status_code=400)
+
+    if _wants_json():
+        return jsonify({"job_id": job["id"], "status": job["status"]}), 202
+    flash(
+        "Forecast job queued. The chronological backtest and forecast workbook will be "
+        "available when the worker finishes.",
         "success",
     )
     return redirect(url_for("main.job_detail", job_id=job["id"]))
