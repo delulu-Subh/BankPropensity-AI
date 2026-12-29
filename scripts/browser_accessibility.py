@@ -2,20 +2,19 @@
 
 from __future__ import annotations
 
-import os
-from pathlib import Path
 from typing import Any
+from urllib.parse import urljoin
 
 
 def assert_axe_clean(page: Any, phase: str) -> None:
     """Fail on automated WCAG A/AA violations; manual AT review remains separate."""
-    axe_path = Path(os.environ.get("AXE_CORE_JS", ""))
-    if not axe_path.is_file():
+    axe_url = urljoin(page.url, "/static/axe-core.min.js")
+    response = page.request.get(axe_url)
+    if response.status != 200:
         raise AssertionError(
-            "AXE_CORE_JS must point to the installed axe-core browser bundle."
+            f"The same-origin axe-core bundle is unavailable: HTTP {response.status}."
         )
-
-    page.add_script_tag(path=str(axe_path))
+    page.add_script_tag(url=axe_url)
     result = page.evaluate(
         """async () => {
           const audit = await window.axe.run(document, {
