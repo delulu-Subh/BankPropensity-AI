@@ -88,7 +88,7 @@ Categorical pairwise association is summarized with bias-corrected Cramer's V. B
 - [x] Add equal-width probability reliability bins, expected calibration error, Brier score, and log loss for binary classification; retain the calibration caveat in reports.
 - [x] Add optional binary-classification subgroup diagnostics on held-out test rows, suppressing groups with fewer than 20 rows and explicitly distinguishing diagnostics from fairness certification. Multiclass/regression subgroup parity and legal fairness assessment remain future work.
 - [x] Add model cards, SHA-256 dataset/schema fingerprints, reproducible run metadata, and source-dataset/model lineage. A versioned registry with promotion/rollback remains future work.
-- [x] Add training-partition feature references, PSI/unseen-category/schema diagnostics, and optional labelled performance comparison for binary, multiclass and regression models. Alerting, ongoing scheduled monitoring and outcome-delay handling remain future work.
+- [x] Add training-partition feature references, PSI/outside-top-50 category-level/schema diagnostics, and optional labelled performance comparison for binary, multiclass and regression models. Alerting, ongoing scheduled monitoring and outcome-delay handling remain future work.
 - [ ] Add configurable review alerts and model retirement/rollback workflows.
 - [ ] Preserve holdout isolation, leakage checks, and a human approval gate for high-impact use.
 

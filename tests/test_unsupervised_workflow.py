@@ -129,12 +129,17 @@ def test_unsupervised_dataset_job_runs_and_download_is_tenant_scoped(tmp_path):
     assert result["feature_count"] == 3
     assert result["cluster_stability"]["method"] == "adjusted_rand_index"
     assert result["cluster_stability"]["refit_count"] == 3
-    assert 0.0 <= result["cluster_stability"]["mean_score"] <= 1.0
+    assert -1.0 <= result["cluster_stability"]["mean_score"] <= 1.0
 
     downloaded = client_a.get(f"/exports/{result['export_id']}")
     assert downloaded.status_code == 200
     workbook = load_workbook(BytesIO(downloaded.data), read_only=True, data_only=True)
     assert workbook.sheetnames == ["Overview", "Cluster Summary", "Scored Records"]
+    overview_rows = list(workbook["Overview"].values)
+    assert any(row[0] == "Cluster Stability" for row in overview_rows)
+    job_page = client_a.get(f"/jobs/{job_id}").get_data(as_text=True)
+    assert "Initialization stability" in job_page
+    assert "adjusted Rand index" in job_page
 
     client_b = app.test_client()
     _login(client_b, "owner@segment-b.test", "SegmentBeta!1234")

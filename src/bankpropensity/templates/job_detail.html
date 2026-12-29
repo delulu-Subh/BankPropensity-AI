@@ -44,6 +44,16 @@
             {% endif %}
           </div>
           <p class="footnote">{{ job.result.get('method_label', 'Unsupervised analysis') }}. Features used: {{ job.result.get('features_used', [])|join(', ') }}.</p>
+          {% if job.result.get('cluster_stability') %}
+            <p class="footnote">Initialization stability (mean adjusted Rand index): <b>{{ '%.3f'|format(job.result.cluster_stability.mean_score) }}</b> · Minimum pairwise score: {{ '%.3f'|format(job.result.cluster_stability.minimum_score) }}. {{ job.result.cluster_stability.interpretation }}. This is repeatability across initializations, not proof of business usefulness or population stability.</p>
+          {% endif %}
+          {% if job.result.get('baseline_comparison') %}
+            {% if job.result.baseline_comparison.get('available') %}
+              <p class="footnote">Isolation Forest vs robust numeric baseline: Spearman rank correlation {% if job.result.baseline_comparison.spearman_rank_correlation is not none %}{{ '%.3f'|format(job.result.baseline_comparison.spearman_rank_correlation) }}{% else %}N/A{% endif %}; top-k overlap {{ job.result.baseline_comparison.top_k_overlap_pct }}%. Agreement is descriptive, not ground truth.</p>
+            {% else %}
+              <p class="footnote">Robust numeric anomaly baseline unavailable: {{ job.result.baseline_comparison.get('reason', 'Insufficient numeric variation') }}</p>
+            {% endif %}
+          {% endif %}
           {% if job.result.get('excluded_features') %}
             <details class="form-note">
               <summary><b>Why fields were excluded</b></summary>

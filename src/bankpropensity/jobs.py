@@ -797,8 +797,10 @@ def _execute_job_inner(
                 "features_used": list(analysis_summary["features_used"]),
                 "cluster_count": analysis_summary.get("cluster_count"),
                 "silhouette_score": analysis_summary.get("silhouette_score"),
+                "cluster_stability": analysis_summary.get("cluster_stability"),
                 "anomaly_count": analysis_summary.get("anomaly_count"),
                 "anomaly_pct": analysis_summary.get("anomaly_pct"),
+                "baseline_comparison": analysis_summary.get("baseline_comparison"),
             }
 
         elif kind == "time_series_forecast":
