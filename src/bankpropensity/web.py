@@ -905,10 +905,13 @@ def _automatic_forecast_measures(
         semantic_score = max(sum_score, mean_score)
         if semantic_score == 0:
             continue
+        # A mixed semantic signal is ambiguous even when one score is higher.
+        # For example, "average_revenue" must not be summed just because the
+        # revenue token has a larger weight than the average token.
         aggregation = (
             "review"
-            if sum_score and mean_score and sum_score == mean_score
-            else "sum" if sum_score > mean_score else "mean"
+            if sum_score and mean_score
+            else "sum" if sum_score else "mean"
         )
         candidates.append((semantic_score, name, aggregation))
     candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
