@@ -541,11 +541,12 @@ def _build_dataset_insights(
                     f"{name} appears numeric but is stored as text",
                     (
                         f"{numeric_share:.1f}% of sampled non-empty values can be interpreted "
-                        "as numbers. The source cells remain text, but the values are eligible for numeric analysis without rewriting the upload."
+                        "as numbers. The source cells remain text, but the values are eligible "
+                        "for numeric analysis without rewriting the upload."
                     ),
                     (
-                        "Check thousands separators, decimal conventions and mixed labels; "
-                        "convert to a numeric field only after confirming the units."
+                        "Confirm thousands separators, decimal conventions and units before interpreting "
+                        "the field as a business measure."
                     ),
                     [f"Numeric-looking sample: {numeric_share:.1f}%"],
                 )
