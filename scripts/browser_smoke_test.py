@@ -16,7 +16,13 @@ def _assert_responsive_layout(page, phase: str) -> None:
     """Check the rendered page does not create horizontal viewport overflow."""
     for width in (320, 640, 768, 1024, 1440):
         page.set_viewport_size({"width": width, "height": 900})
-        page.wait_for_timeout(40)
+        page.wait_for_function(
+            "(expected) => document.documentElement.clientWidth === expected "
+            "&& window.matchMedia('(max-width: 680px)').matches === (expected <= 680)",
+            arg=width,
+            timeout=1500,
+        )
+        page.wait_for_timeout(260)
         dimensions = page.evaluate(
             """() => {
               const client = document.documentElement.clientWidth;
@@ -308,7 +314,10 @@ def main() -> int:
     with sync_playwright() as playwright:
         browser_type = getattr(playwright, browser_name)
         browser = browser_type.launch()
-        page = browser.new_page(reduced_motion="reduce")
+        page = browser.new_page(
+            reduced_motion="reduce",
+            viewport={"width": 320, "height": 900},
+        )
         page.goto(base_url, wait_until="networkidle")
         if "BankPropensity AI" not in page.title():
             raise AssertionError("The application home page did not render.")
