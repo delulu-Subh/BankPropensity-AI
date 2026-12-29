@@ -137,6 +137,12 @@ def postgres_environment(dsn: str) -> tuple[dict[str, str], str]:
         raise BackupError("Production backups require a readable PostgreSQL trusted CA file.")
 
     env = os.environ.copy()
+    for credentialed_dsn in (
+        "BANKPROPENSITY_ADMIN_DATABASE_URL",
+        "BANKPROPENSITY_DATABASE_URL",
+        "BANKPROPENSITY_WORKER_DATABASE_URL",
+    ):
+        env.pop(credentialed_dsn, None)
     env["PGHOST"] = parsed.hostname
     env["PGPORT"] = str(port)
     env["PGUSER"] = unquote(username)
