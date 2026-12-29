@@ -50,7 +50,29 @@ def assert_axe_clean(page: Any, phase: str) -> None:
                   parentBackground: parentStyle ? {
                     backgroundColor: parentStyle.backgroundColor,
                     backgroundImage: parentStyle.backgroundImage
-                  } : null
+                  } : null,
+                  descendants: element ? Array.from(element.querySelectorAll("*")).map(child => {
+                    const childStyle = getComputedStyle(child);
+                    return {
+                      tag: child.tagName,
+                      text: child.textContent,
+                      color: childStyle.color,
+                      backgroundColor: childStyle.backgroundColor,
+                      backgroundImage: childStyle.backgroundImage,
+                      opacity: childStyle.opacity
+                    };
+                  }) : [],
+                  checks: [...node.any, ...node.all, ...node.none].map(check => ({
+                    id: check.id,
+                    impact: check.impact,
+                    message: check.message,
+                    data: check.data,
+                    relatedNodes: check.relatedNodes?.map(related => ({
+                      target: related.target,
+                      html: related.html,
+                      text: related.text
+                    }))
+                  }))
                 };
               })
             }))
