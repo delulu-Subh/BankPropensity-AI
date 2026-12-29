@@ -18,7 +18,7 @@ def test_month_names_with_unknown_values_remain_categorical_even_in_date_named_c
     values = pd.Series(
         [
             "jan", "feb", "mar", "apr", "may", "jun",
-            "jul", "aug", "sep", "oct", "nov", "unknown",
+            "jul", "aug", "sep", "oct", "nov", "dec", "unknown",
         ]
     )
     assert not is_date_like(values, "campaign_date")
