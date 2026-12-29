@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.3.35 — 2026-12-30 · Training-only imbalance comparison
+
+- Add a deterministic random-oversampled Logistic Regression candidate when the training-fit minority class share is below 40%.
+- Restrict duplication to the training-fit partition; validation and test rows retain their original distributions.
+- Record original/resampled fit class counts, row counts, scope and strategy in model bundles, run fingerprints and model cards.
+- Include oversampling memory overhead in the per-job dense-memory estimate and add regression tests for leakage boundaries.
+
 ## 2.3.34 — 2026-12-30 · Multi-method anomaly comparison and benchmark dispersion
 
 - Compare Isolation Forest rankings with bounded Local Outlier Factor rankings on a deterministic sample and report rank correlation/top-k overlap alongside the robust numeric baseline.

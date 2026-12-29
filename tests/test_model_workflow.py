@@ -122,8 +122,11 @@ def test_train_compare_and_score_full_workflow():
         rf_estimators=25,
     )
 
-    assert len(bundle["estimators"]) == 4
+    assert len(bundle["estimators"]) == 5
     assert "Logistic Regression (balanced)" in bundle["estimators"]
+    assert "Logistic Regression (random oversampled)" in bundle["estimators"]
+    assert bundle["imbalance_handling"]["applied"] is True
+    assert bundle["imbalance_handling"]["validation_test_resampled"] is False
     assert bundle["champion_name"] in bundle["estimators"]
     assert bundle["champion_test_metrics"]["roc_auc"] is not None
     assert len(bundle["dataset_fingerprint"]["sha256"]) == 64
@@ -703,6 +706,7 @@ def test_binary_training_compares_unweighted_and_balanced_logistic_regression():
     )
     assert "Logistic Regression (reference)" in bundle["validation_metrics"]
     assert "Logistic Regression (balanced)" in bundle["validation_metrics"]
+    assert "Logistic Regression (random oversampled)" in bundle["validation_metrics"]
     assert bundle["validation_metrics"]["Logistic Regression (balanced)"]["roc_auc"] is not None
     assert bundle["test_metrics"]["Logistic Regression (balanced)"]["recall"] is not None
 
@@ -730,3 +734,36 @@ def test_categorical_drift_reports_levels_outside_top_fifty_as_a_pooled_signal()
     assert "outside_top50_training_levels_pct" in item
     assert item["outside_top50_training_levels_pct"] == 75.0
     assert "unseen_category_pct" not in item
+
+
+def test_random_oversampling_is_confined_to_training_fit_partition():
+    frame = make_frame(rows=900, seed=2041)
+    rng = np.random.default_rng(2041)
+    labels = np.where(rng.random(len(frame)) < 0.05, "yes", "no")
+    frame["subscribed"] = labels
+
+    bundle = train_models(
+        frame,
+        "subscribed",
+        "yes",
+        test_size=0.2,
+        scratch_epochs=200,
+        rf_estimators=25,
+        random_state=2041,
+    )
+    handling = bundle["imbalance_handling"]
+
+    assert handling["method"] == "random_oversampling_with_replacement"
+    assert handling["applied"] is True
+    assert handling["scope"] == "training_fit_partition_only"
+    assert handling["validation_test_resampled"] is False
+    assert handling["training_fit_rows_after"] > handling["training_fit_rows_before"]
+    assert (
+        handling["training_fit_class_counts_after"]["yes"]
+        == handling["training_fit_class_counts_after"]["no"]
+    )
+    assert bundle["split"]["validation_rows"] > 0
+    assert bundle["split"]["test_rows"] > 0
+    assert "Logistic Regression (random oversampled)" in bundle["validation_metrics"]
+    assert "Logistic Regression (random oversampled)" in bundle["test_metrics"]
+

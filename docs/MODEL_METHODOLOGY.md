@@ -31,6 +31,7 @@ The binary trainer compares:
 2. **Logistic Regression (reference)** — unweighted scikit-learn logistic regression.
 3. **Logistic Regression (balanced)** — scikit-learn logistic regression with class weights inversely related to class frequencies.
 4. **Random Forest** — a tree-ensemble comparison with balanced subsample weights.
+5. **Logistic Regression (random oversampled)** — included when the training-fit minority share is below 40%; minority records are sampled with replacement to balance the fit partition.
 
 For input matrix (X), weights (w), and intercept (b), the linear score and probability are:
 
@@ -58,7 +59,7 @@ qquad
 
 The implementation uses numerically stable sigmoid/loss calculations. Its analytical gradient is checked by finite differences in the test suite.
 
-The default champion criterion is validation ROC-AUC, with average precision as a tie-break. The balanced logistic candidate is compared with unweighted candidates on the same validation split; it is not automatically preferred. Class weighting changes the fitted objective and may improve minority-class recall while worsening probability calibration, so threshold and probability diagnostics remain separately reported. The binary decision threshold is selected on validation predictions using either F1 or an operator-specified expected-error-cost objective. False-positive and false-negative costs are relative assumptions, not observed monetary loss. Final metrics are calculated on the held-out test data.
+The default champion criterion is validation ROC-AUC, with average precision as a tie-break. The balanced logistic candidate and the random-oversampled logistic candidate are compared with unweighted candidates on the same validation split; neither is automatically preferred. Random oversampling is applied only to the bounded training-fit partition after the split. Validation and test class proportions are never resampled. Both class weighting and oversampling alter the training objective/distribution and may worsen probability calibration, so threshold and probability diagnostics remain separately reported. Class weighting changes the fitted objective and may improve minority-class recall while worsening probability calibration, so threshold and probability diagnostics remain separately reported. The binary decision threshold is selected on validation predictions using either F1 or an operator-specified expected-error-cost objective. False-positive and false-negative costs are relative assumptions, not observed monetary loss. Final metrics are calculated on the held-out test data.
 
 ## Multiclass classification
 

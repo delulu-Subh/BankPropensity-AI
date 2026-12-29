@@ -143,6 +143,7 @@ def build_model_card(
             "validation_rows": split.get("validation_rows"),
             "test_rows": split.get("test_rows"),
             "training_sample": bundle.get("training_sample", {}),
+            "class_imbalance_handling": bundle.get("imbalance_handling", {}),
             "model_selection_metrics": bundle.get("champion_validation_metrics", {}),
             "held_out_test_metrics": bundle.get("champion_test_metrics", {}),
             "subgroup_diagnostics": bundle.get("subgroup_metrics", []),

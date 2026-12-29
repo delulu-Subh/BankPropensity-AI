@@ -571,8 +571,22 @@ def train_models(
     max_dense_bytes = int(os.environ.get("BANKPROPENSITY_MAX_DENSE_BYTES", str(256 * 1024 * 1024)))
     if max_dense_bytes <= 0:
         raise RuntimeError("BANKPROPENSITY_MAX_DENSE_BYTES must be a positive integer.")
+    fit_labels = y_fit.to_numpy(dtype=int)
+    fit_classes, fit_class_counts = np.unique(fit_labels, return_counts=True)
+    fit_minority_index = int(np.argmin(fit_class_counts))
+    fit_minority_label = int(fit_classes[fit_minority_index])
+    fit_minority_count = int(fit_class_counts[fit_minority_index])
+    fit_majority_count = int(np.max(fit_class_counts))
+    fit_minority_share = float(fit_minority_count / max(1, int(fit_class_counts.sum())))
+    oversampling_enabled = fit_minority_share < 0.40 and len(fit_classes) == 2
+    oversampling_extra_rows = (
+        fit_majority_count - fit_minority_count if oversampling_enabled else 0
+    )
     single_matrix_bytes = int(len(X) * len(feature_names) * np.dtype(np.float64).itemsize)
-    estimated_peak_bytes = single_matrix_bytes * 4
+    oversampling_bytes = int(
+        oversampling_extra_rows * len(feature_names) * np.dtype(np.float64).itemsize
+    )
+    estimated_peak_bytes = single_matrix_bytes * 4 + oversampling_bytes
     if estimated_peak_bytes > max_dense_bytes:
         raise ValueError(
             "This dataset is estimated to require approximately "
@@ -618,9 +632,80 @@ def train_models(
     validation_results: dict[str, dict[str, Any]] = {}
     thresholds: dict[str, float] = {}
     test_results: dict[str, dict[str, Any]] = {}
-    y_train_np = y_fit.to_numpy(dtype=int)
+    y_train_np = fit_labels
     y_val_np = y_val.to_numpy(dtype=int)
     y_test_np = y_test.to_numpy(dtype=int)
+    oversampled_X_train_t: np.ndarray | None = None
+    oversampled_y_train: np.ndarray | None = None
+    imbalance_handling: dict[str, Any] = {
+        "method": "none",
+        "applied": False,
+        "minority_share_before": round(fit_minority_share, 6),
+        "training_fit_class_counts_before": {
+            str(positive_label).strip(): int(np.sum(y_train_np == 1)),
+            str(negative_label): int(np.sum(y_train_np == 0)),
+        },
+        "training_fit_class_counts_after": {
+            str(positive_label).strip(): int(np.sum(y_train_np == 1)),
+            str(negative_label): int(np.sum(y_train_np == 0)),
+        },
+        "training_fit_rows_before": int(len(y_train_np)),
+        "training_fit_rows_after": int(len(y_train_np)),
+        "validation_test_resampled": False,
+        "scope": "training_fit_partition_only",
+        "activation_minority_share": 0.40,
+    }
+    if oversampling_enabled:
+        rng = np.random.default_rng(random_state)
+        minority_indices = np.flatnonzero(y_train_np == fit_minority_label)
+        additional_indices = rng.choice(
+            minority_indices,
+            size=oversampling_extra_rows,
+            replace=True,
+        )
+        oversampled_X_train_t = np.vstack(
+            [X_train_t, X_train_t[additional_indices]]
+        )
+        oversampled_y_train = np.concatenate(
+            [y_train_np, y_train_np[additional_indices]]
+        )
+        permutation = rng.permutation(len(oversampled_y_train))
+        oversampled_X_train_t = oversampled_X_train_t[permutation]
+        oversampled_y_train = oversampled_y_train[permutation]
+        imbalance_handling = {
+            "method": "random_oversampling_with_replacement",
+            "applied": True,
+            "candidate_name": "Logistic Regression (random oversampled)",
+            "minority_class": (
+                str(positive_label).strip()
+                if fit_minority_label == 1
+                else str(negative_label)
+            ),
+            "minority_share_before": round(fit_minority_share, 6),
+            "training_fit_class_counts_before": {
+                str(positive_label).strip(): int(np.sum(y_train_np == 1)),
+                str(negative_label): int(np.sum(y_train_np == 0)),
+            },
+            "training_fit_class_counts_after": {
+                str(positive_label).strip(): int(np.sum(oversampled_y_train == 1)),
+                str(negative_label): int(np.sum(oversampled_y_train == 0)),
+            },
+            "training_fit_rows_before": int(len(y_train_np)),
+            "training_fit_rows_after": int(len(oversampled_y_train)),
+            "validation_test_resampled": False,
+            "scope": "training_fit_partition_only",
+            "activation_minority_share": 0.40,
+            "note": (
+                "Only the bounded training-fit partition is oversampled. Validation and test "
+                "rows remain at their original distributions; probability calibration can "
+                "change under resampling and must be reviewed."
+            ),
+        }
+        estimators["Logistic Regression (random oversampled)"] = LogisticRegression(
+            max_iter=300,
+            solver="lbfgs",
+            random_state=random_state,
+        )
 
     _report(28)
     for idx, (name, estimator) in enumerate(estimators.items()):
@@ -632,6 +717,10 @@ def train_models(
                     28 + int(17 * epoch / max(1, total))
                 ),
             )
+        elif name == "Logistic Regression (random oversampled)":
+            if oversampled_X_train_t is None or oversampled_y_train is None:
+                raise RuntimeError("The oversampling candidate was not prepared safely.")
+            estimator.fit(oversampled_X_train_t, oversampled_y_train)
         else:
             estimator.fit(X_train_t, y_train_np)
         val_probabilities = estimator.predict_proba(X_val_t)[:, 1]
@@ -879,6 +968,7 @@ def train_models(
         "champion_validation_metrics": validation_results[champion_name],
         "champion_test_metrics": test_results[champion_name],
         "importance_by_model": importance_by_model,
+        "imbalance_handling": imbalance_handling,
     }
     return attach_reproducibility_metadata(
         bundle, frame,
@@ -893,6 +983,7 @@ def train_models(
             "group_column": group_column, "threshold_objective": threshold_objective,
             "false_positive_cost": false_positive_cost,
             "false_negative_cost": false_negative_cost, "subgroup_column": subgroup_column,
+            "imbalance_handling": imbalance_handling,
         },
     )
 
