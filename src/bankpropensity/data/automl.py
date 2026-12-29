@@ -230,26 +230,6 @@ def is_post_call_duration(frame: pd.DataFrame, column_name: str) -> bool:
     return explicit_call_context or campaign_context
 
 
-def detect_alternative_outcome_columns(
-    frame: pd.DataFrame,
-    target_column: str,
-) -> list[str]:
-    """Identify other clearly named outcome labels so one outcome is not a predictor."""
-    excluded: list[str] = []
-    for column in frame.columns:
-        name = str(column)
-        if name == target_column:
-            continue
-        if _target_name_score(name, "binary_classification") < 22:
-            continue
-        labels = frame[column].astype("string").str.strip()
-        valid = labels.loc[frame[column].notna() & labels.notna() & labels.ne("")]
-        counts = valid.value_counts()
-        if 2 <= len(counts) <= 12 and int(counts.min()) >= 10:
-            excluded.append(name)
-    return excluded
-
-
 def detect_target_leakage(
     frame: pd.DataFrame,
     target_column: str,
