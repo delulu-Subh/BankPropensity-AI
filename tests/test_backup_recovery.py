@@ -4,6 +4,7 @@ from __future__ import annotations
 
 # isort: skip_file
 import tarfile
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -352,3 +353,75 @@ def test_restore_rejects_symlinked_parent_without_creating_directories_through_i
 
     assert not (real_parent / "new-parent").exists()
     assert not database_restore_called
+
+
+
+def test_restore_assigns_private_artifacts_to_runtime_uid_and_gid(tmp_path, monkeypatch):
+    import os
+    import stat
+
+    from bankpropensity import backup as backup_module
+
+    source = tmp_path / "source-instance"
+    nested = source / "datasets" / "tenant"
+    nested.mkdir(parents=True)
+    artifact = nested / "dataset.enc"
+    artifact.write_bytes(b"encrypted-data")
+    target = tmp_path / "restore-target"
+    chown_calls = []
+
+    def record_chown(path, uid, gid, *, follow_symlinks=True):
+        chown_calls.append((Path(path), uid, gid, follow_symlinks))
+
+    monkeypatch.setattr(backup_module.os, "chown", record_chown)
+
+    backup_module._restore_artifacts_and_database(
+        source_instance=source,
+        target_instance=target,
+        runtime_uid=10001,
+        runtime_gid=10001,
+        restore_database=lambda: None,
+    )
+
+    assert target.is_dir()
+    assert artifact.read_bytes() == b"encrypted-data"
+    owned_paths = {path for path, uid, gid, follow in chown_calls}
+    assert target in owned_paths
+    assert target / "datasets" in owned_paths
+    assert target / "datasets" / "tenant" in owned_paths
+    assert target / "datasets" / "tenant" / "dataset.enc" in owned_paths
+    assert all(uid == 10001 and gid == 10001 and not follow for _, uid, gid, follow in chown_calls)
+    assert stat.S_IMODE((target / "datasets").stat().st_mode) == 0o700
+    assert stat.S_IMODE(artifact.parent.stat().st_mode) == 0o700
+    assert stat.S_IMODE((target / "datasets" / "tenant" / "dataset.enc").stat().st_mode) == 0o600
+
+
+def test_restore_fails_closed_when_runtime_ownership_cannot_be_assigned(tmp_path, monkeypatch):
+    from bankpropensity import backup as backup_module
+
+    source = tmp_path / "source-instance"
+    source.mkdir()
+    (source / "dataset.enc").write_bytes(b"encrypted-data")
+    target = tmp_path / "restore-target"
+    database_restore_called = False
+
+    def deny_chown(*_args, **_kwargs):
+        raise PermissionError("ownership denied")
+
+    def restore_database():
+        nonlocal database_restore_called
+        database_restore_called = True
+
+    monkeypatch.setattr(backup_module.os, "chown", deny_chown)
+    with pytest.raises(BackupError, match="runtime UID 10001 and GID 10001"):
+        backup_module._restore_artifacts_and_database(
+            source_instance=source,
+            target_instance=target,
+            runtime_uid=10001,
+            runtime_gid=10001,
+            restore_database=restore_database,
+        )
+
+    assert not database_restore_called
+    assert not target.exists()
+    assert not list(tmp_path.glob(".restore-target.restore-*"))
