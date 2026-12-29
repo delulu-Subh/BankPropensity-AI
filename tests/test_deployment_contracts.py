@@ -91,3 +91,28 @@ def test_production_compose_rejects_short_or_non_shared_signing_keys():
     config["services"]["web"]["environment"]["BANKPROPENSITY_ARTIFACT_SIGNING_KEY"] = "short"
     with pytest.raises(ComposeContractError, match="at least 32 characters"):
         validate_compose_contract(config)
+
+def test_production_compose_rejects_same_postgres_role_with_different_dsn_options():
+    config = compose_config()
+    config["services"]["worker"]["environment"]["BANKPROPENSITY_WORKER_DATABASE_URL"] = (
+        "postgresql://web-role:other-password@postgres:5432/bankpropensity?sslmode=verify-full"
+    )
+    with pytest.raises(ComposeContractError, match="distinct PostgreSQL login roles"):
+        validate_compose_contract(config)
+
+
+def test_production_compose_rejects_missing_postgres_login_role():
+    config = compose_config()
+    config["services"]["worker"]["environment"]["BANKPROPENSITY_WORKER_DATABASE_URL"] = (
+        "postgresql://postgres.example.test:5432/bankpropensity"
+    )
+    with pytest.raises(ComposeContractError, match="specify a PostgreSQL login role"):
+        validate_compose_contract(config)
+
+
+def test_production_compose_allows_distinct_percent_encoded_postgres_roles():
+    config = compose_config()
+    config["services"]["worker"]["environment"]["BANKPROPENSITY_WORKER_DATABASE_URL"] = (
+        "postgresql://worker%2Drole:password@postgres:5432/bankpropensity"
+    )
+    validate_compose_contract(config)
