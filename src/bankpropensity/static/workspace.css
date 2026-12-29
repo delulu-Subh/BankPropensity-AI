@@ -1232,6 +1232,47 @@ body.app-shell {
   color: var(--bp-muted);
 }
 
+.app-content .feature-selection-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px 14px;
+  max-height: 380px;
+  overflow: auto;
+  padding: 11px;
+  border: 1px solid rgba(178, 203, 226, .12);
+  border-radius: 10px;
+  background: rgba(5, 11, 18, .42);
+}
+.app-content .feature-selection-list .checkbox-line {
+  min-width: 0;
+  align-items: flex-start;
+  padding: 8px;
+  border: 1px solid rgba(178, 203, 226, .10);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, .018);
+}
+.app-content .feature-selection-list .checkbox-line > span {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+}
+.app-content .feature-selection-list .checkbox-line b {
+  overflow-wrap: anywhere;
+  color: #e1eaf2;
+}
+.app-content .feature-selection-list .checkbox-line small {
+  color: var(--bp-dim);
+  font-size: 9px;
+  font-weight: 450;
+  line-height: 1.45;
+}
+@media (max-width: 900px) {
+  .app-content .feature-selection-list {
+    grid-template-columns: 1fr;
+    max-height: 320px;
+  }
+}
+
 .app-content .search-bar {
   display: flex;
   align-items: center;
