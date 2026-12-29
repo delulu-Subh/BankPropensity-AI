@@ -110,8 +110,11 @@ def _feature_schema(
         if name in target_names:
             excluded[name] = "selected target for the supported supervised task"
             continue
+        recommended_target_name = (
+            str(recommended_target) if recommended_target else None
+        )
         if column_profile.get("feature_role") == "outcome_candidate" or (
-            is_secondary_outcome_candidate(frame, name, str(recommended_target) if recommended_target else None)
+            is_secondary_outcome_candidate(frame, name, recommended_target_name)
         ):
             excluded[name] = (
                 "possible outcome/label field; excluded from target-free feature analysis"
