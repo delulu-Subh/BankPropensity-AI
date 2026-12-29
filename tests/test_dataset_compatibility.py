@@ -7,7 +7,7 @@ import pandas as pd
 import pytest
 from sklearn.datasets import load_breast_cancer, load_diabetes, load_wine
 
-from bankpropensity.data.column_detection import infer_date_columns, is_date_like
+from bankpropensity.data.column_detection import is_date_like
 from bankpropensity.modeling.preprocessing import _date_to_days
 from bankpropensity.modeling.trainer import score_frame, train_models
 
