@@ -2,9 +2,10 @@
 
 Reviewed baseline: public main commit 13df9b9721a0f08641a9baeb92cc1d1831ceb94d (v2.3.29).
 Review branch: qa/enterprise-stlc-2.3.30.
-Stack: Python 3.10–3.12, Flask/Jinja, HTML/CSS/JavaScript, Pandas, NumPy, SciPy, scikit-learn, Joblib, SQLite/PostgreSQL, Redis/Valkey, ReportLab, openpyxl, Gunicorn, Docker/Compose, GitHub Actions, pytest, Ruff and Playwright Chromium.
 
-**Audit decision: NOT APPROVED for production release** until the open P1 infrastructure/recovery gates are closed and the latest branch CI passes.
+Latest verified CI: run [52523872528](https://github.com/delulu-Subh/BankPropensity-AI/actions/runs/52523872528), commit `7fe20e6cdc2be9b0a2bd2d56685bab56d375bb9b` — 7/7 jobs passed; Python 3.10/3.11/3.12 each 334 passed, 1 skipped; PostgreSQL integration, Chromium/Firefox/WebKit, dependency guard/audit, and Docker build passed.Stack: Python 3.10–3.12, Flask/Jinja, HTML/CSS/JavaScript, Pandas, NumPy, SciPy, scikit-learn, Joblib, SQLite/PostgreSQL, Redis/Valkey, ReportLab, openpyxl, Gunicorn, Docker/Compose, GitHub Actions, pytest, Ruff and Playwright (Chromium/Firefox/WebKit).
+
+**Audit decision: NOT APPROVED for production release.** The latest review-branch CI is green (7/7 jobs on `7fe20e6`, 334 passed and 1 skipped on each Python version), but durable production infrastructure and proven off-site recovery remain open P1 blockers.
 
 This is a source-code, CI-configuration and deployment-specification audit. It is not a third-party penetration test, live DAST scan, production backup restore or measured capacity test. Findings distinguish observed defects from limitations and unexecuted scenarios.
 
@@ -82,7 +83,7 @@ The deployment-contract suite rejects missing/mismatched secrets, heartbeat path
 
 | Category | Source assessment | Exploit-oriented verification | Severity / disposition |
 |---|---|---|---|
-| A01 Broken Access Control | Resource lookups are organization-scoped; server-side role permissions and PostgreSQL forced RLS are implemented. | Tenant A dataset/model/job/export IDs are replayed from Tenant B across detail, predict, delete, job status/cancel, export and API routes. Assert 404 and unchanged Tenant A rows. | SQLite IDOR regression coverage exists. PostgreSQL CI now checks visibility for all nine RLS-protected tables through the real web login, verifies ENABLE/FORCE RLS, rejects cross-tenant inserts into six tenant-owned tables and confirms cross-tenant model updates are no-ops. Full per-table UPDATE/DELETE and worker-role RLS negatives remain open. |
+| A01 Broken Access Control | Resource lookups are organization-scoped; server-side role permissions and PostgreSQL forced RLS are implemented. | Tenant A dataset/model/job/export IDs are replayed from Tenant B across detail, predict, delete, job status/cancel, export and API routes. Assert 404 and unchanged Tenant A rows. | SQLite IDOR regression coverage exists. PostgreSQL CI checks visibility for all nine RLS-protected tables through actual web and worker logins, verifies ENABLE/FORCE RLS, rejects cross-tenant inserts into six tenant-owned tables, and tests cross-tenant UPDATE/DELETE across all nine tables as zero-row RLS results or privilege denials. Worker identity-table SELECT is denied. Commit-disconnect, crash-injection and broader worker function privilege tests remain open. |
 | A02 Cryptographic Failures | Passwords use scrypt; storage uses AES-GCM; model manifests are signed; production PostgreSQL uses verify-full TLS and Redis uses rediss certificate/hostname checks. | Wrong encryption key, wrong CA, hostname mismatch, modified ciphertext, altered manifest, key loss and restore. | P1 Compose key omission fixed on branch; key rotation/backup recovery open. |
 | A03 Injection | SQL values are parameterized; CSV/XLSX readers bound structure and size; Jinja autoescaping and restrictive CSP are configured. | SQLi strings in IDs/sort/pagination/upload values; stored/reflected XSS in filenames/labels; CSV formula payloads; workbook formula payloads; unsafe shell invocation. | No confirmed injection vulnerability in inspected paths; automated payload coverage incomplete. |
 | A04 Insecure Design | Ambiguous targets/forecast aggregation require review; guest creation and uploads have budgets; job queue uses idempotency/outbox. | Conflicting targets, ambiguous measure aggregation, unsupported modalities, target leakage and mass assignment of organization/user IDs. | P2: define formal ML governance, data retention and human review policy. |
@@ -147,7 +148,7 @@ Remaining adversarial tests:
 4. Replay one idempotency key with same payload, changed target, changed dataset and concurrent requests.
 5. Exercise real PostgreSQL pool exhaustion and lock contention under load; verify bounded wait, 503/timeout and no connection leak. The exception-mapping behavior is unit-tested.
 6. Kill worker during model save/export; verify stale job recovery, signature checks and cleanup.
-7. Extend the worker-role UPDATE/DELETE probes from the current job/idempotency checks to every tenant-owned table; the web-role nine-table matrix and worker scoped-read matrix now run in CI.
+7. Add database commit-disconnect reconciliation, transaction crash-injection, and broader worker-function privilege tests; the current web and worker role DML matrices now cover all nine tenant tables.
 8. Execute a real encrypted backup and restore into an isolated PostgreSQL cluster; verify runtime UID/GID 10001 access, role/ACL preservation, tenant counts, file checksums and model loading.
 
 ### Third-party dependency failure handling
@@ -190,12 +191,12 @@ Run against isolated staging with synthetic data and dedicated test accounts. Ne
 
 ### Frontend/browser resiliency
 
-CI now exercises Chromium, Firefox and WebKit upload/profile/delete. It is not accessibility certification or a complete responsive/mobile matrix.
+CI now exercises Chromium, Firefox and WebKit upload/profile/delete. Each browser checks horizontal overflow at 320/768/1024/1440 px, verifies the skip link is the first keyboard focus target and verifies the file input has a programmatic label. This is a targeted responsive/keyboard regression gate, not accessibility certification.
 
 - Chromium, Firefox and WebKit: login, expiry, upload, job polling, prediction, export and delete.
 - Slow 3G: 400 ms RTT/constrained bandwidth; test upload errors, CSRF expiry and retries.
 - Offline/online: disconnect during upload, training submission and export; reconnect must not double-submit.
-- Accessibility: keyboard-only, focus management, labels, error association, contrast, 200% zoom and screen-reader status.
+- Accessibility still open: complete keyboard-only flow, field error association, contrast, 200% zoom, screen-reader announcements and focus management across every form.
 - Responsive: 320, 768, 1024 and 1440 px; no hidden critical action or page overflow.
 - Memory: repeat navigation and chart rendering for 2 hours; inspect detached DOM nodes, listeners and retained arrays.
 
@@ -233,8 +234,10 @@ The Compose checker verifies same signing/encryption secrets, distinct web/worke
 - [ ] Run authenticated load and worker-chaos tests in staging.
 - [x] Extend PostgreSQL web-role RLS checks: CI now verifies visibility and FORCE RLS across all nine tenant tables, six cross-tenant insert denials, and cross-tenant UPDATE/DELETE zero-row or privilege-denied outcomes across all nine tables.
 - [x] Add worker-role tenant-scoped read checks across six worker-readable tables and cross-tenant job UPDATE/idempotency DELETE probes; worker identity-table/global-maintenance privileges are also denied.
-- [ ] Extend the worker mutation matrix to every tenant-owned table and add commit-disconnect/crash-injection tests.
-- [ ] Complete accessibility, responsive mobile and slow/offline network checks.
+- [x] Extend PostgreSQL worker-role cross-tenant UPDATE/DELETE probes to all nine tenant tables; each operation must be a zero-row RLS result or an explicit privilege denial.
+- [ ] Add uncertain-commit reconciliation, transaction crash-injection and broader worker function privilege tests.
+- [x] Add responsive viewport overflow checks at 320/768/1024/1440 px, skip-link keyboard focus and labelled file-input assertions in Chromium/Firefox/WebKit.
+- [ ] Complete screen-reader/200% zoom/error-association tests and slow/offline network upload/reconnect tests.
 
 ### Major improvements
 
@@ -245,6 +248,6 @@ The Compose checker verifies same signing/encryption secrets, distinct web/worke
 - [ ] Extend the authenticated k6 read baseline to upload → profile → job status → scoring/export after a safe cleanup strategy is defined.
 - [ ] Establish ML model registry/lineage/drift governance before regulated decisioning use.
 
-**Additional code-level hardening on this branch:** restore validates symlinked parents, assigns the artifact tree to the container runtime UID/GID and keeps restrictive file modes; tenant-facing job errors no longer expose internal filesystem paths; API v1 errors use a consistent request-ID envelope; OpenAPI 3.1 documents all three implemented read endpoints; PostgreSQL pool exhaustion/transport failures return sanitized 503 responses with Retry-After; pool sizes are capped; SQLite rollback regressions cover enqueue and user-provisioning audit failures; and PostgreSQL tests exercise all nine tenant RLS tables, web-role update/delete isolation, worker tenant-scoped reads, selected worker mutation denials and dataset+audit rollback. These controls are source/CI tested, not a live penetration test or measured production failure drill.
+**Additional code-level hardening on this branch:** restore validates symlinked parents, assigns the artifact tree to the container runtime UID/GID and keeps restrictive file modes; tenant-facing job errors no longer expose internal filesystem paths; API v1 errors use a consistent request-ID envelope; OpenAPI 3.1 documents all three implemented read endpoints; PostgreSQL pool exhaustion/transport failures return sanitized 503 responses with Retry-After; pool sizes are capped; SQLite rollback regressions cover enqueue and user-provisioning audit failures; and PostgreSQL tests exercise all nine tenant RLS tables, web/worker tenant-scoped reads and cross-tenant UPDATE/DELETE isolation; browser E2E verifies four responsive widths, skip-link focus order and file-input label association; and the Pillow exception guard checks the CSV/XLSX allowlist plus direct, aliased and dynamic Pillow imports while allowing existing non-image lazy imports. These controls are source/CI tested, not a live penetration test or measured production failure drill.
 
 **Final assessment:** the codebase has a stronger baseline in authentication, tenant-scoped access, bounded ingestion, model artifact integrity, job idempotency, PostgreSQL role separation and bounded dependency-failure handling. Production persistence and off-site disaster recovery remain unproven, while measured load/chaos and broader frontend tests are still outstanding. This report does not certify the application as penetration-tested or enterprise-compliant.
