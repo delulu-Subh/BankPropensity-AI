@@ -54,6 +54,13 @@
               <p class="footnote">LOF comparison unavailable: {{ job.result.lof_comparison.get('reason', 'Insufficient sample') }}</p>
             {% endif %}
           {% endif %}
+          {% if job.result.get('elliptic_envelope_comparison') %}
+            {% if job.result.elliptic_envelope_comparison.get('available') %}
+              <p class="footnote">Isolation Forest vs Elliptic Envelope (robust covariance): Spearman rank correlation {% if job.result.elliptic_envelope_comparison.spearman_rank_correlation is not none %}{{ '%.3f'|format(job.result.elliptic_envelope_comparison.spearman_rank_correlation) }}{% else %}N/A{% endif %}; top-k overlap {{ job.result.elliptic_envelope_comparison.top_k_overlap_pct }}%. This method assumes approximately elliptical numeric data and may not suit multimodal distributions.</p>
+            {% else %}
+              <p class="footnote">Elliptic Envelope comparison unavailable: {{ job.result.elliptic_envelope_comparison.get('reason', 'Insufficient numeric sample') }}</p>
+            {% endif %}
+          {% endif %}
           {% if job.result.get('baseline_comparison') %}
             {% if job.result.baseline_comparison.get('available') %}
               <p class="footnote">Isolation Forest vs robust numeric baseline: Spearman rank correlation {% if job.result.baseline_comparison.spearman_rank_correlation is not none %}{{ '%.3f'|format(job.result.baseline_comparison.spearman_rank_correlation) }}{% else %}N/A{% endif %}; top-k overlap {{ job.result.baseline_comparison.top_k_overlap_pct }}%. Agreement is descriptive, not ground truth.</p>
