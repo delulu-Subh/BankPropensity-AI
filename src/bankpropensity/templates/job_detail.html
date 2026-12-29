@@ -11,7 +11,7 @@
     </div>
     <span id="job-status-pill" class="pill status-{{ job.status }}">{{ job.status }}</span>
   </div>
-  <p id="job-stage-text" class="footnote" role="status" aria-live="polite">{% if job.status == 'queued' %}Waiting for an available worker.{% elif job.kind == 'train' and job.progress <= 25 %}Preparing features and evaluation data.{% elif job.kind == 'unsupervised_analysis' %}Preparing features and target-free analysis.{% else %}Processing background task.{% endif %}</p>
+  <p id="job-stage-text" class="footnote" role="status" aria-live="polite">{% if job.status == 'queued' %}Waiting for an available worker.{% elif job.kind == 'train' and job.progress <= 25 %}Preparing features and evaluation data.{% elif job.kind == 'unsupervised_analysis' %}Preparing features and target-free analysis.{% elif job.kind == 'time_series_forecast' %}Building chronological backtests and future periods.{% else %}Processing background task.{% endif %}</p>
   <div class="job-progress-wrap">
     <div class="job-progress-head">
       <span>Progress</span>
@@ -51,6 +51,19 @@
               </ul>
             </details>
           {% endif %}
+        {% endif %}
+        {% if job.kind == 'time_series_forecast' %}
+          <div class="stat-grid three">
+            <article class="stat-card"><span>FORECAST HORIZON</span><strong>{{ job.result.get('horizon', 0) }}</strong><small>{{ job.result.get('frequency_label', 'Periods') }}</small></article>
+            <article class="stat-card"><span>BACKTEST MAE</span><strong>{{ '%.3f'|format(job.result.get('mae', 0)) }}</strong><small>Last-value baseline: {{ '%.3f'|format(job.result.get('baseline_mae', 0)) }}</small></article>
+            <article class="stat-card"><span>BACKTEST RMSE</span><strong>{{ '%.3f'|format(job.result.get('rmse', 0)) }}</strong><small>sMAPE: {{ '%.2f'|format(job.result.get('smape_pct', 0)) }}%</small></article>
+          </div>
+          <p class="footnote">Target: <b>{{ job.result.get('target_column', '—') }}</b> · Date field: <b>{{ job.result.get('date_column', '—') }}</b> · Aggregation: {{ job.result.get('aggregation', '—') }} · Method: {{ job.result.get('forecast_method', '—') }}.</p>
+          <p class="footnote">{{ job.result.get('observed_periods', 0) }} observed periods, {{ job.result.get('imputed_periods', 0) }} short interior gaps interpolated, {{ job.result.get('invalid_date_rows', 0) }} invalid date rows and {{ job.result.get('invalid_target_rows', 0) }} invalid target rows omitted.</p>
+          <div class="notice compact-notice warn-notice">
+            <b>Forecast uncertainty</b>
+            <p>Workbook bands are derived from rolling-origin backtest residuals and widened with horizon. They are exploratory ranges, not calibrated or guaranteed coverage intervals. Compare the reported errors with the last-value baseline before relying on the forecast.</p>
+          </div>
         {% endif %}
         {% if job.result.get('missing_input_columns') %}
           <div class="notice compact-notice warn-notice">
