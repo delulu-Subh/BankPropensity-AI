@@ -340,6 +340,8 @@ def train_models(
     if not positive_label:
         raise ValueError("Select the positive class for binary classification.")
     X, y, negative_label = validate_binary_target(frame, target_column, str(positive_label))
+    target_rows_dropped = int(X.attrs.get("target_rows_dropped", 0))
+    target_rows_used = int(X.attrs.get("target_rows_used", len(y)))
 
     if split_strategy not in {"random", "time", "group"}:
         raise ValueError("Choose random, chronological, or customer-group validation.")
@@ -730,8 +732,10 @@ def train_models(
         "date_columns": date_columns,
         "date_parse_diagnostics": date_parse_diagnostics,
         "target_column": target_column,
-        "positive_label": str(positive_label),
+        "positive_label": str(positive_label).strip(),
         "negative_label": str(negative_label),
+        "target_rows_used": target_rows_used,
+        "target_rows_dropped": target_rows_dropped,
         "reference_values": reference_values(X_train, date_columns=date_columns),
         "training_sample": {
             "sampled": sampled_training,
@@ -766,8 +770,8 @@ def train_models(
         "excluded_subgroup_columns": excluded_subgroup_columns,
         "row_count": int(len(frame)),
         "target_counts": {
-            str(key): int(value)
-            for key, value in frame[target_column].astype(str).str.strip().value_counts().items()
+            str(positive_label).strip(): int(y.sum()),
+            str(negative_label): int(len(y) - int(y.sum())),
         },
         "champion_validation_metrics": validation_results[champion_name],
         "champion_test_metrics": test_results[champion_name],
