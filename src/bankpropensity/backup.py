@@ -118,28 +118,60 @@ def _atomic_decrypt_file(source: Path, destination: Path, key: bytes) -> None:
 
 
 def postgres_environment(dsn: str) -> tuple[dict[str, str], str]:
-    """Build libpq environment settings without putting credentials in process arguments."""
+    """Build effective libpq settings without putting credentials in process arguments."""
     try:
         parsed = urlsplit(dsn)
-        port = parsed.port or 5432
+        query_pairs = parse_qsl(parsed.query, keep_blank_values=True)
+        query_values: dict[str, str] = {}
+        for key, value in query_pairs:
+            if key in query_values:
+                raise BackupError(
+                    f"PostgreSQL backup DSN must not repeat the {key} parameter."
+                )
+            query_values[key] = value
+        uri_port = parsed.port
+    except BackupError:
+        raise
     except ValueError as exc:
         raise BackupError("PostgreSQL backup DSN is malformed.") from exc
-    if parsed.scheme.lower() not in {"postgres", "postgresql"} or not parsed.hostname:
+    if parsed.scheme.lower() not in {"postgres", "postgresql"}:
         raise BackupError("Production backup requires a PostgreSQL URI DSN.")
-    username = parsed.username
-    database_name = unquote(parsed.path.lstrip("/"))
-    if not username or not database_name:
-        raise BackupError("PostgreSQL backup DSN must include a login role and database name.")
-    query = dict(parse_qsl(parsed.query, keep_blank_values=True))
-    if query.get("sslmode", "").lower() != "verify-full":
+
+    # libpq applies URI query parameters after authority/path fields. Honor the
+    # effective connection target so dump/restore cannot silently hit a different DB.
+    host = unquote(query_values.get("host") or parsed.hostname or "")
+    port_text = query_values.get("port") or (str(uri_port) if uri_port else "5432")
+    username = unquote(query_values.get("user") or parsed.username or "")
+    database_name = unquote(
+        query_values.get("dbname") or parsed.path.lstrip("/")
+    )
+    password = unquote(query_values.get("password") or parsed.password or "")
+    hostaddr = unquote(query_values.get("hostaddr") or "")
+
+    if not host or not username or not database_name:
+        raise BackupError(
+            "PostgreSQL backup DSN must include an effective host, login role and database name."
+        )
+    try:
+        port = int(port_text)
+    except (TypeError, ValueError) as exc:
+        raise BackupError("PostgreSQL backup DSN port must be an integer.") from exc
+    if not 1 <= port <= 65535:
+        raise BackupError("PostgreSQL backup DSN port must be between 1 and 65535.")
+    if "hostaddr" in query_values and not hostaddr:
+        raise BackupError("PostgreSQL backup DSN hostaddr must not be empty.")
+
+    if query_values.get("sslmode", "").lower() != "verify-full":
         raise BackupError("Production backups require PostgreSQL sslmode=verify-full.")
-    ca_file = query.get("sslrootcert") or os.environ.get("BANKPROPENSITY_POSTGRES_CA_FILE", "")
+    ca_file = query_values.get("sslrootcert") or os.environ.get(
+        "BANKPROPENSITY_POSTGRES_CA_FILE", ""
+    )
     ca_path = Path(unquote(ca_file)).expanduser()
     if not ca_file or not ca_path.is_file() or not os.access(ca_path, os.R_OK):
         raise BackupError("Production backups require a readable PostgreSQL trusted CA file.")
 
     env = os.environ.copy()
-    for credentialed_dsn in (
+    for credentialed_value in (
         "BANKPROPENSITY_ADMIN_DATABASE_URL",
         "BANKPROPENSITY_DATABASE_URL",
         "BANKPROPENSITY_WORKER_DATABASE_URL",
@@ -151,20 +183,22 @@ def postgres_environment(dsn: str) -> tuple[dict[str, str], str]:
         "AWS_SECRET_ACCESS_KEY",
         "AWS_SESSION_TOKEN",
     ):
-        env.pop(credentialed_dsn, None)
-    env["PGHOST"] = parsed.hostname
+        env.pop(credentialed_value, None)
+    env["PGHOST"] = host
     env["PGPORT"] = str(port)
-    env["PGUSER"] = unquote(username)
+    env["PGUSER"] = username
     env["PGDATABASE"] = database_name
     env["PGSSLMODE"] = "verify-full"
     env["PGSSLROOTCERT"] = str(ca_path.resolve())
     env["PGCONNECT_TIMEOUT"] = "10"
-    if parsed.password is not None:
-        env["PGPASSWORD"] = unquote(parsed.password)
-    if "sslcert" in query:
-        env["PGSSLCERT"] = unquote(query["sslcert"])
-    if "sslkey" in query:
-        env["PGSSLKEY"] = unquote(query["sslkey"])
+    if hostaddr:
+        env["PGHOSTADDR"] = hostaddr
+    if password:
+        env["PGPASSWORD"] = password
+    if "sslcert" in query_values:
+        env["PGSSLCERT"] = unquote(query_values["sslcert"])
+    if "sslkey" in query_values:
+        env["PGSSLKEY"] = unquote(query_values["sslkey"])
     return env, database_name
 
 
