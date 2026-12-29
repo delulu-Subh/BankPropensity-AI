@@ -452,3 +452,60 @@ def test_runtime_ownership_rejects_symlinked_restore_root(tmp_path):
         _apply_runtime_ownership(alias, 10001, 10001)
 
     assert protected.read_text(encoding="utf-8") == "leave unchanged"
+
+
+def test_postgres_backup_dsn_honors_effective_libpq_query_overrides(tmp_path, monkeypatch):
+    ca = tmp_path / "ca.crt"
+    ca.write_text("synthetic CA for libpq URI override test", encoding="ascii")
+    dsn = (
+        "postgresql://authority_user:authority_password@authority-host.example.test:5432/"
+        "authority_db"
+        "?host=effective-host.example.test&port=6432&user=effective_user"
+        "&password=query%40password&dbname=effective_db&hostaddr=192.0.2.25"
+        f"&sslmode=verify-full&sslrootcert={ca}"
+    )
+
+    environment, database = postgres_environment(dsn)
+
+    assert database == "effective_db"
+    assert environment["PGHOST"] == "effective-host.example.test"
+    assert environment["PGPORT"] == "6432"
+    assert environment["PGUSER"] == "effective_user"
+    assert environment["PGPASSWORD"] == "query@password"
+    assert environment["PGDATABASE"] == "effective_db"
+    assert environment["PGHOSTADDR"] == "192.0.2.25"
+    assert environment["PGSSLMODE"] == "verify-full"
+    assert environment["PGSSLROOTCERT"] == str(ca.resolve())
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "user=web&user=worker",
+        "host=one.example.test&host=two.example.test",
+        "port=5432&port=6432",
+        "dbname=one&dbname=two",
+    ],
+)
+def test_postgres_backup_dsn_rejects_duplicate_libpq_target_parameters(
+    tmp_path, query
+):
+    ca = tmp_path / "ca.crt"
+    ca.write_text("synthetic CA", encoding="ascii")
+    dsn = (
+        "postgresql://backup_admin@authority-host.example.test/authority_db"
+        f"?{query}&sslmode=verify-full&sslrootcert={ca}"
+    )
+    with pytest.raises(BackupError, match="must not repeat"):
+        postgres_environment(dsn)
+
+
+def test_postgres_backup_dsn_rejects_invalid_query_port(tmp_path):
+    ca = tmp_path / "ca.crt"
+    ca.write_text("synthetic CA", encoding="ascii")
+    dsn = (
+        "postgresql://backup_admin@db.example.test/bankpropensity"
+        f"?port=not-a-port&sslmode=verify-full&sslrootcert={ca}"
+    )
+    with pytest.raises(BackupError, match="port must be an integer"):
+        postgres_environment(dsn)
