@@ -107,6 +107,96 @@ def _wait_for_terminal_job(page, *, timeout_ms: int = 300_000) -> str:
     return status
 
 
+def _assert_form_accessibility(page, selector: str, phase: str) -> None:
+    """Require visible form controls to expose programmatic accessible names."""
+    form = page.locator(selector)
+    form.wait_for()
+    result = form.evaluate(
+        """form => {
+          const controls = Array.from(
+            form.querySelectorAll("input:not([type=hidden]), select, textarea, button")
+          ).filter(element => element.getClientRects().length > 0);
+          const missing = [];
+          for (const element of controls) {
+            const aria = element.getAttribute("aria-label") || "";
+            const labelledBy = (element.getAttribute("aria-labelledby") || "")
+              .split(/\\s+/)
+              .map(id => document.getElementById(id)?.innerText || "")
+              .join(" ")
+              .trim();
+            const labels = Array.from(element.labels || [])
+              .map(label => label.innerText || "")
+              .join(" ")
+              .trim();
+            const content = element.tagName === "BUTTON"
+              ? (element.innerText || element.textContent || "").trim()
+              : "";
+            const name = aria || labelledBy || labels
+              || element.getAttribute("placeholder")
+              || element.getAttribute("title")
+              || content
+              || element.value
+              || "";
+            if (!String(name).trim()) {
+              missing.push({
+                tag: element.tagName.toLowerCase(),
+                type: element.getAttribute("type") || "",
+                id: element.id,
+                name: element.getAttribute("name") || ""
+              });
+            }
+          }
+          return {
+            language: document.documentElement.getAttribute("lang"),
+            mainLandmark: Boolean(document.querySelector("main#main-content")),
+            missing
+          };
+        }"""
+    )
+    if not result["language"] or not result["mainLandmark"]:
+        raise AssertionError(
+            f"{phase} is missing its document language or main landmark."
+        )
+    if result["missing"]:
+        raise AssertionError(
+            f"{phase} has unnamed visible controls: {result['missing']}."
+        )
+
+
+def _assert_no_horizontal_overflow(page, phase: str) -> None:
+    """Check narrow mobile and zoom-equivalent CSS viewports for page overflow."""
+    original_width = page.evaluate("() => window.innerWidth")
+    for width in (320, 640):
+        page.set_viewport_size({"width": width, "height": 900})
+        page.wait_for_timeout(50)
+        dimensions = page.evaluate(
+            "() => ({client: document.documentElement.clientWidth, "
+            "scroll: document.documentElement.scrollWidth})"
+        )
+        if dimensions["scroll"] > dimensions["client"] + 1:
+            raise AssertionError(
+                f"{phase} overflows horizontally at {width}px: {dimensions}."
+            )
+    page.set_viewport_size({"width": max(1280, original_width), "height": 900})
+
+
+def _exercise_offline_job_poll_recovery(page) -> None:
+    """Drop browser connectivity during job polling and verify clean reconnection."""
+    page.context.set_offline(True)
+    try:
+        page.locator("#job-result-area [data-poll-error]").wait_for(
+            state="visible",
+            timeout=12_000,
+        )
+    finally:
+        page.context.set_offline(False)
+    _wait_for_terminal_job(page)
+    if page.locator("#job-result-area [data-poll-error]").count():
+        raise AssertionError(
+            "The recovered job page retained a stale transient polling warning."
+        )
+
+
 def main() -> int:
     base_url = sys.argv[1].rstrip("/") if len(sys.argv) > 1 else "http://127.0.0.1:8001"
     instance = Path(
@@ -154,6 +244,7 @@ def main() -> int:
         page.wait_for_url(re.compile(r"/datasets/[a-f0-9]{32}$"), timeout=60_000)
         dataset_id = page.url.rstrip("/").split("/")[-1]
         page.get_by_role("heading", name="browser-ml-training.csv").wait_for()
+        _assert_form_accessibility(page, "#training-form", "Training form")
         page.locator("#training-form").wait_for()
 
         page.locator("#target-column").select_option("subscribed")
@@ -176,7 +267,7 @@ def main() -> int:
         page.get_by_role("button", name=re.compile("Queue training job")).click()
         page.wait_for_url(re.compile(r"/jobs/[a-f0-9-]+$"), timeout=20_000)
         train_job_id = page.url.rstrip("/").split("/")[-1]
-        _wait_for_terminal_job(page)
+        _exercise_offline_job_poll_recovery(page)
 
         model_link = page.get_by_role("link", name=re.compile("View trained model"))
         model_link.wait_for()
@@ -188,6 +279,8 @@ def main() -> int:
 
         # Single-record prediction runs through the authenticated browser form.
         page.goto(f"{base_url}/models/{model_id}/predict", wait_until="networkidle")
+        _assert_form_accessibility(page, "#predict-form", "Single-record prediction form")
+        _assert_no_horizontal_overflow(page, "Single-record prediction page")
         with page.expect_response(
             lambda response: (
                 response.request.method == "POST"
@@ -219,6 +312,10 @@ def main() -> int:
 
         # Batch scoring is queued and executed by the real worker process.
         page.goto(f"{base_url}/models/{model_id}/batch-score", wait_until="networkidle")
+        _assert_form_accessibility(
+            page, "form[enctype='multipart/form-data']", "Batch scoring form"
+        )
+        _assert_no_horizontal_overflow(page, "Batch scoring page")
         page.locator("#batch-file").set_input_files(
             {
                 "name": "browser-ml-batch.csv",
