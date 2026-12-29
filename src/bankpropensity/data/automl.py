@@ -130,6 +130,23 @@ def _leakage_suspects(frame: pd.DataFrame, target_column: str) -> list[dict[str,
             continue
 
         normalized = _normalise_name(name)
+        if is_secondary_outcome_candidate(frame, name, target_column):
+            suspects.append(
+                {
+                    "column": name,
+                    "severity": "warning",
+                    "category": "secondary_outcome",
+                    "reason": (
+                        "This field looks like a separate classification outcome or label. "
+                        "It is excluded by default because it may not be available when new "
+                        "records are scored; select it explicitly only after checking "
+                        "prediction-time availability."
+                    ),
+                    "auto_exclude": True,
+                }
+            )
+            continue
+
         if (
             normalized in _POST_EVENT_FIELDS
             or _POST_EVENT_PATTERN.search(normalized)
@@ -193,6 +210,43 @@ def _leakage_suspects(frame: pd.DataFrame, target_column: str) -> list[dict[str,
             )
 
     return suspects[:12]
+
+
+def is_secondary_outcome_candidate(
+    frame: pd.DataFrame,
+    column_name: str,
+    target_column: str | None = None,
+) -> bool:
+    """Identify a separate, plausible label field that should not default to a predictor.
+
+    Names are only a conservative first gate. The observed values must also form a
+    reasonably supported classification target. Continuous business measures such as
+    revenue and sales are not classified as secondary labels by this helper.
+    """
+    name = str(column_name)
+    if name not in frame.columns or name == target_column:
+        return False
+
+    binary_name_score = _target_name_score(name, "binary_classification")
+    multiclass_name_score = _target_name_score(name, "multiclass_classification")
+    if (
+        binary_name_score <= 0
+        and multiclass_name_score <= 0
+        and not is_explicit_target_field_name(name)
+    ):
+        return False
+
+    labels = frame[name].astype("string").str.strip()
+    labels = labels.loc[frame[name].notna() & labels.notna() & labels.ne("")]
+    counts = labels.value_counts()
+    class_count = len(counts)
+    if class_count == 2:
+        return int(counts.min()) >= 10
+    if multiclass_name_score > 0 and 3 <= class_count <= 12:
+        return int(counts.min()) >= 10
+    if is_explicit_target_field_name(name) and 2 <= class_count <= 12:
+        return int(counts.min()) >= 10
+    return False
 
 
 def _numeric_values(series: pd.Series) -> pd.Series:
