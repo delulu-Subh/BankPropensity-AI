@@ -7,6 +7,8 @@ from __future__ import annotations
 import json
 import pathlib
 import uuid
+
+import pytest
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 
@@ -263,3 +265,44 @@ def test_concurrent_workers_never_claim_the_same_job(tmp_path):
             "SELECT COUNT(*) FROM job_outbox WHERE organization_id = ? AND status = 'dispatched'",
             (org["id"],),
         ) == worker_count
+
+
+
+def test_enqueue_job_rolls_back_job_outbox_and_idempotency_on_audit_failure(
+    tmp_path, monkeypatch
+):
+    """A failed audit write must roll back every row from the enqueue transaction."""
+    import bankpropensity.jobs as jobs_module
+
+    _app, db, organization, user, dataset_id = _workspace(tmp_path)
+
+    def fail_audit_write(*_args, **_kwargs):
+        raise RuntimeError("simulated audit storage failure")
+
+    monkeypatch.setattr(jobs_module, "record_audit_event", fail_audit_write)
+
+    with pytest.raises(RuntimeError, match="simulated audit storage failure"):
+        enqueue_job(
+            db,
+            organization_id=organization["id"],
+            requested_by=user["id"],
+            kind="train",
+            dataset_id=dataset_id,
+            payload={"target_column": "subscribed"},
+            idempotency_key="rollback-audit-failure-001",
+        )
+
+    with db.transaction(org_id=organization["id"], user_id=user["id"]) as session:
+        assert session.scalar(
+            "SELECT COUNT(*) FROM jobs WHERE organization_id = ?",
+            (organization["id"],),
+        ) == 0
+        assert session.scalar(
+            "SELECT COUNT(*) FROM job_outbox WHERE organization_id = ?",
+            (organization["id"],),
+        ) == 0
+        assert session.scalar(
+            "SELECT COUNT(*) FROM idempotency_keys "
+            "WHERE organization_id = ? AND idempotency_key = ?",
+            (organization["id"], "rollback-audit-failure-001"),
+        ) == 0
