@@ -2,6 +2,12 @@
 
 ## 2.3.30 — 2026-12-29 · Enterprise STLC and production Compose hardening
 
+- Verify decoded PostgreSQL login identities, not only DSN string inequality, in the Compose release contract.
+- Add adversarial tests for cross-tenant model/job/export/API IDs, concurrent idempotency replays and simultaneous worker claims.
+- Add AES-GCM encrypted PostgreSQL + artifact backup/restore tooling with SHA-256 manifests, TLS-verified libpq settings, S3 KMS upload and safe archive extraction.
+- Expand CI browser coverage to Chromium, Firefox and WebKit; correct the Pillow advisory note to match the upstream no-patched-version status.
+- Add an authenticated k6 baseline for dashboard, list and API read workloads.
+
 - Supply the mandatory AES-GCM storage-encryption key to both production Compose web and worker services.
 - Align web and worker heartbeat files with the shared persistent artifact volume.
 - Add a resolved Docker Compose contract validator and regression tests for shared secrets, distinct web/worker PostgreSQL roles and shared artifact/heartbeat storage.
