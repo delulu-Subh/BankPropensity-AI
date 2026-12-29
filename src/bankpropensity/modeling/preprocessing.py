@@ -129,7 +129,7 @@ def normalize_input_features(
                 normalized[column]
                 .astype("string")
                 .str.strip()
-                .str.replace(r"^[£$€₹]\\s*", "", regex=True)
+                .str.replace(r"^[£$€₹]\s*", "", regex=True)
                 .str.replace(",", "", regex=False)
                 .str.replace("%", "", regex=False)
             )
