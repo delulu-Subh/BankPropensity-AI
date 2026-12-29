@@ -12,6 +12,12 @@
   <p>{{ metadata.filename }} · {{ bundle.get('task_type', 'binary_classification')|replace('_', ' ')|title }} · target <b>{{ metadata.target_column }}</b>{% if bundle.get('task_type', 'binary_classification') == 'binary_classification' %} · positive class <b>{{ metadata.positive_label }}</b>{% endif %}</p>
 </div>
 {% set model_task = bundle.get('task_type', 'binary_classification') %}
+{% if bundle.get('target_rows_dropped', 0)|int > 0 %}
+<section class="notice" aria-label="Target coverage summary">
+  <b>Rows without a usable target were excluded</b>
+  <p>{{ bundle.target_rows_dropped|int }} of {{ bundle.row_count|int }} uploaded rows had a missing, blank or invalid target and were not used for training or evaluation. The model was trained on {{ bundle.get('target_rows_used', bundle.row_count)|int }} labelled rows.</p>
+</section>
+{% endif %}
 {% if model_task == 'binary_classification' %}
 <section class="champion-card">
   <div><span class="pill light">VALIDATION-SELECTED CHAMPION · HMAC VERIFIED</span><h2>{{ bundle.champion_name }}</h2><p>Selected using validation ROC-AUC. Test data was held out strictly for final evaluation.</p><small>Validation: {{ bundle.split.method|replace('_', ' ')|title }} · threshold objective: {{ bundle.get('threshold_objective', 'f1')|replace('_', ' ')|upper }}</small></div>
