@@ -199,9 +199,11 @@ def build_automl_assessment(
     for item in binary_targets:
         name = str(item["name"])
         minority_pct = float(item.get("minority_pct", 0.0))
+        target_rows = int(item.get("rows_with_target", len(frame)))
+        missing_target_rows = int(item.get("rows_without_target", len(frame) - target_rows))
         name_score = _target_name_score(name, "binary_classification")
         balance_score = 8 if 1.0 <= minority_pct <= 40.0 else 0
-        sample_score = 5 if len(frame) >= 500 else 0
+        sample_score = 5 if target_rows >= 500 else 0
         score = min(99, 45 + name_score + balance_score + sample_score)
         candidate = {
             "name": name,
@@ -217,9 +219,19 @@ def build_automl_assessment(
             "class_count": 2,
             "classes": [str(label) for label in item.get("classes", [])],
             "minority_pct": minority_pct,
+            "rows_with_target": target_rows,
+            "rows_without_target": missing_target_rows,
+            "target_coverage_pct": float(
+                item.get("target_coverage_pct", 100.0)
+            ),
             "reason": (
-                f"Two complete classes detected; the smaller class represents "
-                f"{minority_pct:.2f}% of records."
+                f"Two classes detected across {target_rows:,} labelled rows; "
+                f"the smaller class represents {minority_pct:.2f}% of labelled records."
+                + (
+                    f" {missing_target_rows:,} rows with missing/blank targets will be omitted."
+                    if missing_target_rows
+                    else ""
+                )
             ),
         }
         candidates.append(candidate)
@@ -231,19 +243,18 @@ def build_automl_assessment(
         if name not in frame.columns:
             continue
         series = frame[name]
-        if (
-            item.get("sensitive")
-            or item.get("identifier_like")
-            or item.get("date_like")
-            or float(item.get("missing_pct", 100.0)) > 5.0
-        ):
+        if item.get("sensitive") or item.get("date_like"):
             continue
 
-        counts = series.value_counts(dropna=True)
+        labels = series.astype("string").str.strip()
+        valid_labels = labels.loc[series.notna() & labels.notna() & labels.ne("")]
+        counts = valid_labels.value_counts()
         unique_count = int(len(counts))
+        target_rows = int(len(valid_labels))
+        missing_target_rows = int(len(frame) - target_rows)
         if 3 <= unique_count <= 12 and int(counts.min()) >= 10:
             name_score = _target_name_score(name, "multiclass_classification")
-            score = 35 + name_score + (5 if len(frame) >= 500 else 0)
+            score = 35 + name_score + (5 if target_rows >= 500 else 0)
             candidate = {
                 "name": name,
                 "task_type": "multiclass_classification",
@@ -255,39 +266,86 @@ def build_automl_assessment(
                 ),
                 "class_count": unique_count,
                 "classes": sorted(str(label) for label in counts.index.tolist()),
-                "minority_pct": round(100.0 * int(counts.min()) / len(series), 2),
+                "minority_pct": round(100.0 * int(counts.min()) / target_rows, 2),
+                "rows_with_target": target_rows,
+                "rows_without_target": missing_target_rows,
+                "target_coverage_pct": round(
+                    100.0 * target_rows / max(1, len(frame)), 2
+                ),
                 "reason": (
-                    f"{unique_count} complete classes detected with at least "
-                    f"{int(counts.min())} records in the smallest class."
+                    f"{unique_count} classes detected across {target_rows:,} labelled rows; "
+                    f"the smallest class has {int(counts.min())} records."
+                    + (
+                        f" {missing_target_rows:,} rows with missing/blank targets will be omitted."
+                        if missing_target_rows
+                        else ""
+                    )
                 ),
             }
             candidates.append(candidate)
             multiclass_candidates.append(candidate)
 
-        if pd.api.types.is_numeric_dtype(series.dtype) and unique_count >= 10:
+        # Numeric outcomes can arrive as XLSX/CSV strings. Permit them when at least
+        # 95% of non-empty values parse as finite numbers and enough observations remain.
+        raw_present = series.notna()
+        if pd.api.types.is_string_dtype(series.dtype) or pd.api.types.is_object_dtype(
+            series.dtype
+        ):
+            raw_text = series.astype("string").str.strip()
+            raw_present = raw_present & raw_text.notna() & raw_text.ne("")
+        numeric = pd.to_numeric(series, errors="coerce").replace(
+            [np.inf, -np.inf], np.nan
+        )
+        valid_numeric = numeric.loc[numeric.notna()]
+        numeric_share = (
+            float(len(valid_numeric) / max(1, int(raw_present.sum())))
+            if int(raw_present.sum())
+            else 0.0
+        )
+        numeric_target = pd.api.types.is_numeric_dtype(series.dtype) or numeric_share >= 0.95
+        unique_numeric = int(valid_numeric.nunique(dropna=True))
+        if numeric_target and len(valid_numeric) >= 30 and unique_numeric >= 10:
             name_score = _target_name_score(name, "regression")
+            # A business-outcome name can legitimately be a continuous measure even
+            # when its values look sequential; generic numeric IDs remain suppressed.
+            if item.get("identifier_like") and not name_score:
+                continue
+            score = (
+                min(99, 35 + name_score + (5 if len(valid_numeric) >= 500 else 0))
+                if name_score
+                else 20
+            )
             candidate = {
                 "name": name,
                 "task_type": "regression",
                 "task_label": "Regression",
                 "supported": True,
-                "score": (
-                    min(99, 35 + name_score + (5 if len(frame) >= 500 else 0))
-                    if name_score
-                    else 20
-                ),
+                "score": score,
                 "confidence": "medium" if name_score >= 22 else "low",
                 "manual_only": not bool(name_score),
                 "class_count": None,
                 "classes": [],
                 "minority_pct": None,
+                "rows_with_target": int(len(valid_numeric)),
+                "rows_without_target": int(len(frame) - len(valid_numeric)),
+                "target_coverage_pct": round(
+                    100.0 * len(valid_numeric) / max(1, len(frame)), 2
+                ),
+                "numeric_parse_pct": round(numeric_share * 100.0, 2),
                 "reason": (
-                    f"Numeric field with {unique_count:,} distinct values; "
+                    f"Numeric outcome with {unique_numeric:,} distinct finite values across "
+                    f"{len(valid_numeric):,} usable rows; "
                     + (
                         "its name suggests a continuous outcome."
                         if name_score
-                        else "it may be a continuous outcome, but its name is ambiguous. "
-                        "Select it only when it is the value you intend to predict."
+                        else "its name is ambiguous, so select it only if it is the value "
+                        "you intend to predict."
+                    )
+                    + (
+                        f" {len(frame) - len(valid_numeric):,} missing or non-numeric target "
+                        "rows will be omitted."
+                        if len(valid_numeric) < len(frame)
+                        else ""
                     )
                 ),
             }
