@@ -276,10 +276,8 @@ def test_analysis_plan_recommends_forecasting_for_sufficient_date_and_numeric_hi
 
     assert workflows["forecast"]["status"] == "recommended"
     assert "aggregated periods" in workflows["forecast"]["reason"]
-    assert profile["analysis_plan"]["recommended_workflow"] in {
-        "forecast",
-        "clustering",
-    }
+    assert profile["analysis_plan"]["requires_user_confirmation"] is True
+    assert profile["analysis_plan"]["execution_is_automatic"] is False
 
 
 def test_analysis_plan_marks_small_constant_datasets_unavailable():
