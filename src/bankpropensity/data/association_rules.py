@@ -7,9 +7,9 @@ never returned or persisted in profile metadata.
 
 from __future__ import annotations
 
-from collections import Counter
 import itertools
 import math
+from collections import Counter
 from typing import Any
 
 import numpy as np
