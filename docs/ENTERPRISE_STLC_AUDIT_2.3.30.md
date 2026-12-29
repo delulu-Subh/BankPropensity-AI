@@ -231,7 +231,9 @@ The Compose checker verifies same signing/encryption secrets, distinct web/worke
 - [ ] Configure the S3 bucket, KMS, versioning, retention/Object Lock and IAM policy; execute scripts/backup_production.py with services quiesced.
 - [ ] Restore with scripts/restore_production.py into a separate empty PostgreSQL cluster/instance; verify application UID/GID 10001 can read artifacts, models/files/keys and role/ACLs, then record RPO/RTO and checksums.
 - [ ] Run authenticated load and worker-chaos tests in staging.
-- [ ] Extend PostgreSQL's nine-table web-role RLS visibility and worker role tests with per-table UPDATE/DELETE negatives and worker cross-tenant access attempts. CI now verifies per-table visibility, FORCE RLS and six cross-tenant insert denials.
+- [x] Extend PostgreSQL web-role RLS checks: CI now verifies visibility and FORCE RLS across all nine tenant tables, six cross-tenant insert denials, and cross-tenant UPDATE/DELETE zero-row or privilege-denied outcomes across all nine tables.
+- [x] Add worker-role tenant-scoped read checks across six worker-readable tables and cross-tenant job UPDATE/idempotency DELETE probes; worker identity-table/global-maintenance privileges are also denied.
+- [ ] Extend the worker mutation matrix to every tenant-owned table and add commit-disconnect/crash-injection tests.
 - [ ] Complete accessibility, responsive mobile and slow/offline network checks.
 
 ### Major improvements
