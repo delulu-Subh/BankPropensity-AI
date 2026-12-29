@@ -1,0 +1,243 @@
+# Enterprise STLC & Application Security Audit — BankPropensity AI 2.3.30
+
+Reviewed baseline: public main commit 13df9b9721a0f08641a9baeb92cc1d1831ceb94d (v2.3.29).
+Review branch: qa/enterprise-stlc-2.3.30.
+Stack: Python 3.10–3.12, Flask/Jinja, HTML/CSS/JavaScript, Pandas, NumPy, SciPy, scikit-learn, Joblib, SQLite/PostgreSQL, Redis/Valkey, ReportLab, openpyxl, Gunicorn, Docker/Compose, GitHub Actions, pytest, Ruff and Playwright Chromium.
+
+**Audit decision: NOT APPROVED for production release** until the open P1 infrastructure/recovery gates are closed and the fixed Compose contract passes CI.
+
+This is a source-code, CI-configuration and deployment-specification audit. It is not a third-party penetration test, live DAST scan, production backup restore or measured capacity test. Findings distinguish observed defects from limitations and unexecuted scenarios.
+
+## Executive release status
+
+| Severity | Count | Decision |
+|---|---:|---|
+| P0 — Catastrophic confirmed exploit | 0 | No P0 was proven by this source review. |
+| P1 — Critical release blocker | 4 | Two Compose wiring defects are corrected on this branch; durable production storage and recovery remain open. |
+| P2 — Major | 6 | Requires remediation or explicitly accepted release exception. |
+
+### P1 findings
+
+| ID | Finding | Evidence | Status |
+|---|---|---|---|
+| DEP-001 | Production Compose omitted the mandatory storage-encryption key from both web and worker environments. Both processes require it in production; startup would fail rather than run without encrypted storage. | docker-compose.yml; web.create_app; worker.build_worker_dependencies | Fixed on this branch; resolved-config contract test added. |
+| DEP-002 | Compose worker used /tmp/bp-worker-heartbeat while web readiness checks the web-configured heartbeat under BANKPROPENSITY_INSTANCE. The worker's own healthcheck could pass while web readiness returned 503. | docker-compose.yml; worker_health.heartbeat_path; web.readiness | Fixed on this branch; both services now use the same path and named volume. |
+| OPS-001 | Render Free uses SQLite and an ephemeral filesystem with guest access and in-memory rate limiting. It is a demonstration environment, not durable production hosting. | render.yaml; deploy/render_free_demo.sh; README.md; Render service configuration | Open. Do not process real customer data or approve production release on this service. |
+| OPS-002 | No verified encrypted off-site backup, restore drill, RPO/RTO evidence or object-storage durability contract was found. Local filesystem storage is explicitly single-node. | storage.py; DEPLOYMENT.md; docker-compose.yml | Open. A restore must be evidenced before production approval. |
+
+## Phase 1 — Functional flows and edge-case matrix
+
+### User journeys and state transitions
+
+Primary lifecycle: anonymous → login or local guest → authenticated organization context → upload → profile → automatic workflow planning → queued job/outbox → worker claim → running/heartbeat → succeeded/failed/cancelled → score/report/export → deleting → deleted.
+
+The application also supports target-free clustering/anomaly analysis and forecasting. Training, analysis, export and deletion cross the database/filesystem boundary and must be tested as cross-resource transactions, not merely HTTP responses.
+
+| ID | Flow / state transition | Positive path | Negative path | Boundary, race and edge cases |
+|---|---|---|---|---|
+| F-01 | Login/session | Valid account, active membership, correct password | Invalid password, unknown email, disabled user, revoked session | 12-character minimum, long password, Unicode, repeated attempts, concurrent logout, old cookie replay |
+| F-02 | Logout/revocation | Logout clears cookie and increments session version | DB failure must not claim logout succeeded | Two concurrent logout requests; replay prior cookie; audit write failure after revocation |
+| F-03 | Authorization/RBAC | Owner/admin/analyst/viewer use allowed actions | Direct POST/API attempt by insufficient role | Every route by role, not just hidden UI controls; role change during active session |
+| F-04 | Tenant isolation | User reads resources inside active organization | Replay another tenant's dataset/model/job/export ID | Route, query, form and JSON IDs; encoded traversal and SQL metacharacters |
+| F-05 | CSV upload | Valid UTF-8 CSV with valid header and rows | Missing file, unsupported extension, invalid UTF-8, ragged rows | 0-byte, header-only, 50,000/50,001 rows, 200/201 columns, 4,096/4,097 chars, duplicate trimmed headers |
+| F-06 | XLSX upload | Valid workbook and selected sheet | Corrupt ZIP, invalid workbook, absent sheet | ZIP bomb ratio, 10,000/10,001 entries, expanded bytes around 128 MiB, macros/external links, formulas, hidden sheets |
+| F-07 | Dataset profiling | Numeric, categorical, boolean, date and text fields | Unsupported or malformed structure | All-null, one-row, constant columns, high cardinality, duplicate rows, leading-zero identifiers, locale-specific numbers |
+| F-08 | Automatic analysis planner | Supported classification/regression/forecast/unsupervised jobs queued | Ambiguous target/date/measure requires review | No target, multiple targets, one-class outcome, rare class, missing values, double-submit, partial job enqueue |
+| F-09 | Supervised training | Binary, multiclass or regression completes and persists metrics | Invalid target, unsupported task, forbidden role, resource failure | Small sample, one-class fold, extreme imbalance, target leakage, infinity, timezone/DST split, worker kill |
+| F-10 | Target-free analysis | Valid clustering/anomaly analysis | Too few rows/features, sensitive-only feature set | High-cardinality categories, duplicate vectors, all-constant features, extreme outliers, repeatability |
+| F-11 | Forecasting | Valid date/time series and measure | Ambiguous axis/aggregation or insufficient history | Duplicate periods, irregular gaps, DST forward/backward, multiple time zones, 24-period horizon cap |
+| F-12 | Single prediction | Schema-compatible scalar JSON | Unknown field, wrong type, malformed JSON | 64 KiB cap, depth 24, 5,000 nodes, 4,096-char string, duplicate JSON key, NaN/Infinity, invalid Unicode |
+| F-13 | Batch scoring | Valid CSV/XLSX matching training schema | Missing/invalid file or forbidden role | Empty file, missing/extra columns, row cap, duplicated request, interruption during staging |
+| F-14 | Job lifecycle | queued → running → terminal with progress | Unknown job, unauthorized cancel, exhausted retries | Two workers claim simultaneously, stale lease, heartbeat lost, retry after crash, cancel/complete race |
+| F-15 | Dataset/model deletion | deleting → storage cleanup → deleted | Active jobs reject deletion; storage failure leaves hidden deleting state | Double-click, simultaneous score/delete, crash after DB state change, missing file, orphaned exports |
+| F-16 | Reports/exports | Tenant-owned PDF/XLSX/CSV download | Cross-tenant or unknown export ID | Tampered extension/name, symlink artifact, deleted model, storage key rotation, interrupted response |
+| F-17 | Audit/metrics | Owner/admin audit; token/admin metrics | Anonymous/viewer access rejected | Long query, large audit volume, malicious metadata, secrets in nested values, forged bearer token |
+| F-18 | Health/readiness | Liveness and dependency checks healthy | DB/Redis/storage/worker failure returns unavailable | Cold start, worker idle, long fit, missing/stale heartbeat, shared-volume permission failure |
+| F-19 | Guest workspace | Guest uses bounded demo workspace | PostgreSQL guest mode denied; creation budget exceeded | Cookie clearing, same IP, concurrent expiry/activity refresh, queued jobs during expiry |
+| F-20 | Deployment/startup | Web and worker use distinct restricted roles and shared files | Missing TLS CA, weak role, missing secret or wrong backend stops startup | Wrong hostname cert, expired CA, pool exhaustion, deployment restart, key mismatch |
+
+### Five highest-risk executable regression tests already present
+
+These are real pytest tests, not pseudocode:
+
+| Risk | Test function | File |
+|---|---|---|
+| Cross-tenant IDOR for dataset read/report/delete/train | test_cross_tenant_dataset_idor_is_not_found_for_read_mutate_and_report | tests/test_release_gate_additions.py |
+| Viewer bypass by direct POST | test_viewer_cannot_upload_train_or_delete_even_with_known_dataset_id | Same |
+| CSRF enforcement and token rotation | test_csrf_is_required_for_login_and_mutations_and_rotates_after_login | Same |
+| Hostile CSV ingestion | test_csv_parser_rejects_ragged_duplicate_empty_and_oversized_cells | Same |
+| Idempotency replay/conflict and malicious prediction JSON | test_idempotency_and_prediction_contract_reject_replay_conflict_and_malicious_json | Same |
+
+Run from repository root:
+
+    python -m pip install -e ".[dev]"
+    python -m pytest -q tests/test_release_gate_additions.py tests/test_security_remediation.py tests/test_runtime_hardening.py
+    python -m pytest -q tests/test_deployment_contracts.py
+    python -m ruff check src tests scripts
+
+The new deployment-contract suite rejects the two previous Compose defects, shared web/worker DB login and non-shared artifact volume.
+
+## Phase 2 — OWASP Top 10 security audit
+
+| Category | Source assessment | Exploit-oriented verification | Severity / disposition |
+|---|---|---|---|
+| A01 Broken Access Control | Resource lookups are organization-scoped; server-side role permissions and PostgreSQL forced RLS are implemented. | Create Tenant A resources, authenticate as Tenant B and replay IDs across detail/report/delete/train/predict/job/cancel/export/API routes. Assert 404/403 and unchanged Tenant A rows. | P1 test breadth remains open; dataset IDOR and viewer checks exist. |
+| A02 Cryptographic Failures | Passwords use scrypt; storage uses AES-GCM; model manifests are signed; production PostgreSQL uses verify-full TLS and Redis uses rediss certificate/hostname checks. | Wrong encryption key, wrong CA, hostname mismatch, modified ciphertext, altered manifest, key loss and restore. | P1 Compose key omission fixed on branch; key rotation/backup recovery open. |
+| A03 Injection | SQL values are parameterized; CSV/XLSX readers bound structure and size; Jinja autoescaping and restrictive CSP are configured. | SQLi strings in IDs/sort/pagination/upload values; stored/reflected XSS in filenames/labels; CSV formula payloads; workbook formula payloads; unsafe shell invocation. | No confirmed injection vulnerability in inspected paths; automated payload coverage incomplete. |
+| A04 Insecure Design | Ambiguous targets/forecast aggregation require review; guest creation and uploads have budgets; job queue uses idempotency/outbox. | Conflicting targets, ambiguous measure aggregation, unsupported modalities, target leakage and mass assignment of organization/user IDs. | P2: define formal ML governance, data retention and human review policy. |
+| A05 Security Misconfiguration | Security headers, secure cookies, HSTS, trusted-proxy hop configuration and production fail-closed startup exist. | Resolve Compose config; remove required keys; substitute heartbeat path; set wrong proxy count; boot with weak roles. | P1 DEP-001/002 fixed in branch; CI contract added. |
+| A06 Vulnerable Components | CI audits production dependencies. SECURITY.md documents a temporary Pillow 13.0.0 exception for CVE-2026-137940. | Audit exact resolved production tree; confirm reachability after dependency changes; fail when a patched release is available but ignored version remains. | P2: documented exception is not a patched dependency. Reassess if image processing is introduced. |
+| A07 Identification & Authentication | Password minimum 12; login limits 10/min and 40/hour; production cookie is secure; login rotates session/CSRF token; session version checked per request. | Brute force by account/IP; unknown-user timing; fixation; old session replay after password change/logout; cookie flags; malformed next URL. | No JWT used; JWT-specific flaws do not apply. P2: enterprise SSO/MFA and recovery flows are not in scope. |
+| A08 Software & Data Integrity | Model files are integrity-checked before joblib deserialization; job and outbox share a transaction; migrations use checksums. | Tamper model bytes/manifest/tenant ID; replay upload/job; alter applied migration; fail between artifact publish and DB commit. | P2: systematic crash-injection coverage remains open. |
+| A09 Logging & Monitoring | Request IDs, structured logs, audit events, metrics and recursive secret redaction exist. | Inject fake secrets in nested values and tracebacks; verify no password, token, DSN or customer row is logged. Test alert delivery and audit retention. | P2: SIEM retention, alert routing and incident drills not evidenced. |
+| A10 SSRF | No user-supplied URL-fetching workflow or outbound webhook/API integration was found in reviewed routes. | Add tests for import URL fields, report image fetches and future webhooks; enforce egress policy if introduced. | No current SSRF entry point identified; re-audit if outbound fetch is added. |
+
+### Specific authorization and input probes
+
+| Probe | Expected safe result |
+|---|---|
+| GET dataset belonging to Tenant A as Tenant B | 404; no metadata |
+| POST dataset delete as Tenant B | 404; row and file unchanged |
+| POST train as viewer | 403 |
+| Mutating route without CSRF | 400 |
+| Replay pre-login CSRF token after login | Rejected; token rotated |
+| Replay old cookie after revocation | Session invalid |
+| Prediction JSON with duplicate keys, NaN, unknown feature or nesting | Validation response; never 500 |
+| Resource ID with SQL metacharacters or path traversal | 404; query scope unchanged |
+| Credentialed DSN in worker exception | Password absent from structured logs |
+| Tampered joblib/manifest | Integrity check fails before deserialization |
+
+### Authentication/session specifics
+
+- There is no JWT implementation in the reviewed application; JWT algorithm/claims checks do not apply.
+- Current auth is a signed Flask session with database revalidation. Test expiry, signing-key rotation, password-change invalidation and session-version revocation.
+- Login is rate-limited, but production abuse tests must use Redis; process-local memory limits do not coordinate across replicas.
+- Password reset, MFA, OIDC/SAML SSO and self-service provisioning are not present in the reviewed route set. Treat these as enterprise identity requirements, not implemented controls.
+
+## Phase 3 — API, database and integration resilience
+
+Routes/API surfaces include login/logout; dataset upload/detail/delete/report; train/forecast/unsupervised; model predict/batch-score/report/delete; job detail/cancel; exports; audit; health/readiness/metrics; and API v1 jobs/datasets/models.
+
+| Scenario | Required contract |
+|---|---|
+| Missing/invalid JSON or form field | 400 with client-safe error; no traceback |
+| Unauthenticated JSON API | 401 JSON authentication_required, not login HTML |
+| Authenticated but forbidden role | 403; denial audit where applicable |
+| Cross-tenant/unknown ID | 404 to avoid confirming resource existence |
+| Unsupported method | 405 |
+| Oversized upload | 413 |
+| Rate limit reached | 429 and retry guidance |
+| PostgreSQL/Redis unavailable | 503, not false success |
+| Unexpected exception | Generic 500 body; detailed server log redacted |
+| Pagination boundary | first/last/zero/negative/non-integer values safely bounded |
+| Schema drift | Stable API keys/types; no raw internal payload leak |
+
+### Database integrity and concurrency
+
+The database layer opens transactions, sets transaction-local PostgreSQL tenant/user context, uses RLS, rolls back on exceptions and bounds PostgreSQL pool size/timeouts. Jobs use a transactional outbox, idempotency fingerprint and worker lease/heartbeat.
+
+Required additional adversarial tests:
+
+1. Fail after metadata write but before audit/outbox write; assert rollback and no partial row.
+2. Simulate disconnect after COMMIT is sent; query DB before deleting filesystem artifact.
+3. Launch 10 workers against 100 queued jobs; prove each job is claimed once, outbox is consistent and no job is stranded.
+4. Replay one idempotency key with same payload, changed target, changed dataset and concurrent requests.
+5. Exhaust the pool and hold a transaction lock; assert bounded wait, clear 503/timeout and no connection leak.
+6. Kill worker during model save/export; verify stale job recovery, signature checks and cleanup.
+7. Test RLS under both actual application logins across every tenant-owned table.
+8. Restore a backup into an empty environment with encryption/signing keys and verify tenant counts, file checksums and model loading.
+
+### Third-party dependency failure handling
+
+No external business API was found in the workflow. The two operational dependencies are PostgreSQL and Redis/Valkey.
+
+| Dependency fault | Injected failure | Expected behavior |
+|---|---|---|
+| PostgreSQL | DNS failure, connect timeout, TLS CA mismatch, wrong hostname, pool exhaustion, disconnect during commit | Fail closed; readiness 503; no false success; uncertain commit reconciled |
+| Redis/Valkey | Connection refused, TLS failure, timeout, malformed reply | Rate-limited routes fail closed with 503 and Retry-After; no silent fallback |
+| Filesystem | Read-only volume, full disk, missing directory, permission denied | No partial succeeded job; artifact/state reconciled |
+| Artifact key | Wrong/lost encryption or signing key | Fail closed; no plaintext fallback; documented recovery |
+| Browser/static assets | Slow/failed JS/CSS | Actionable errors; no silent duplicate submit |
+
+There is no real external API 429 scenario to test until such an API is added.
+
+## Phase 4 — Performance, resilience and chaos plan
+
+Run against isolated staging with synthetic data and dedicated test accounts. Never load-test the public free Render demo or upload customer data. Thresholds below are proposed release gates, not claimed measurements.
+
+| Profile | Workload | Suggested acceptance |
+|---|---|---|
+| Smoke | 1 VU, 5 min; login, workspace, lists and readiness | 0 unexpected 5xx; read p95 <750 ms |
+| Baseline | 10 VUs, 20 min; authenticated reads, 2 MiB CSV uploads, 5 small analysis jobs | Error <1%; list/read p95 <500 ms; small upload/profile p95 <5 s |
+| Spike | 10→50 VUs in 30 sec; hold 5 min | <1% unexpected 5xx; controlled 429/503; recover within 2 min |
+| Stress | 25→50→75→100 VUs in 5-min stages | Find saturation; pre-saturation p95 <2 s; no tenant leakage or duplicate job execution |
+| Soak | 15 VUs, 4 hours; repeated upload/profile/status/export | p95 drift <20%; memory growth <10% after warm-up; no stuck jobs |
+| Worker contention | 10 workers, 100 jobs | One claim per job; all jobs terminal; outbox consistent |
+| Worker chaos | Kill worker during model fit/export | Lease recovers; partial output not downloadable; no invalid artifact loaded |
+| Redis chaos | Stop Redis 60 sec | Fail closed 503; no silent rate-limit bypass |
+| DB chaos | Restart Postgres during enqueue/commit | No false success; rollback or commit reconciliation |
+| Disk pressure | Fill volume to 95% or mount read-only | Controlled failure, no corrupt manifest and no false success |
+
+### Dataset tiers
+
+- Small: 1,000 rows × 20 columns, mixed types.
+- Medium: 10,000 rows × 50 columns, 5% missingness.
+- Upper supported boundary: 50,000 rows × 200 columns, near 20 MiB request cap.
+- Invalid boundary corpus: 50,001 rows, 201 columns, duplicate headers, ragged CSV, 4,097-character cell, malformed UTF-8, corrupt XLSX and ZIP expansion ratio over 100.
+
+### Frontend/browser resiliency
+
+CI currently exercises Chromium upload/profile/delete; this is not cross-browser or accessibility certification.
+
+- Chromium, Firefox and WebKit: login, expiry, upload, job polling, prediction, export and delete.
+- Slow 3G: 400 ms RTT/constrained bandwidth; test upload errors, CSRF expiry and retries.
+- Offline/online: disconnect during upload, training submission and export; reconnect must not double-submit.
+- Accessibility: keyboard-only, focus management, labels, error association, contrast, 200% zoom and screen-reader status.
+- Responsive: 320, 768, 1024 and 1440 px; no hidden critical action or page overflow.
+- Memory: repeat navigation and chart rendering for 2 hours; inspect detached DOM nodes, listeners and retained arrays.
+
+### Performance tooling caveat
+
+performance/k6_readiness_gate.js measures only readiness latency. It is not an authenticated upload/ML benchmark. Do not derive a capacity figure from it.
+
+## Phase 5 — Executable tests and release gate
+
+Commands from repository root:
+
+    python -m pip install -e ".[dev]"
+    python -m ruff check src tests scripts
+    python -m pytest -q tests/test_release_gate_additions.py
+    python -m pytest -q tests/test_deployment_contracts.py
+    python -m pytest -q
+
+For live PostgreSQL tenant/RLS tests, install prod extras and set isolated admin/web/worker DSNs before running tests/test_postgres_ci.py.
+
+To validate resolved Compose configuration, provide required Compose environment variables, then run:
+
+    docker compose config --format json > compose.resolved.json
+    python scripts/check_compose_contract.py compose.resolved.json
+
+The Compose checker verifies same signing/encryption secrets, distinct web/worker PostgreSQL DSNs, shared named artifact volume and shared heartbeat path.
+
+## Release decision and remaining work
+
+### Must close before production approval
+
+- [ ] Run resolved Compose contract in CI and verify both services start with the storage-encryption key and shared volume.
+- [ ] Provision durable production database and artifact storage; do not use Render Free SQLite/ephemeral filesystem.
+- [ ] Configure encrypted off-site PostgreSQL and artifact backups.
+- [ ] Restore into an empty environment, including storage/signing keys; record RPO/RTO and checksums.
+- [ ] Run authenticated load and worker-chaos tests in staging.
+- [ ] Complete PostgreSQL cross-tenant negative tests over tenant tables and race/rollback scenarios.
+- [ ] Add Firefox/WebKit and accessibility checks.
+
+### Major improvements
+
+- [ ] Resolve the documented Pillow dependency exception when a patched compatible version is available; reassess reachability if image processing is introduced.
+- [ ] Add enterprise SSO/MFA, password reset/recovery and account lifecycle integration if required.
+- [ ] Add SIEM/alert integration, retention, secret rotation drill and incident response exercise.
+- [ ] Add machine-readable API schemas and compatibility tests for API v1.
+- [ ] Add authenticated k6 workflows for upload → profile → job status → scoring/export.
+- [ ] Establish ML model registry/lineage/drift governance before regulated decisioning use.
+
+**Final assessment:** the codebase has a strong baseline in authentication, tenant-scoped access, bounded ingestion, model artifact integrity, job idempotency and PostgreSQL role separation. The Compose defects and missing production durability/recovery evidence still prevent Tier-1 production sign-off. This report does not certify the application as penetration-tested or enterprise-compliant.
