@@ -283,7 +283,8 @@ def test_postgres_tenant_rls_and_worker_role_separation():
                 "'users_definer_login_lookup', 'jobs_definer_queue_maintenance', "
                 "'job_outbox_definer_queue_maintenance', "
                 "'idempotency_definer_expiry_cleanup', "
-                "'audit_events_definer_privacy_backfill')"
+                "'audit_events_definer_privacy_backfill', "
+                "'audit_events_definer_privacy_backfill_select')"
             ).fetchall()
             assert {tuple(row) for row in scoped_policies} == {
                 ("users", "users_definer_login_lookup"),
@@ -291,6 +292,7 @@ def test_postgres_tenant_rls_and_worker_role_separation():
                 ("job_outbox", "job_outbox_definer_queue_maintenance"),
                 ("idempotency_keys", "idempotency_definer_expiry_cleanup"),
                 ("audit_events", "audit_events_definer_privacy_backfill"),
+                ("audit_events", "audit_events_definer_privacy_backfill_select"),
             }
 
             policies = admin.execute(
