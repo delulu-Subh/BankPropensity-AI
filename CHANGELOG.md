@@ -1,15 +1,17 @@
 # Changelog
 
-## 2.3.23 — 2026-12-29 · Target-free customer segmentation and anomaly detection
+## 2.3.24 — 2026-12-29 · Chronological time-series forecasting
 
-- Add a target-free Mini-batch K-Means workflow with optional explicit cluster count or bounded silhouette-based selection.
-- Add Isolation Forest anomaly detection with configurable expected anomaly share and row-level anomaly scores/percentiles.
-- Exclude detected sensitive/protected fields, identifiers, candidate target fields, constants, and unusable features from the fitted analysis matrix.
-- Use capped-cardinality one-hot encoding and sparse float32 feature matrices for bounded-memory analysis.
-- Export XLSX workbooks with method overview, cluster/anomaly summaries, and row-level scored records.
-- Enqueue analysis through the tenant-scoped background job queue, with progress, idempotency, cancellation, audit, and tenant-owned export download.
-- Add regression and worker integration tests for feature governance, scoring output, validation, formula-injection protection, idempotency, and tenant isolation.
-- Declare SciPy directly in the project and production requirements.
+- Add daily, weekly, and monthly time-series aggregation using sum, mean, or last-value period semantics.
+- Compare last-value and Ridge autoregressive forecasts with a seasonal-naive baseline when sufficient history exists.
+- Use three expanding-window chronological backtests; do not shuffle time-series observations.
+- Reject long and edge gaps; interpolate only up to two missing interior periods and report each interpolated period.
+- Export an XLSX workbook with historical series, fold-level backtests, method comparison, future forecasts, and empirical residual-based ranges.
+- Run forecasting through the tenant-scoped worker queue with idempotency, progress, audit, and tenant-owned downloads.
+- Add unit and authenticated workflow tests for dates, aggregation, gaps, monthly/daily frequencies, backtesting, workbook content, idempotency, and tenant isolation.
+- Document the limitations of empirical forecast ranges; they are not guaranteed prediction intervals.
+
+## 2.3.23 — 2026-12-29 · Target-free customer segmentation and anomaly detection
 
 ## 2.3.22 — 2026-12-29 · Dataset preprocessing and scoring hardening
 
