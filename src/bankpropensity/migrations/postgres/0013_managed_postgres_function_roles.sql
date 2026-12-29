@@ -81,7 +81,7 @@ ALTER FUNCTION reclaim_stale_jobs(integer) OWNER TO bankpropensity_definer;
 -- roles never receive a bypass policy or UPDATE privilege on audit_events.
 ALTER TABLE public.audit_events NO FORCE ROW LEVEL SECURITY;
 UPDATE public.audit_events
-   SET source_ip_hash = encode(public.digest(convert_to(source_ip::text, 'UTF8'), 'sha256'), 'hex'),
+   SET source_ip_hash = encode(public.digest(convert_to(host(source_ip), 'UTF8'), 'sha256'), 'hex'),
        source_ip = NULL
  WHERE source_ip IS NOT NULL;
 ALTER TABLE public.audit_events FORCE ROW LEVEL SECURITY;
