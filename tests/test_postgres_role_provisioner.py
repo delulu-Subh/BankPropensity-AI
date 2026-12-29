@@ -5,7 +5,11 @@ from __future__ import annotations
 # isort: skip_file
 import pytest
 
-from scripts.provision_postgres_runtime_roles import _load_roles
+from scripts.provision_postgres_runtime_roles import (
+    _apply_migrations_with_profile,
+    _load_roles,
+    _migration_privilege_sufficient,
+)
 
 
 WEB_PASSWORD = "web-db-password-with-strong-entropy-0001"
@@ -57,3 +61,65 @@ def test_runtime_role_passwords_must_not_be_reused():
                 "BANKPROPENSITY_WORKER_DB_PASSWORD": WEB_PASSWORD,
             }
         )
+
+
+def test_managed_postgres_accepts_createrole_without_superuser():
+    assert _migration_privilege_sufficient(
+        is_superuser=False,
+        can_create_role=True,
+        managed_no_superuser=True,
+    )
+    assert not _migration_privilege_sufficient(
+        is_superuser=False,
+        can_create_role=False,
+        managed_no_superuser=True,
+    )
+
+
+def test_self_hosted_profile_still_requires_superuser():
+    assert _migration_privilege_sufficient(
+        is_superuser=True,
+        can_create_role=True,
+        managed_no_superuser=False,
+    )
+    assert not _migration_privilege_sufficient(
+        is_superuser=False,
+        can_create_role=True,
+        managed_no_superuser=False,
+    )
+
+
+def test_managed_migration_profile_is_applied_temporarily(monkeypatch):
+    class FakeDatabase:
+        def __init__(self):
+            self.profile_seen = None
+
+        def apply_migrations(self):
+            self.profile_seen = __import__("os").environ.get(
+                "BANKPROPENSITY_POSTGRES_MIGRATION_PROFILE"
+            )
+            return [{"version": "0013", "status": "applied"}]
+
+    database = FakeDatabase()
+    monkeypatch.delenv("BANKPROPENSITY_POSTGRES_MIGRATION_PROFILE", raising=False)
+    result = _apply_migrations_with_profile(database, managed_no_superuser=True)
+
+    assert result == [{"version": "0013", "status": "applied"}]
+    assert database.profile_seen == "managed-no-superuser"
+    assert "BANKPROPENSITY_POSTGRES_MIGRATION_PROFILE" not in __import__("os").environ
+
+
+def test_existing_migration_profile_is_restored_after_apply(monkeypatch):
+    import os
+
+    class FakeDatabase:
+        def apply_migrations(self):
+            raise RuntimeError("simulated migration failure")
+
+    monkeypatch.setenv("BANKPROPENSITY_POSTGRES_MIGRATION_PROFILE", "caller-profile")
+    with pytest.raises(RuntimeError, match="simulated migration failure"):
+        _apply_migrations_with_profile(
+            FakeDatabase(),
+            managed_no_superuser=True,
+        )
+    assert os.environ["BANKPROPENSITY_POSTGRES_MIGRATION_PROFILE"] == "caller-profile"
