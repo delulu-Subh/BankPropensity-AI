@@ -55,15 +55,28 @@ def _artifact_volume_source(config: dict[str, Any], service_name: str, target: s
 
 def _postgres_login_identity(dsn: str, service_name: str) -> str:
     """Extract the PostgreSQL role from a URI without exposing its password."""
-    from urllib.parse import unquote, urlsplit
+    from urllib.parse import parse_qsl, unquote, urlsplit
 
     try:
         parsed = urlsplit(dsn)
+        query_user_values = [
+            value
+            for key, value in parse_qsl(parsed.query, keep_blank_values=True)
+            if key == "user"
+        ]
     except ValueError:
         _fail(f"Compose service '{service_name}' has an invalid PostgreSQL URI DSN.")
     if parsed.scheme.lower() not in {"postgres", "postgresql"}:
         _fail(f"Compose service '{service_name}' must use a PostgreSQL URI DSN.")
-    username = parsed.username
+    if len(query_user_values) > 1:
+        _fail(
+            f"Compose service '{service_name}' DSN must not specify the PostgreSQL user "
+            "more than once."
+        )
+
+    # libpq applies URI query parameters after the authority. A user query
+    # option overrides the authority username, so compare the effective role.
+    username = query_user_values[0] if query_user_values else parsed.username
     if not username:
         _fail(f"Compose service '{service_name}' DSN must specify a PostgreSQL login role.")
     return unquote(username)
