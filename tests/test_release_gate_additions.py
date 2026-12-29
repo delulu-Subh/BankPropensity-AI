@@ -188,7 +188,7 @@ def test_csrf_is_required_for_login_and_mutations_and_rotates_after_login(tmp_pa
     assert post_auth_token != pre_auth_token
     denied_upload = client.post(
         "/datasets/upload",
-        data={"file": (BytesIO(CSV), "missing-csrf.csv")},
+        data={"file": (io.BytesIO(CSV), "missing-csrf.csv")},
         content_type="multipart/form-data",
     )
     assert denied_upload.status_code == 400
@@ -196,7 +196,7 @@ def test_csrf_is_required_for_login_and_mutations_and_rotates_after_login(tmp_pa
         "/datasets/upload",
         data={
             "csrf_token": post_auth_token,
-            "file": (BytesIO(CSV), "valid-csrf.csv"),
+            "file": (io.BytesIO(CSV), "valid-csrf.csv"),
         },
         content_type="multipart/form-data",
     )
@@ -205,14 +205,14 @@ def test_csrf_is_required_for_login_and_mutations_and_rotates_after_login(tmp_pa
 
 def test_csv_parser_rejects_ragged_duplicate_empty_and_oversized_cells():
     with pytest.raises(DatasetReadError):
-        read_dataset(BytesIO(b"age,segment\n24,retail,extra\n"), "ragged.csv")
+        read_dataset(io.BytesIO(b"age,segment\n24,retail,extra\n"), "ragged.csv")
     with pytest.raises(DatasetReadError):
-        read_dataset(BytesIO(b"age, age \n24,retail\n"), "duplicate-header.csv")
+        read_dataset(io.BytesIO(b"age, age \n24,retail\n"), "duplicate-header.csv")
     with pytest.raises(DatasetReadError):
-        read_dataset(BytesIO(b",segment\n24,retail\n"), "empty-header.csv")
+        read_dataset(io.BytesIO(b",segment\n24,retail\n"), "empty-header.csv")
     with pytest.raises(DatasetReadError):
         read_dataset(
-            BytesIO(("comment\n" + ("x" * 4_097) + "\n").encode("utf-8")),
+            io.BytesIO(("comment\n" + ("x" * 4_097) + "\n").encode("utf-8")),
             "oversized-cell.csv",
         )
 
