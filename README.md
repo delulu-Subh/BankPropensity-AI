@@ -2,7 +2,7 @@
 
 **Banking customer data intelligence, propensity modelling, segmentation, and anomaly analysis workspace**
 
-BankPropensity AI is a Flask application for importing customer campaign datasets, profiling and validating the data, comparing supervised classification and regression models, producing customer-level propensity scores, discovering customer segments without a target, detecting unusual records, explaining model outputs, and exporting reports. The current application includes login, organization-scoped access control, a database-backed job queue, and signed model-artifact manifests.
+BankPropensity AI is a Flask application for importing customer campaign datasets, profiling and validating the data, comparing supervised classification and regression models, producing customer-level propensity scores, discovering customer segments without a target, detecting unusual records, forecasting numeric time series with chronological backtesting, explaining model outputs, and exporting reports. The current application includes login, organization-scoped access control, a database-backed job queue, and signed model-artifact manifests.
 
 The initial modelling task is **bank-product subscription propensity** (for example, term-deposit subscription). It is not a credit-default, creditworthiness, loan-approval, fraud, solvency, or causal-uplift model.
 
@@ -25,8 +25,9 @@ Dataset file contents and metadata, trained model artifacts and metadata, export
 7. Validation can be stratified-random, chronological/out-of-time, or customer/group-disjoint. Optional subgroup diagnostics are descriptive only; they are not a fairness certification.
 8. The user scores a customer or submits a batch, reviews explanations, and downloads reports.
 9. Without choosing a target, the user can run Mini-batch K-Means customer segmentation or Isolation Forest anomaly detection. Both jobs return an XLSX workbook containing method details, a summary, and row-level cluster/anomaly labels.
+10. For datasets with a repeated date/time field and a numeric measure, the user can aggregate daily, weekly, or monthly periods and request up to 24 future periods. The worker compares a last-value baseline, Ridge autoregression, and a seasonal-naive baseline when enough history exists, using three expanding-window backtests. The workbook includes the historical series, fold-level predictions, model comparison, and forecast ranges.
 
-Unsupervised analysis does not have a target or predictive-accuracy claim: cluster quality uses a bounded silhouette sample, and anomaly scores are relative to the fitted dataset rather than verified fraud labels. Review segment meaning and anomaly cases before operational action.
+Unsupervised analysis does not have a target or predictive-accuracy claim: cluster quality uses a bounded silhouette sample, and anomaly scores are relative to the fitted dataset rather than verified fraud labels. Review segment meaning and anomaly cases before operational action. Forecasts use chronological validation; their empirical residual ranges are exploratory and are not guaranteed prediction intervals. Forecast quality should be compared with the last-value baseline, and long gaps in the historical series must be resolved rather than silently filled.
 
 Model selection and decision thresholds use validation data. The final test partition is reserved for evaluation. Expected-cost thresholds use relative false-positive/false-negative cost inputs supplied by the operator; they are assumptions, not measured monetary values. Historical classification propensity does not establish incremental campaign impact; causal uplift requires treatment/control data and a suitable causal design.
 
