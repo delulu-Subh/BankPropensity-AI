@@ -1,0 +1,251 @@
+"""Authenticated browser E2E for training, job polling, scoring and report exports."""
+
+from __future__ import annotations
+
+import csv
+import io
+import os
+import re
+import sys
+import uuid
+from pathlib import Path
+from urllib.parse import urljoin
+
+from playwright.sync_api import sync_playwright
+
+from bankpropensity.auth import create_organization, provision_user
+from bankpropensity.db import Database
+
+
+PASSWORD = "Browser-ML-E2E-Only-2026!"
+EMAIL = f"browser-ml-{uuid.uuid4().hex[:12]}@example.test"
+
+
+def _seed_owner(instance: Path) -> None:
+    """Create a real, isolated owner account in the ephemeral CI SQLite database."""
+    database_path = instance / "bankpropensity.db"
+    db = Database(f"sqlite:///{database_path.as_posix()}")
+    try:
+        organization = create_organization(
+            db,
+            name="BankPropensity Browser ML E2E",
+            slug=f"browser-ml-{uuid.uuid4().hex[:12]}",
+        )
+        provision_user(
+            db,
+            organization_id=organization["id"],
+            email=EMAIL,
+            password=PASSWORD,
+            display_name="Browser ML E2E Owner",
+            role="owner",
+        )
+    finally:
+        db.close()
+
+
+def _training_csv() -> bytes:
+    """Return a balanced deterministic synthetic binary-classification dataset."""
+    output = io.StringIO(newline="")
+    writer = csv.writer(output)
+    writer.writerow(["age", "balance", "job", "contact", "subscribed"])
+    jobs = ("admin", "services", "retired", "technician")
+    contacts = ("cellular", "telephone")
+    for index in range(360):
+        age = 20 + (index * 7) % 55
+        balance = 400 + (index * 173) % 7_000
+        job = jobs[index % len(jobs)]
+        contact = contacts[(index // 2) % len(contacts)]
+        positive = (
+            (age > 43 and balance > 2_600 and index % 4 != 0)
+            or (job == "retired" and index % 3 != 0)
+            or index % 11 == 0
+        )
+        writer.writerow([age, balance, job, contact, "yes" if positive else "no"])
+    return output.getvalue().encode("utf-8")
+
+
+def _scoring_csv() -> bytes:
+    output = io.StringIO(newline="")
+    writer = csv.writer(output)
+    writer.writerow(["age", "balance", "job", "contact"])
+    writer.writerows(
+        [
+            [29, 1_250, "admin", "cellular"],
+            [51, 5_900, "retired", "telephone"],
+            [37, 3_100, "technician", "cellular"],
+            [62, 6_700, "services", "telephone"],
+        ]
+    )
+    return output.getvalue().encode("utf-8")
+
+
+def _wait_for_terminal_job(page, *, timeout_ms: int = 300_000) -> str:
+    """Wait for the real page poller to reload with a terminal job state."""
+    page.wait_for_function(
+        """() => {
+          const root = document.querySelector("#job-status-root");
+          const terminal = ["succeeded", "failed", "cancelled"];
+          return Boolean(root && terminal.includes(root.dataset.status));
+        }""",
+        timeout=timeout_ms,
+    )
+    root = page.locator("#job-status-root")
+    status = root.get_attribute("data-status") or ""
+    if status != "succeeded":
+        details = page.locator("#job-result-area").inner_text()
+        raise AssertionError(f"Background job ended as {status}: {details}")
+    return status
+
+
+def main() -> int:
+    base_url = sys.argv[1].rstrip("/") if len(sys.argv) > 1 else "http://127.0.0.1:8001"
+    instance = Path(
+        os.environ.get("BANKPROPENSITY_INSTANCE", Path.cwd() / "instance")
+    ).resolve()
+    _seed_owner(instance)
+
+    training_payload = _training_csv()
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page()
+        page.set_default_timeout(20_000)
+        page.goto(f"{base_url}/login", wait_until="networkidle")
+        page.locator("#login-email").fill(EMAIL)
+        page.locator("#login-password").fill(PASSWORD)
+        page.get_by_role("button", name=re.compile("Sign in")).click()
+        page.wait_for_url(re.compile(r"/(?:|datasets)$"), timeout=20_000)
+        if page.locator("#login-email").count():
+            raise AssertionError("The seeded owner account did not authenticate.")
+
+        page.goto(f"{base_url}/datasets/upload", wait_until="networkidle")
+        page.locator("#dataset-file").set_input_files(
+            {
+                "name": "browser-ml-training.csv",
+                "mimeType": "text/csv",
+                "buffer": training_payload,
+            }
+        )
+        page.get_by_role("button", name=re.compile("Upload and profile")).click()
+        page.wait_for_url(re.compile(r"/datasets/[a-f0-9]{32}$"), timeout=60_000)
+        dataset_id = page.url.rstrip("/").split("/")[-1]
+        page.get_by_role("heading", name="browser-ml-training.csv").wait_for()
+        page.locator("#training-form").wait_for()
+
+        page.locator("#target-column").select_option("subscribed")
+        page.wait_for_function(
+            """() => {
+              const select = document.querySelector("#positive-label");
+              return Boolean(
+                select && Array.from(select.options).some(option => option.value === "yes")
+              );
+            }""",
+            timeout=10_000,
+        )
+        page.locator("#positive-label").select_option("yes")
+        page.locator("#test-size").fill("0.2")
+        page.locator("#scratch-epochs").fill("200")
+        page.locator("#rf-estimators").fill("25")
+        confirmation = page.locator("#confirm-alternative-target")
+        if confirmation.count() and confirmation.is_visible():
+            confirmation.check()
+        page.get_by_role("button", name=re.compile("Queue training job")).click()
+        page.wait_for_url(re.compile(r"/jobs/[a-f0-9-]+$"), timeout=20_000)
+        train_job_id = page.url.rstrip("/").split("/")[-1]
+        _wait_for_terminal_job(page)
+
+        model_link = page.get_by_role("link", name=re.compile("View trained model"))
+        model_link.wait_for()
+        model_href = model_link.get_attribute("href")
+        if not model_href:
+            raise AssertionError("Successful training did not publish a model link.")
+        model_url = urljoin(base_url, model_href)
+        model_id = model_url.rstrip("/").split("/")[-1]
+
+        # Single-record prediction runs through the authenticated browser form.
+        page.goto(f"{base_url}/models/{model_id}/predict", wait_until="networkidle")
+        page.get_by_role("button", name=re.compile("Calculate propensity")).click()
+        page.locator(".probability-display strong").wait_for()
+        predicted = page.locator(".probability-display strong").inner_text().strip()
+        if not predicted or "%" not in predicted:
+            raise AssertionError(
+                f"Single-record scoring returned no probability: {predicted!r}"
+            )
+
+        # Batch scoring is queued and executed by the real worker process.
+        page.goto(f"{base_url}/models/{model_id}/batch-score", wait_until="networkidle")
+        page.locator("#batch-file").set_input_files(
+            {
+                "name": "browser-ml-batch.csv",
+                "mimeType": "text/csv",
+                "buffer": _scoring_csv(),
+            }
+        )
+        page.get_by_role("button", name=re.compile("Queue batch scoring job")).click()
+        page.wait_for_url(re.compile(r"/jobs/[a-f0-9-]+$"), timeout=20_000)
+        batch_job_id = page.url.rstrip("/").split("/")[-1]
+        _wait_for_terminal_job(page)
+        batch_download = page.locator("#job-result-area a[href^='/exports/']")
+        batch_download.wait_for()
+        batch_href = batch_download.get_attribute("href")
+        if not batch_href:
+            raise AssertionError("Successful batch scoring did not publish an export link.")
+        batch_response = page.context.request.get(urljoin(base_url, batch_href))
+        batch_bytes = batch_response.body()
+        if (
+            batch_response.status != 200
+            or b"propensity_probability" not in batch_bytes
+        ):
+            raise AssertionError(
+                "Batch scoring export failed integrity checks: "
+                f"HTTP {batch_response.status}."
+            )
+
+        # Verify direct model workbook export is authenticated and is a real XLSX.
+        xlsx_response = page.context.request.get(
+            f"{base_url}/models/{model_id}/metrics.xlsx"
+        )
+        if xlsx_response.status != 200 or not xlsx_response.body().startswith(b"PK"):
+            raise AssertionError(
+                f"Direct metrics workbook export failed: HTTP {xlsx_response.status}."
+            )
+
+        # The asynchronous PDF report path covers another worker job kind and export.
+        page.goto(model_url, wait_until="networkidle")
+        page.get_by_role("button", name=re.compile("Generate PDF as async job")).click()
+        page.wait_for_url(re.compile(r"/jobs/[a-f0-9-]+$"), timeout=20_000)
+        report_job_id = page.url.rstrip("/").split("/")[-1]
+        _wait_for_terminal_job(page)
+        report_download = page.locator("#job-result-area a[href^='/exports/']")
+        report_download.wait_for()
+        report_href = report_download.get_attribute("href")
+        if not report_href:
+            raise AssertionError("Successful PDF report job did not publish an export link.")
+        report_response = page.context.request.get(urljoin(base_url, report_href))
+        if report_response.status != 200 or not report_response.body().startswith(b"%PDF-"):
+            raise AssertionError(
+                f"Asynchronous PDF export failed: HTTP {report_response.status}."
+            )
+
+        # Confirm that the owner can view all completed jobs and their persisted states.
+        for job_id, kind in (
+            (train_job_id, "training"),
+            (batch_job_id, "batch scoring"),
+            (report_job_id, "report"),
+        ):
+            page.goto(f"{base_url}/jobs/{job_id}", wait_until="networkidle")
+            status = page.locator("#job-status-root").get_attribute("data-status")
+            if status != "succeeded":
+                raise AssertionError(f"Completed {kind} job is not visible to its owner.")
+
+        print(
+            "Authenticated ML browser workflow passed: "
+            f"dataset={dataset_id}, model={model_id}, "
+            f"training_job={train_job_id}, batch_job={batch_job_id}, "
+            f"report_job={report_job_id}, prediction={predicted}."
+        )
+        browser.close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
