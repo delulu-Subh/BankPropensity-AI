@@ -48,7 +48,7 @@ Categorical pairwise association is summarized with bias-corrected Cramer's V. B
 - [x] Audit report downloads and enforce organization scope, export permission, and a request rate limit.
 - [x] Preserve SQLite export lookup performance when the unsupervised-job migration rebuilds the jobs table; accept the `Sept` date abbreviation.
 
-**Still not operationally complete:** semantic sentiment/topic/entity extraction, multi-item frequent-itemset mining, ongoing production drift monitoring, model retirement/rollback automation, provisioning and validating a durable shared object store, executing an off-site backup/restore drill, and production-scale capacity validation. The 2.3.30 hardening candidate contains S3 storage and encrypted backup/restore code, but no live S3 bucket/KMS/IAM setup or isolated restore has been performed.
+**Still not operationally complete:** semantic sentiment/topic/entity extraction, multi-item frequent-itemset mining, production scheduler provisioning and external alert delivery, external model-risk sign-off, live S3/KMS/IAM provisioning, an off-site backup/restore drill, measured RPO/RTO, independent penetration testing, manual assistive-technology testing, and production-scale capacity validation. The current remediation branch adds a tenant-scoped model registry, auditable approval/promotion/rollback, persisted scheduled-drift monitoring, delayed-outcome rechecks, nested-CV benchmarks and Elliptic Envelope comparisons; these are code changes awaiting CI and deployment validation, not proof that operational services have been provisioned.
 
 ### Phase 2 — Broader ingestion and larger datasets
 
@@ -67,7 +67,9 @@ Categorical pairwise association is summarized with bias-corrected Cramer's V. B
 - [x] Compare unweighted and class-weighted binary logistic regression candidates on the same validation partition; the multiclass family also uses balanced class weighting.
 - [x] Add a deterministic random-oversampled Logistic Regression candidate when the training-fit minority share is below 40%. Resampling is confined to the training-fit partition; validation/test distributions remain untouched. SMOTE-like synthetic sampling and broader calibration analysis remain future work.
 - [x] Bound fit-row sampling, encoded feature count, dense-memory estimates, and batch-scoring chunk size; use sparse matrices for supported unsupervised workflows. Broader sparse supervised estimators still need work.
-- [x] Add a fixed-seed ML estimator benchmark across public scikit-learn and synthetic imbalanced datasets, recording per-trial held-out metrics, runtime, fingerprints and software versions. Profiling, scoring, report and concurrent-worker throughput benchmarks remain future work.
+- [x] Add a fixed-seed ML estimator benchmark across public scikit-learn and synthetic imbalanced datasets, recording per-trial held-out metrics, runtime, fingerprints and software versions.
+- [x] Add repeated nested cross-validation (5 outer folds × 2 repeats, 3 inner folds) with hyperparameter selection confined to inner folds and untouched outer-fold metrics; the CI artifact records fold-level timings, fingerprints and software versions. External temporal/group/prospective validation remains separate.
+- [ ] Add profiling, scoring, report and concurrent-worker throughput benchmarks against production-equivalent infrastructure.
 - [ ] Add job cancellation, queue back-pressure, retry visibility, and resource-aware worker limits where missing.
 - [ ] Keep quick profile insights independent of expensive model fitting.
 
@@ -79,6 +81,7 @@ Categorical pairwise association is summarized with bias-corrected Cramer's V. B
 - [x] Add repeated-initialization adjusted-Rand cluster stability diagnostics alongside silhouette separation, with explicit limitations.
 - [x] Compare Isolation Forest rankings with a robust numeric median/MAD z-score baseline; agreement is descriptive rather than ground truth.
 - [x] Add a bounded Local Outlier Factor comparison against Isolation Forest with rank correlation and top-k overlap, alongside the robust median/MAD baseline.
+- [x] Add a bounded Elliptic Envelope robust-covariance comparison against Isolation Forest, with suitability failure reporting and explicit elliptical-distribution assumptions.
 - [ ] Add temporal cluster stability, richer segment profiling, and supervised validation of alternative anomaly families.
 - [ ] Extend forecasting with seasonality diagnostics, additional validated baselines/models, optional exogenous regressors, and clearer handling of irregular/intermittent series.
 - [ ] Report forecast errors by horizon and compare every model with a naive baseline.
@@ -89,9 +92,12 @@ Categorical pairwise association is summarized with bias-corrected Cramer's V. B
 
 - [x] Add equal-width probability reliability bins, expected calibration error, Brier score, and log loss for binary classification; retain the calibration caveat in reports.
 - [x] Add optional binary-classification subgroup diagnostics on held-out test rows, suppressing groups with fewer than 20 rows and explicitly distinguishing diagnostics from fairness certification. Multiclass/regression subgroup parity and legal fairness assessment remain future work.
-- [x] Add model cards, SHA-256 dataset/schema fingerprints, reproducible run metadata, and source-dataset/model lineage. A versioned registry with promotion/rollback remains future work.
-- [x] Add training-partition feature references, PSI/outside-top-50 category-level/schema diagnostics, and optional labelled performance comparison for binary, multiclass and regression models. Alerting, ongoing scheduled monitoring and outcome-delay handling remain future work.
-- [ ] Add configurable review alerts and model retirement/rollback workflows.
+- [x] Add model cards, SHA-256 dataset/schema fingerprints, reproducible run metadata, and source-dataset/model lineage.
+- [x] Add a tenant-scoped versioned model registry with registered/approved/production/retired lifecycle, explicit approval, promotion, rollback, supersession history, audit reasons and DB-enforced single-production-version constraints.
+- [x] Add training-partition feature references, PSI/outside-top-50 category-level/schema diagnostics, and optional labelled performance comparison for binary, multiclass and regression models.
+- [x] Add a tenant-scoped scheduled-monitor command with persistent per-model/dataset reports, audit alerts, unchanged-fingerprint suppression and re-evaluation when dataset content changes or mature labels are provided. Production cron provisioning and external notification delivery remain operational tasks.
+- [x] Add an auditable model approval, promotion, retirement and rollback lifecycle; external model-risk approval and independent review remain required.
+- [ ] Add external notification delivery and an independently operated model-risk review process.
 - [ ] Preserve holdout isolation, leakage checks, and a human approval gate for high-impact use.
 
 **Acceptance:** governance reports must state the data window, population, limitations, metrics, subgroup support, known risks, and reviewer decision. No automated fairness or causal claim without an appropriate, documented design.
@@ -100,7 +106,9 @@ Categorical pairwise association is summarized with bias-corrected Cramer's V. B
 
 - [ ] Add versioned inference APIs with authentication, tenant scoping, rate limits, schema validation, and model-version pinning.
 - [ ] Add repeatable scheduled batch scoring and delivery of approved outputs.
-- [ ] Add score monitoring, data-quality alerts, and controlled model promotion/rollback.
+- [x] Add persisted scheduled feature-drift and delayed-outcome monitoring with audit alerts for registered production models; configure the scheduler per tenant.
+- [x] Add controlled model promotion and rollback through the tenant-scoped model registry.
+- [ ] Add versioned inference APIs and external notification delivery.
 - [ ] Keep single-record and batch scoring aligned with the exact training feature schema.
 - [ ] Add export provenance and traceability from every report to its dataset and run.
 
