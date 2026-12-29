@@ -230,7 +230,10 @@ def main(argv: list[str] | None = None) -> int:
                 if args.managed_postgres_no_superuser:
                     requirement = "CREATEROLE (or superuser)"
                 else:
-                    requirement = "superuser; use --managed-postgres-no-superuser on managed PostgreSQL"
+                    requirement = (
+                        "superuser; use --managed-postgres-no-superuser "
+                        "on managed PostgreSQL"
+                    )
                 raise RuntimeError(
                     f"The migration DSN requires {requirement} for runtime-role provisioning."
                 )
