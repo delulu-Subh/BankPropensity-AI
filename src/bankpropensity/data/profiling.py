@@ -1322,12 +1322,17 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
                 )
 
         if is_boolean:
+            normalized_boolean = normalize_boolean_series(series)
             item["summary"] = (
                 None
                 if sensitive_field or identifier_field
                 else {
-                    "true_count": int(normalize_boolean_series(series).eq(True).fillna(False).sum()),
-                    "false_count": int(normalize_boolean_series(series).eq(False).fillna(False).sum()),
+                    "true_count": int(
+                        normalized_boolean.eq(True).fillna(False).sum()
+                    ),
+                    "false_count": int(
+                        normalized_boolean.eq(False).fillna(False).sum()
+                    ),
                 }
             )
         elif is_numeric:
