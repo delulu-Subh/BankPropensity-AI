@@ -28,3 +28,10 @@ The 2.3.35 CI artifact was produced on Python 3.12.16, scikit-learn 1.10.0, NumP
 
 Validation-selected champions varied across the five seeds: Random Forest won three runs, random-oversampled Logistic Regression one run, and class-weighted Logistic Regression one run. The scratch logistic model had the highest mean F1, while Random Forest had the highest mean ROC-AUC, PR-AUC and recall. This is evidence against hard-coding one universal imbalance strategy. The results are synthetic, dataset-specific and averaged across only five repeated holdout splits; they are not population estimates or production performance guarantees.
 
+
+
+## Repeated nested cross-validation
+
+The CI benchmark also runs `scripts/run_nested_cv_benchmarks.py` with five outer folds repeated twice and three inner folds. Each estimator family is tuned only within the inner folds of an outer training partition; the untouched outer fold is used once for that trial's metric calculation. The artifact records each fold's train/test sizes, selected inner parameters, inner selection score, outer metrics, timings, input fingerprints and dependency versions.
+
+This closes the earlier repeated-random-holdout validation gap for the included public-reference and synthetic datasets. It remains a controlled software benchmark, not external validation: the folds share one source population, repeated fold scores are dependent, and time-, group-, site- and prospective validation may still be required for a particular deployment.
