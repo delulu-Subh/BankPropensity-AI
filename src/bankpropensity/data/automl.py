@@ -130,23 +130,6 @@ def _leakage_suspects(frame: pd.DataFrame, target_column: str) -> list[dict[str,
             continue
 
         normalized = _normalise_name(name)
-        if is_secondary_outcome_candidate(frame, name, target_column):
-            suspects.append(
-                {
-                    "column": name,
-                    "severity": "warning",
-                    "category": "secondary_outcome",
-                    "reason": (
-                        "This field looks like a separate classification outcome or label. "
-                        "It is excluded by default because it may not be available when new "
-                        "records are scored; select it explicitly only after checking "
-                        "prediction-time availability."
-                    ),
-                    "auto_exclude": True,
-                }
-            )
-            continue
-
         if (
             normalized in _POST_EVENT_FIELDS
             or _POST_EVENT_PATTERN.search(normalized)
@@ -206,6 +189,22 @@ def _leakage_suspects(frame: pd.DataFrame, target_column: str) -> list[dict[str,
                     ),
                     "auto_exclude": True,
                     "agreement_pct": round(agreement * 100.0, 2),
+                }
+            )
+
+        elif is_secondary_outcome_candidate(frame, name, target_column):
+            suspects.append(
+                {
+                    "column": name,
+                    "severity": "warning",
+                    "category": "secondary_outcome",
+                    "reason": (
+                        "This field looks like a separate classification outcome or label. "
+                        "It is excluded by default because it may not be available when new "
+                        "records are scored; select it explicitly only after checking "
+                        "prediction-time availability."
+                    ),
+                    "auto_exclude": True,
                 }
             )
 
