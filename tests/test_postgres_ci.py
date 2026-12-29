@@ -1232,11 +1232,11 @@ def test_postgres_upload_reconciles_when_connection_drops_during_commit(
     request_key = uuid.uuid4().hex
     application_name = f"bp-commit-drop-{suffix}"
     csv_payload = (
-        b"age,segment,subscribed\\n"
-        b"24,retail,yes\\n"
-        b"28,small_business,no\\n"
-        b"31,retail,yes\\n"
-        b"35,small_business,no\\n"
+        b"age,segment,subscribed\n"
+        b"24,retail,yes\n"
+        b"28,small_business,no\n"
+        b"31,retail,yes\n"
+        b"35,small_business,no\n"
     )
     data_root = tmp_path / "postgres-commit-drop"
     function_name = f"ci_commit_delay_{suffix}"
