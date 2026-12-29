@@ -87,6 +87,11 @@ from bankpropensity.modeling.exports import metrics_xlsx_bytes
 from bankpropensity.modeling.forecasting import validate_time_series_history
 from bankpropensity.modeling.governance import build_model_card
 from bankpropensity.modeling.monitoring import analyze_model_drift
+from bankpropensity.model_registry import (
+    ModelRegistryError,
+    registry_snapshot,
+    transition_model_registry,
+)
 from bankpropensity.modeling.trainer import score_frame
 from bankpropensity.reporting import (
     build_dataset_intelligence_report,
@@ -2223,8 +2228,12 @@ def list_models_page():
 @require_permission("read")
 def model_detail(run_id: str):
     bundle, metadata, _row = _load_verified_bundle(run_id)
+    registry = registry_snapshot(
+        _db(), organization_id=g.user["organization_id"], model_run_id=run_id
+    )
     return render_template(
         "model.html", run_id=run_id, bundle=bundle, metadata=metadata,
+        registry=registry,
         report_idempotency_key=secrets.token_urlsafe(24),
     )
 
