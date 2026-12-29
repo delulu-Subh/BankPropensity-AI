@@ -44,21 +44,36 @@ def _source_uses_pillow_imagemath(source: str, filename: str = "<source>") -> bo
     tree = ast.parse(source, filename=filename)
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom):
-            if node.module == "PIL" or (
-                node.module is not None and node.module.startswith("PIL.")
+            if node.module in {"PIL", "importlib"} or (
+                node.module is not None
+                and (
+                    node.module.startswith("PIL.")
+                    or node.module.startswith("importlib.")
+                )
             ):
                 return True
-            if any(alias.name == "ImageMath" for alias in node.names):
+            if any(alias.name in {"ImageMath", "__import__"} for alias in node.names):
                 return True
         elif isinstance(node, ast.Import):
             if any(
-                alias.name == "PIL" or alias.name.startswith("PIL.")
+                alias.name == "PIL"
+                or alias.name.startswith("PIL.")
+                or alias.name == "importlib"
+                or alias.name.startswith("importlib.")
                 for alias in node.names
             ):
                 return True
-        elif isinstance(node, ast.Name) and node.id == "ImageMath":
+        elif isinstance(node, ast.Name) and node.id in {
+            "ImageMath",
+            "__import__",
+            "importlib",
+        }:
             return True
-        elif isinstance(node, ast.Attribute) and node.attr == "ImageMath":
+        elif isinstance(node, ast.Attribute) and node.attr in {
+            "ImageMath",
+            "__import__",
+            "import_module",
+        }:
             return True
         elif isinstance(node, ast.Call):
             function_name = (
