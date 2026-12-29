@@ -584,6 +584,9 @@ def test_concurrent_dataset_upload_retries_create_one_dataset(tmp_path, monkeypa
         token_client.get("/datasets/upload").get_data(as_text=True)
     )
 
+    session_cookie = token_client.get_cookie(app.config["SESSION_COOKIE_NAME"])
+    assert session_cookie is not None
+    session_cookie_value = session_cookie.value
     barrier = Barrier(2)
     original_profile = web.profile_dataset
 
@@ -595,7 +598,7 @@ def test_concurrent_dataset_upload_retries_create_one_dataset(tmp_path, monkeypa
 
     def submit_same_upload():
         client = app.test_client()
-        login(client, "concurrent-upload@release-gate.test")
+        client.set_cookie(app.config["SESSION_COOKIE_NAME"], session_cookie_value)
         return client.post(
             "/datasets/upload",
             data={
