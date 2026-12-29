@@ -625,6 +625,7 @@ def test_s3_backup_upload_uses_artifact_kms_key_as_fallback(tmp_path, monkeypatc
 
 
 def test_s3_backup_download_publishes_atomically_with_private_mode(tmp_path):
+    import os
     import stat
 
     from bankpropensity import backup as backup_module
@@ -645,7 +646,8 @@ def test_s3_backup_download_publishes_atomically_with_private_mode(tmp_path):
 
     assert downloaded == target
     assert target.read_bytes() == b"ciphertext-backup"
-    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+    if os.name == "posix":
+        assert stat.S_IMODE(target.stat().st_mode) == 0o600
     assert not list(target.parent.glob(".backup-download-*.tmp"))
 
 
@@ -669,7 +671,12 @@ def test_s3_backup_download_rejects_existing_target_and_preserves_it(tmp_path):
 
 
 def test_s3_backup_download_rejects_symlinked_parent_without_writing_through_it(tmp_path):
+    import os
+
     from bankpropensity.backup import download_encrypted_backup_from_s3
+
+    if os.name != "posix":
+        pytest.skip("Symlink path checks are exercised on POSIX CI.")
 
     protected = tmp_path / "protected"
     protected.mkdir()
