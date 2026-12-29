@@ -456,6 +456,33 @@ def test_date_parser_handles_mixed_formats_and_numeric_timestamp_units():
     assert parsed.iloc[0] < parsed.iloc[2] < parsed.iloc[3]
 
 
+def test_date_parser_treats_bare_month_labels_as_non_dates():
+    values = pd.Series(["jan", "feb", "aug", "dec", None])
+    parsed = _date_to_days(values)
+    assert parsed.isna().all()
+
+
+def test_training_keeps_bank_campaign_month_as_categorical():
+    frame = make_frame(420)
+    frame["day"] = np.resize(np.arange(1, 32), len(frame))
+    frame["month"] = np.resize(
+        ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"],
+        len(frame),
+    )
+
+    bundle = train_models(
+        frame,
+        "subscribed",
+        "yes",
+        scratch_epochs=100,
+        rf_estimators=10,
+    )
+
+    assert bundle["date_columns"] == []
+    assert "month" in bundle["categorical_columns"]
+    assert "day" in bundle["numeric_columns"]
+
+
 def test_chronological_split_uses_non_overlapping_time_windows():
     frame = make_frame(600)
     frame["signup_date"] = pd.date_range("2020-01-01", periods=len(frame), freq="D").astype(str)
