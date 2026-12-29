@@ -655,7 +655,10 @@ def test_upload_and_train_succeeds_when_some_outcome_labels_are_missing(tmp_path
     assert uploaded.status_code == 302
     dataset_url = uploaded.headers["Location"]
     dataset_page = client.get(dataset_url).get_data(as_text=True)
-    assert f"{len(missing_positions)} rows with missing/blank targets will be omitted" in dataset_page
+    assert (
+        f"{len(missing_positions)} rows with missing/blank targets will be omitted"
+        in dataset_page
+    )
 
     dataset_id = dataset_url.rstrip("/").split("/")[-1]
     queued = client.post(
