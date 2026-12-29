@@ -137,17 +137,17 @@ Routes/API surfaces include login/logout; dataset upload/detail/delete/report; t
 
 The database layer opens transactions, sets transaction-local PostgreSQL tenant/user context, uses RLS, rolls back on exceptions and bounds the PostgreSQL pool to 64 connections. PostgreSQL pool timeouts/closed-pool and psycopg operational/interface failures are converted to a sanitized `DatabaseUnavailableError`, which the web layer maps to HTTP 503 with `Retry-After: 30`; SQL/programming exceptions are not broadly swallowed. Jobs use a transactional outbox, idempotency fingerprint and worker lease/heartbeat.
 
-SQLite concurrency regressions prove that 10 parallel identical idempotency submissions create one job/outbox, conflicting reuse permits only one payload to win, and 12 concurrent workers claim 12 distinct jobs. New tests also prove user + membership + audit event rollback as one transaction, map a simulated pool timeout to a sanitized retryable API 503, and enforce pool-size bounds. These do not replace PostgreSQL concurrency tests.
+SQLite concurrency regressions prove that 10 parallel identical idempotency submissions create one job/outbox, conflicting reuse permits only one payload to win, and 12 concurrent workers claim 12 distinct jobs. SQLite rollback tests cover user + membership + audit atomicity; the dedicated PostgreSQL integration test now forces a failure after dataset metadata and audit writes and proves both rows roll back. Pool timeout-to-503 mapping and pool-size bounds are also tested. These do not replace PostgreSQL concurrency/load testing.
 
 Remaining adversarial tests:
 
-1. Extend the user/membership/audit rollback regression to dataset metadata + audit/outbox and each job-kind transaction.
+1. Extend atomic rollback coverage to every job kind and the outbox dispatcher transaction; dataset metadata + audit rollback is now verified against PostgreSQL.
 2. Simulate disconnect after COMMIT is sent; query DB before deleting filesystem artifact.
 3. Launch 10 workers against 100 queued jobs; prove each job is claimed once, outbox is consistent and no job is stranded.
 4. Replay one idempotency key with same payload, changed target, changed dataset and concurrent requests.
 5. Exercise real PostgreSQL pool exhaustion and lock contention under load; verify bounded wait, 503/timeout and no connection leak. The exception-mapping behavior is unit-tested.
 6. Kill worker during model save/export; verify stale job recovery, signature checks and cleanup.
-7. Extend the current nine-table PostgreSQL RLS visibility tests with per-table UPDATE/DELETE negatives and worker cross-tenant access attempts under the actual application logins.
+7. Extend the worker-role UPDATE/DELETE probes from the current job/idempotency checks to every tenant-owned table; the web-role nine-table matrix and worker scoped-read matrix now run in CI.
 8. Execute a real encrypted backup and restore into an isolated PostgreSQL cluster; verify runtime UID/GID 10001 access, role/ACL preservation, tenant counts, file checksums and model loading.
 
 ### Third-party dependency failure handling
@@ -245,6 +245,6 @@ The Compose checker verifies same signing/encryption secrets, distinct web/worke
 - [ ] Extend the authenticated k6 read baseline to upload → profile → job status → scoring/export after a safe cleanup strategy is defined.
 - [ ] Establish ML model registry/lineage/drift governance before regulated decisioning use.
 
-**Additional code-level hardening on this branch:** restore validates symlinked parents, assigns the artifact tree to the container runtime UID/GID and keeps restrictive file modes; tenant-facing job errors no longer expose internal filesystem paths; API v1 errors use a consistent request-ID envelope; OpenAPI 3.1 documents all three implemented read endpoints; PostgreSQL pool exhaustion/transport failures return sanitized 503 responses with Retry-After; pool sizes are capped; SQLite rollback regressions cover enqueue and user-provisioning audit failures; and PostgreSQL tests exercise all nine tenant RLS tables. These controls are source/CI tested, not a live penetration test or measured production failure drill.
+**Additional code-level hardening on this branch:** restore validates symlinked parents, assigns the artifact tree to the container runtime UID/GID and keeps restrictive file modes; tenant-facing job errors no longer expose internal filesystem paths; API v1 errors use a consistent request-ID envelope; OpenAPI 3.1 documents all three implemented read endpoints; PostgreSQL pool exhaustion/transport failures return sanitized 503 responses with Retry-After; pool sizes are capped; SQLite rollback regressions cover enqueue and user-provisioning audit failures; and PostgreSQL tests exercise all nine tenant RLS tables, web-role update/delete isolation, worker tenant-scoped reads, selected worker mutation denials and dataset+audit rollback. These controls are source/CI tested, not a live penetration test or measured production failure drill.
 
 **Final assessment:** the codebase has a stronger baseline in authentication, tenant-scoped access, bounded ingestion, model artifact integrity, job idempotency, PostgreSQL role separation and bounded dependency-failure handling. Production persistence and off-site disaster recovery remain unproven, while measured load/chaos and broader frontend tests are still outstanding. This report does not certify the application as penetration-tested or enterprise-compliant.
