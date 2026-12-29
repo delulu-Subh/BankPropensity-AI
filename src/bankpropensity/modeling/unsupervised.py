@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import re
+from collections.abc import Callable
 from io import BytesIO
 from math import ceil, isfinite
-import re
-from typing import Any, Callable
+from typing import Any
 
 import numpy as np
 import pandas as pd
