@@ -230,6 +230,24 @@ def is_post_call_duration(frame: pd.DataFrame, column_name: str) -> bool:
     return explicit_call_context or campaign_context
 
 
+
+def is_explicit_target_field_name(column_name: str) -> bool:
+    """Recognize unambiguous label/target field names, not domain-specific outcomes."""
+    normalized = _normalise_name(column_name)
+    return (
+        normalized in {
+            "target",
+            "outcome",
+            "label",
+            "class",
+            "response",
+            "dependentvariable",
+            "dependent",
+        }
+        or normalized.endswith(("outcome", "target", "label"))
+    )
+
+
 def detect_target_leakage(
     frame: pd.DataFrame,
     target_column: str,
