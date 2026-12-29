@@ -59,14 +59,14 @@ def _postgres_login_identity(dsn: str, service_name: str) -> str:
 
     try:
         parsed = urlsplit(dsn)
-        if parsed.scheme.lower() not in {"postgres", "postgresql"}:
-            _fail(f"Compose service '{service_name}' must use a PostgreSQL URI DSN.")
-        username = parsed.username
-        if not username:
-            _fail(f"Compose service '{service_name}' DSN must specify a PostgreSQL login role.")
-        return unquote(username)
     except ValueError:
         _fail(f"Compose service '{service_name}' has an invalid PostgreSQL URI DSN.")
+    if parsed.scheme.lower() not in {"postgres", "postgresql"}:
+        _fail(f"Compose service '{service_name}' must use a PostgreSQL URI DSN.")
+    username = parsed.username
+    if not username:
+        _fail(f"Compose service '{service_name}' DSN must specify a PostgreSQL login role.")
+    return unquote(username)
 
 
 def validate_compose_contract(config: dict[str, Any]) -> None:
