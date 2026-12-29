@@ -287,3 +287,66 @@ def test_idempotency_and_prediction_contract_reject_replay_conflict_and_maliciou
     deeply_nested = '{"city":' + ("[" * 26) + '"x"' + ("]" * 26) + "}"
     with pytest.raises(ValueError):
         parse_prediction_record(deeply_nested, bundle)
+
+
+def test_api_error_envelopes_and_v1_openapi_contract_are_consistent(tmp_path):
+    app = make_app(tmp_path)
+    anonymous = app.test_client()
+
+    unauthenticated = anonymous.get("/api/v1/datasets")
+    assert unauthenticated.status_code == 401
+    payloads = [unauthenticated.get_json()]
+
+    _organization, _user = add_user(
+        app.extensions["db"],
+        org_name="API Contract Org",
+        slug="api-contract-org",
+        email="api-contract@release-gate.test",
+        role="owner",
+    )
+    client = app.test_client()
+    login(client, "api-contract@release-gate.test")
+    missing = client.get("/api/v1/jobs/nonexistent-job-id")
+    wrong_method = client.post("/api/v1/datasets")
+    assert missing.status_code == 404
+    assert wrong_method.status_code == 405
+    payloads.extend([missing.get_json(), wrong_method.get_json()])
+
+    for response, payload in zip(
+        [unauthenticated, missing, wrong_method], payloads, strict=True
+    ):
+        assert set(payload) == {"error", "code", "request_id"}
+        assert payload["code"] == response.status_code
+        assert payload["error"]
+        assert payload["request_id"] == response.headers["X-Request-ID"]
+
+    spec_path = pathlib.Path(__file__).resolve().parents[1] / "docs" / "openapi-v1.json"
+    spec = json.loads(spec_path.read_text(encoding="utf-8"))
+    assert spec["openapi"].startswith("3.1.")
+    assert {
+        "/api/v1/jobs/{job_id}",
+        "/api/v1/datasets",
+        "/api/v1/models",
+    }.issubset(spec["paths"])
+    error_schema = spec["components"]["schemas"]["ApiError"]
+    assert set(error_schema["required"]) == {"error", "code", "request_id"}
+    for path in spec["paths"].values():
+        for operation in path.values():
+            for response_code in ("401", "405", "429"):
+                assert response_code in operation["responses"]
+
+
+def test_job_failure_messages_do_not_leak_internal_filesystem_paths():
+    from bankpropensity.data.io import DatasetReadError
+    from bankpropensity.jobs import _safe_job_error_message
+
+    secret_path = "/srv/bankpropensity/private/tenant-dataset.csv"
+    internal_error = _safe_job_error_message(FileNotFoundError(secret_path))
+    assert secret_path not in internal_error
+    assert internal_error == "Job could not be completed due to an internal error."
+
+    validation_error = _safe_job_error_message(
+        DatasetReadError("The dataset contains duplicate column names.")
+    )
+    assert validation_error == "The dataset contains duplicate column names."
+    assert len(validation_error) <= 400
