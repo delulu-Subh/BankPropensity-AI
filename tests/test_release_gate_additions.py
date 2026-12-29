@@ -831,3 +831,92 @@ def test_job_idempotency_retention_is_bounded_and_supports_recovery_keys(tmp_pat
             idempotency_key="invalid-retention-key",
             idempotency_ttl_hours=0,
         )
+
+
+def test_upload_recovery_503_preserves_original_request_token(tmp_path, monkeypatch):
+    from bankpropensity import web
+
+    app = make_app(tmp_path)
+    db = app.extensions["db"]
+    organization, user = add_user(
+        db,
+        org_name="Upload Token Recovery Org",
+        slug="upload-token-recovery-org",
+        email="upload-token-recovery@release-gate.test",
+        role="owner",
+    )
+    client = app.test_client()
+    login(client, "upload-token-recovery@release-gate.test")
+    upload_request_key = upload_request_key_from_html(
+        client.get("/datasets/upload").get_data(as_text=True)
+    )
+
+    created = client.post(
+        "/datasets/upload",
+        data={
+            "upload_request_key": upload_request_key,
+            "file": (io.BytesIO(CSV), "recover-token.csv"),
+        },
+        content_type="multipart/form-data",
+    )
+    assert created.status_code == 302
+
+    with db.transaction(
+        org_id=organization["id"], user_id=user["id"]
+    ) as session:
+        row = session.fetchone(
+            "SELECT id, metadata FROM datasets "
+            "WHERE organization_id = ? AND created_by = ? AND upload_request_key = ?",
+            (organization["id"], user["id"], upload_request_key),
+        )
+        metadata = json.loads(row["metadata"])
+        metadata["auto_analysis"] = {"errors": ["simulated transient queue failure"]}
+        session.execute(
+            "UPDATE datasets SET metadata = ? WHERE organization_id = ? AND id = ?",
+            (json.dumps(metadata), organization["id"], row["id"]),
+        )
+
+    original_queue = web._queue_automatic_dataset_analyses
+
+    def fail_recovery(*_args, **_kwargs):
+        raise RuntimeError("simulated temporary recovery outage")
+
+    monkeypatch.setattr(web, "_queue_automatic_dataset_analyses", fail_recovery)
+    failed = client.post(
+        "/datasets/upload",
+        data={
+            "upload_request_key": upload_request_key,
+            "file": (io.BytesIO(CSV), "recover-token.csv"),
+        },
+        content_type="multipart/form-data",
+    )
+    assert failed.status_code == 503
+    returned_html = failed.get_data(as_text=True)
+    returned_token = upload_request_key_from_html(returned_html)
+    assert returned_token == upload_request_key
+
+    monkeypatch.setattr(web, "_queue_automatic_dataset_analyses", original_queue)
+    recovered = client.post(
+        "/datasets/upload",
+        data={
+            "upload_request_key": returned_token,
+            "file": (io.BytesIO(CSV), "recover-token.csv"),
+        },
+        content_type="multipart/form-data",
+    )
+    assert recovered.status_code == 302
+    assert recovered.headers["Location"] == created.headers["Location"]
+
+    with db.transaction(
+        org_id=organization["id"], user_id=user["id"]
+    ) as session:
+        assert session.scalar(
+            "SELECT COUNT(*) FROM datasets "
+            "WHERE organization_id = ? AND created_by = ?",
+            (organization["id"], user["id"]),
+        ) == 1
+        assert session.scalar(
+            "SELECT COUNT(*) FROM audit_events "
+            "WHERE organization_id = ? AND actor_user_id = ? AND action = 'dataset.uploaded'",
+            (organization["id"], user["id"]),
+        ) == 1
