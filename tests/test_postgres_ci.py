@@ -1220,9 +1220,7 @@ def test_postgres_upload_reconciles_when_connection_drops_during_commit(
     import time
     from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-    from bankpropensity import web
     from bankpropensity.auth import hash_password
-    from bankpropensity.web import create_app
 
     organization_id = uuid.uuid4()
     user_id = uuid.uuid4()
@@ -1244,7 +1242,6 @@ def test_postgres_upload_reconciles_when_connection_drops_during_commit(
     process = None
     parent_pipe = None
     child_pipe = None
-    app = None
     admin = None
     trigger_created = False
     terminated_backend = None
