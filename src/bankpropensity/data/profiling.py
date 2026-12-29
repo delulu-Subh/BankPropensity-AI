@@ -1146,14 +1146,14 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
                 numeric_source = (
                     series.astype("string")
                     .str.strip()
-                    .str.replace(r"^[£$€₹]\\s*", "", regex=True)
+                    .str.replace(r"^[£$€₹]\s*", "", regex=True)
                     .str.replace(",", "", regex=False)
                     .str.replace("%", "", regex=False)
                 )
                 sample_source = (
                     analysis_sample[column].astype("string")
                     .str.strip()
-                    .str.replace(r"^[£$€₹]\\s*", "", regex=True)
+                    .str.replace(r"^[£$€₹]\s*", "", regex=True)
                     .str.replace(",", "", regex=False)
                     .str.replace("%", "", regex=False)
                 )
