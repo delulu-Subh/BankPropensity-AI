@@ -1,5 +1,6 @@
 """Additional release-gate tests for high-risk BankPropensity AI flows."""
 
+# isort: skip_file
 from __future__ import annotations
 
 import io
