@@ -29,6 +29,12 @@ POST_OUTCOME_TERMS = {"duration", "call_duration", "result_after_call", "subscri
 def _json_value(value: Any) -> Any:
     if value is None:
         return None
+    try:
+        missing = pd.isna(value)
+        if isinstance(missing, (bool, np.bool_)) and bool(missing):
+            return None
+    except (TypeError, ValueError):
+        pass
     if isinstance(value, (float, np.floating)) and not math.isfinite(float(value)):
         return None
     if isinstance(value, (np.integer,)):
@@ -249,7 +255,7 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
         }[detected_type]
         item: dict[str, Any] = {
             "name": column_name,
-            "dtype": detected_type,
+            "dtype": "date" if column_name in date_columns else str(series.dtype),
             "detected_type": detected_type,
             "feature_role": feature_role,
             "training_action": training_action,
@@ -309,11 +315,6 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
             warnings.append(
                 f"'{column_name}' looks like an identifier. It is excluded by default; "
                 "review the feature inventory before training if it carries legitimate signal."
-            )
-        if text_field:
-            warnings.append(
-                f"'{column_name}' appears to contain free text. It is retained as a "
-                "frequency-aware categorical field; semantic NLP is not yet applied."
             )
         if date_field:
             warnings.append(
