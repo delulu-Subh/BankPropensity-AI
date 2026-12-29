@@ -19,8 +19,8 @@ from bankpropensity.db import Database, json_dumps, json_loads, utcnow_iso
 from bankpropensity.metrics_obs import metrics
 from bankpropensity.modeling.exports import csv_bytes, metrics_xlsx_bytes
 from bankpropensity.modeling.trainer import score_frame, train_models
-from bankpropensity.modeling.unsupervised import run_unsupervised_analysis
 from bankpropensity.modeling.forecasting import run_time_series_forecast
+from bankpropensity.modeling.unsupervised import run_unsupervised_analysis
 from bankpropensity.reporting import build_decision_report
 from bankpropensity.storage import Storage, new_id, validate_id
 from bankpropensity.worker_health import write_worker_heartbeat
@@ -60,7 +60,14 @@ def enqueue_job(
     source_ip: str | None = None,
 ) -> dict[str, Any]:
     """Create a job AND its transactional outbox event in one ACID commit."""
-    if kind not in {"train", "batch_score", "report_pdf", "metrics_xlsx", "unsupervised_analysis", "time_series_forecast"}:
+    if kind not in {
+        "train",
+        "batch_score",
+        "report_pdf",
+        "metrics_xlsx",
+        "unsupervised_analysis",
+        "time_series_forecast",
+    }:
         raise ValueError(f"Unsupported job kind: {kind}")
 
     clean_key = (idempotency_key or "").strip()[:128] or None
