@@ -904,12 +904,6 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
                 else {
                     "true_count": int((series == True).sum()),  # noqa: E712
                     "false_count": int((series == False).sum()),  # noqa: E712
-                    "true_pct": round(
-                        float((series == True).mean()) * 100.0, 2  # noqa: E712
-                    ),
-                    "false_pct": round(
-                        float((series == False).mean()) * 100.0, 2  # noqa: E712
-                    ),
                 }
             )
         elif is_numeric:
