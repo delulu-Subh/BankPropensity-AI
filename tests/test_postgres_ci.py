@@ -100,6 +100,28 @@ def test_postgres_tenant_rls_and_worker_role_separation():
             (org_b, user_b, f"ci.tenant-b.{suffix}"),
         )
 
+        legacy_ip_action = f"ci.legacy_source_ip.{suffix}"
+        legacy_source_ip = "203.0.113.42"
+        admin.execute(
+            "INSERT INTO audit_events "
+            "(organization_id, actor_user_id, action, resource_type, outcome, source_ip) "
+            "VALUES (%s, %s, %s, 'privacy_backfill_test', 'success', %s)",
+            (org_b, user_b, legacy_ip_action, legacy_source_ip),
+        )
+        updated_ip_rows = admin.execute(
+            "SELECT bankpropensity_backfill_legacy_audit_source_ip_hashes()"
+        ).fetchone()[0]
+        assert updated_ip_rows == 1
+        legacy_ip_record = admin.execute(
+            "SELECT source_ip::text, source_ip_hash FROM audit_events "
+            "WHERE organization_id = %s AND action = %s",
+            (org_b, legacy_ip_action),
+        ).fetchone()
+        assert legacy_ip_record == (
+            None,
+            hashlib.sha256(legacy_source_ip.encode("utf-8")).hexdigest(),
+        )
+
     try:
         web_db = Database(WEB_DSN)
         validate_postgres_runtime_role(web_db, worker=False)
