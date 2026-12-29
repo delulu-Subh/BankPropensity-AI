@@ -64,9 +64,9 @@ Categorical pairwise association is summarized with bias-corrected Cramer's V. B
 ### Phase 3 — Stronger AutoML and execution speed
 
 - [ ] Expand estimator families and add time-budgeted hyperparameter search with early stopping and a reproducible search budget.
-- [ ] Add explicit class-imbalance strategies and compare them without contaminating validation or test partitions.
+- [x] Compare unweighted and class-weighted binary logistic regression candidates on the same validation partition; the multiclass family also uses balanced class weighting. Resampling strategies and broader calibration analysis remain future work.
 - [x] Bound fit-row sampling, encoded feature count, dense-memory estimates, and batch-scoring chunk size; use sparse matrices for supported unsupervised workflows. Broader sparse supervised estimators still need work.
-- [ ] Add a benchmark suite for profiling, preprocessing, training, scoring, report generation, and concurrent worker throughput.
+- [x] Add a fixed-seed ML estimator benchmark across public scikit-learn and synthetic imbalanced datasets, recording per-trial held-out metrics, runtime, fingerprints and software versions. Profiling, scoring, report and concurrent-worker throughput benchmarks remain future work.
 - [ ] Add job cancellation, queue back-pressure, retry visibility, and resource-aware worker limits where missing.
 - [ ] Keep quick profile insights independent of expensive model fitting.
 
@@ -88,7 +88,7 @@ Categorical pairwise association is summarized with bias-corrected Cramer's V. B
 - [x] Add equal-width probability reliability bins, expected calibration error, Brier score, and log loss for binary classification; retain the calibration caveat in reports.
 - [x] Add optional binary-classification subgroup diagnostics on held-out test rows, suppressing groups with fewer than 20 rows and explicitly distinguishing diagnostics from fairness certification. Multiclass/regression subgroup parity and legal fairness assessment remain future work.
 - [x] Add model cards, SHA-256 dataset/schema fingerprints, reproducible run metadata, and source-dataset/model lineage. A versioned registry with promotion/rollback remains future work.
-- [ ] Add drift checks for schema, feature distributions, target prevalence, and model performance when outcome labels become available.
+- [x] Add training-partition feature references, PSI/unseen-category/schema diagnostics, and optional labelled performance comparison for binary, multiclass and regression models. Alerting, ongoing scheduled monitoring and outcome-delay handling remain future work.
 - [ ] Add configurable review alerts and model retirement/rollback workflows.
 - [ ] Preserve holdout isolation, leakage checks, and a human approval gate for high-impact use.
 

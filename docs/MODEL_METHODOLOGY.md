@@ -1,4 +1,4 @@
-# Model Methodology — BankPropensity AI 2.3.27
+# Model Methodology — BankPropensity AI 2.3.33
 
 ## Scope and prediction contract
 
@@ -29,7 +29,7 @@ The binary trainer compares:
 
 1. **LogisticRegressionScratch** — a NumPy full-batch logistic regression implementation.
 2. **Logistic Regression (reference)** — unweighted scikit-learn logistic regression.
-3. **Logistic Regression (balanced)** — a class-weighted scikit-learn candidate using inverse class-frequency weighting.
+3. **Logistic Regression (balanced)** — scikit-learn logistic regression with class weights inversely related to class frequencies.
 4. **Random Forest** — a tree-ensemble comparison with balanced subsample weights.
 
 For input matrix (X), weights (w), and intercept (b), the linear score and probability are:
@@ -123,6 +123,12 @@ The application reports model error and the last-value baseline error. Compare t
 ## Model cards, fingerprints, and lineage
 
 Every supervised training bundle now records a SHA-256 fingerprint of the ordered input rows and schema, a run fingerprint covering the recorded configuration and library versions, and lineage to the source dataset and training job. A downloadable JSON model card states intended use, excluded/included predictors, validation design, held-out metrics, training coverage and known limitations. The card is generated from recorded evidence; it is not an independent model-risk approval or fairness certification.
+
+## Drift references and monitoring
+
+Supervised model bundles retain aggregate feature-distribution references computed from the training partition only. A comparison dataset is checked for missing/unexpected columns, numeric population stability index (PSI), categorical unseen levels and missingness-rate changes. Categorical reference levels are stored as hashes rather than raw level strings. The commonly used PSI bands of 0.10 and 0.25 are heuristic review signals, not statistical tests or proof of harmful drift.
+
+Fresh performance metrics are calculated only when the comparison file includes the original target and enough valid labels. Unlabelled data can support feature-drift screening, but it cannot establish accuracy, recall or error-rate drift. The current workflow is an on-demand diagnostic, not a scheduled alerting or model-retirement system.
 
 ## Metrics, explanations, and interpretation
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.3.33 — 2026-12-30 · Drift monitoring and reproducible ML benchmarks
+
+- Capture numeric and hashed-categorical feature distributions from the training partition and compare new data with missingness, unseen-category, schema and PSI drift diagnostics.
+- Add an authorized model-page drift check; evaluate new performance only when valid target labels are supplied.
+- Compare unweighted and class-weighted logistic regression candidates on the same validation split.
+- Add a fixed-seed benchmark runner for public scikit-learn datasets and a synthetic imbalanced dataset, with CI artifact reporting for metrics, runtime, fingerprints and library versions.
+
 ## 2.3.32 — 2026-12-30 · Model governance and structured ingestion
 
 - Attach deterministic SHA-256 dataset/schema fingerprints and run fingerprints including configuration and dependency versions to supervised model bundles.
