@@ -12,7 +12,7 @@ This roadmap describes the candidate implementation in PR #25 and the remaining 
 
 - [x] Bounded CSV and XLSX ingestion with schema, row, column, cell-size, and archive-expansion safeguards. Current data-reader limits include 50,000 rows and 200 columns.
 - [x] Dataset profiling for types, missingness, duplicates, cardinality, identifiers, sensitive fields, leakage candidates, and date fields.
-- [x] Fast, deterministic upload-time observations for numeric distributions, outliers, zero/negative values, categorical concentration, date coverage, numeric-looking text, numeric associations, and bounded segment comparisons.
+- [x] Fast, deterministic upload-time observations for numeric distributions, outliers, zero/negative values, categorical concentration, date coverage, numeric-looking text, numeric correlations, Cramer's V categorical associations, and bounded segment comparisons.
 - [x] Target assessment for binary classification, multiclass classification, and regression, with conservative recommendations and explicit handling of ambiguous targets.
 - [x] Supervised training that excludes unusable target rows, supports numeric-text regression targets under defined quality thresholds, and records used/dropped row counts.
 - [x] Task-specific model comparison for binary classification, multiclass classification, and regression, using validation-based selection and held-out evaluation.
@@ -37,6 +37,8 @@ This roadmap describes the candidate implementation in PR #25 and the remaining 
 - [x] Permit multiple analysis jobs for the same uploaded dataset.
 
 **Acceptance evidence:** automated tests cover CSV upload, the upload-to-worker path, binary and other supervised-target selection, feature selection, numeric-text handling, clustering, anomaly detection, forecasting, and tenant-scoped result downloads. The planner remains bounded by supported formats, the 50,000-row/200-column reader limits, worker resource limits, and conservative semantic heuristics.
+
+Categorical pairwise association is summarized with bias-corrected Cramer's V; frequent-itemset mining and association-rule discovery (for example, support/confidence/lift rule generation) remain a separate future capability.
 
 ### Phase 2 — Broader ingestion and larger datasets
 
