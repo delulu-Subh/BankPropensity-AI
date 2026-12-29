@@ -677,6 +677,20 @@ def train_multitask_models(
         group_column=group_column,
         group_values=group_values,
     )
+    if excluded_time_columns:
+        X = X.drop(columns=excluded_time_columns, errors="ignore")
+        numeric_columns = [
+            column for column in numeric_columns if column not in excluded_time_columns
+        ]
+        categorical_columns = [
+            column for column in categorical_columns if column not in excluded_time_columns
+        ]
+        boolean_columns = [
+            column for column in boolean_columns if column not in excluded_time_columns
+        ]
+        date_columns = [
+            column for column in date_columns if column not in excluded_time_columns
+        ]
     X_train = X.iloc[train_idx]
     X_val = X.iloc[validation_idx]
     X_test = X.iloc[test_idx]
