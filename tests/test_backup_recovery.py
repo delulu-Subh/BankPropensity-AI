@@ -509,3 +509,24 @@ def test_postgres_backup_dsn_rejects_invalid_query_port(tmp_path):
     )
     with pytest.raises(BackupError, match="port must be an integer"):
         postgres_environment(dsn)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "host=",
+        "user=",
+        "dbname=",
+    ],
+)
+def test_postgres_backup_dsn_rejects_empty_explicit_target_overrides(
+    tmp_path, query
+):
+    ca = tmp_path / "ca.crt"
+    ca.write_text("synthetic CA", encoding="ascii")
+    dsn = (
+        "postgresql://backup_admin@authority-host.example.test/authority_db"
+        f"?{query}&sslmode=verify-full&sslrootcert={ca}"
+    )
+    with pytest.raises(BackupError, match="effective host, login role and database name"):
+        postgres_environment(dsn)
