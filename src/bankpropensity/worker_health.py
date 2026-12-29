@@ -20,7 +20,7 @@ def heartbeat_path() -> pathlib.Path:
     if configured:
         return pathlib.Path(configured).expanduser()
     instance = pathlib.Path(
-        os.environ.get("BANKPROPENSITY_INSTANCE", Path.cwd() / "instance")
+        os.environ.get("BANKPROPENSITY_INSTANCE", pathlib.Path.cwd() / "instance")
     ).expanduser()
     return instance / ".worker-heartbeat"
 
