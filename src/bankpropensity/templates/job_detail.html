@@ -41,6 +41,16 @@
             {% endif %}
           </div>
           <p class="footnote">{{ job.result.get('method_label', 'Unsupervised analysis') }}. Features used: {{ job.result.get('features_used', [])|join(', ') }}.</p>
+          {% if job.result.get('excluded_features') %}
+            <details class="form-note">
+              <summary><b>Why fields were excluded</b></summary>
+              <ul class="warning-list">
+                {% for item in job.result.excluded_features %}
+                  <li><b>{{ item.column }}</b> — {{ item.reason }}</li>
+                {% endfor %}
+              </ul>
+            </details>
+          {% endif %}
         {% endif %}
         {% if job.result.get('missing_input_columns') %}
           <div class="notice compact-notice warn-notice">
