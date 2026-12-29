@@ -148,7 +148,7 @@ def _is_dynamic_import_function_expression(
 def _source_uses_pillow_imagemath(source: str, filename: str = "<source>") -> bool:
     """Fail closed on direct or dynamic Pillow imports and ImageMath references."""
     tree = ast.parse(source, filename=filename)
-    importlib_aliases: set[str] = set()
+    importlib_aliases: set[str] = {"importlib"}
     dynamic_import_aliases = {"__import__"}
     builtin_module_aliases: set[str] = set()
     nodes = list(ast.walk(tree))
