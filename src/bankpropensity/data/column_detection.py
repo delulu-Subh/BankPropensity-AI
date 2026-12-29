@@ -197,19 +197,9 @@ def is_identifier_like(series: pd.Series, column_name: str) -> bool:
             opaque_tokens.mean()
         ) >= 0.80
 
-    # Also catch unlabelled sequential integer keys, but do not discard continuous
-    # numeric measurements merely because most values happen to be distinct.
-    numeric = pd.to_numeric(values, errors="coerce").dropna().to_numpy(dtype=float)
-    if len(numeric) != count or not np.all(np.isfinite(numeric)):
-        return False
-    if not np.allclose(numeric, np.round(numeric)):
-        return False
-
-    ordered = np.unique(np.round(numeric).astype(np.int64))
-    if len(ordered) < 20:
-        return False
-    span = int(ordered[-1] - ordered[0] + 1)
-    return span <= int(np.ceil(len(ordered) * 1.05))
+    # Numeric sequences are ambiguous: they may be row keys, durations, counts,
+    # scores, dates, or measurements. Do not automatically remove them based on values.
+    return False
 
 
 def infer_identifier_columns(frame: pd.DataFrame) -> list[str]:
