@@ -20,6 +20,7 @@ from bankpropensity.metrics_obs import metrics
 from bankpropensity.modeling.exports import csv_bytes, metrics_xlsx_bytes
 from bankpropensity.modeling.trainer import score_frame, train_models
 from bankpropensity.modeling.unsupervised import run_unsupervised_analysis
+from bankpropensity.modeling.forecasting import run_time_series_forecast
 from bankpropensity.reporting import build_decision_report
 from bankpropensity.storage import Storage, new_id, validate_id
 from bankpropensity.worker_health import write_worker_heartbeat
@@ -59,7 +60,7 @@ def enqueue_job(
     source_ip: str | None = None,
 ) -> dict[str, Any]:
     """Create a job AND its transactional outbox event in one ACID commit."""
-    if kind not in {"train", "batch_score", "report_pdf", "metrics_xlsx", "unsupervised_analysis"}:
+    if kind not in {"train", "batch_score", "report_pdf", "metrics_xlsx", "unsupervised_analysis", "time_series_forecast"}:
         raise ValueError(f"Unsupported job kind: {kind}")
 
     clean_key = (idempotency_key or "").strip()[:128] or None
@@ -565,6 +566,58 @@ def _execute_job_inner(
                 "silhouette_score": analysis_summary.get("silhouette_score"),
                 "anomaly_count": analysis_summary.get("anomaly_count"),
                 "anomaly_pct": analysis_summary.get("anomaly_pct"),
+            }
+
+        elif kind == "time_series_forecast":
+            dataset_id = str(job.get("dataset_id") or "")
+            with db.transaction(org_id=org_id) as s:
+                ds = s.fetchone(
+                    "SELECT id, filename, deleted_at FROM datasets "
+                    "WHERE organization_id = ? AND id = ?",
+                    (org_id, dataset_id),
+                )
+            if not ds or ds.get("deleted_at"):
+                raise FileNotFoundError("Dataset was not found for this organization.")
+            frame = store.load_dataset(dataset_id)
+            _update_job_progress(db, organization_id=org_id, job_id=job_id, progress=10)
+            forecast_summary, workbook_bytes = run_time_series_forecast(
+                frame,
+                date_column=str(payload.get("date_column", "")),
+                target_column=str(payload.get("target_column", "")),
+                frequency=str(payload.get("frequency", "M")),
+                aggregation=str(payload.get("aggregation", "sum")),
+                horizon=int(payload.get("horizon", 12)),
+                progress_callback=lambda percent: _update_job_progress(
+                    db,
+                    organization_id=org_id,
+                    job_id=job_id,
+                    progress=min(95, 10 + int(percent * 0.85)),
+                ),
+            )
+            export_id = new_id()
+            store.save_export(export_id, ".xlsx", workbook_bytes)
+            result = {
+                "export_id": export_id,
+                "extension": ".xlsx",
+                "download_name": f"bankpropensity_forecast_{job_id[:8]}.xlsx",
+                "forecast_method": forecast_summary["selected_method"],
+                "date_column": forecast_summary["date_column"],
+                "target_column": forecast_summary["target_column"],
+                "frequency": forecast_summary["frequency"],
+                "frequency_label": forecast_summary["frequency_label"],
+                "aggregation": forecast_summary["aggregation"],
+                "horizon": forecast_summary["horizon"],
+                "observed_periods": forecast_summary["observed_periods"],
+                "imputed_periods": forecast_summary["imputed_periods"],
+                "invalid_date_rows": forecast_summary["invalid_date_rows"],
+                "invalid_target_rows": forecast_summary["invalid_target_rows"],
+                "backtest_folds": forecast_summary["backtest_folds"],
+                "backtest_points": forecast_summary["backtest_points"],
+                "mae": forecast_summary["mae"],
+                "rmse": forecast_summary["rmse"],
+                "smape_pct": forecast_summary["smape_pct"],
+                "baseline_mae": forecast_summary["baseline_mae"],
+                "interval_method": forecast_summary["interval_method"],
             }
 
         elif kind == "report_pdf":
