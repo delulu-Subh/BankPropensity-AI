@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.3.30 — 2026-12-29 · Enterprise STLC and production Compose hardening
+
+- Supply the mandatory AES-GCM storage-encryption key to both production Compose web and worker services.
+- Align web and worker heartbeat files with the shared persistent artifact volume.
+- Add a resolved Docker Compose contract validator and regression tests for shared secrets, distinct web/worker PostgreSQL roles and shared artifact/heartbeat storage.
+- Gate CI on the production Compose contract and add the enterprise STLC findings, adversarial test matrix, performance and chaos plan.
+
 ## 2.3.29 — 2026-12-29 · QA release hardening
 
 - Fail production readiness when the shared worker heartbeat is missing, stale, invalid, or unavailable; keep the public free demo profile unchanged.
