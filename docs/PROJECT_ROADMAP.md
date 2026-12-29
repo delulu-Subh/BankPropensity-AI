@@ -6,9 +6,9 @@ Build a dependable, general-purpose **structured tabular data intelligence and A
 
 The product contract is: upload a supported dataset, understand its structure and quality, recommend suitable analysis paths, run the selected workflow, validate the output, explain the result, and export it. It must state unsupported formats, ambiguous targets, data-quality problems, and resource limits explicitly. It must never claim to support every possible file or ML problem.
 
-This roadmap distinguishes the candidate implementation in PR #22 from features that still need to be built. A feature on an unmerged branch is not part of the live production application.
+This roadmap describes the candidate implementation in PR #25 and the remaining product work. These changes are not part of the live production application until the pull request is reviewed, merged, and safely deployed.
 
-## Candidate capabilities in PR #22 — pending merge and deployment
+## Candidate capabilities in PR #25 — pending review, merge, and safe deployment
 
 - [x] Bounded CSV and XLSX ingestion with schema, row, column, cell-size, and archive-expansion safeguards. Current data-reader limits include 50,000 rows and 200 columns.
 - [x] Dataset profiling for types, missingness, duplicates, cardinality, identifiers, sensitive fields, leakage candidates, and date fields.
@@ -26,17 +26,17 @@ This roadmap distinguishes the candidate implementation in PR #22 from features 
 
 ## Remaining product work
 
-### Phase 1 — Automatic analysis planner
+### Implemented in the PR #25 candidate — automatic analysis planner
 
-- [ ] Create one upload-to-analysis planner that evaluates the profile and presents the available workflows together.
-- [ ] Recommend binary or multiclass classification and regression only when a plausible target is supported.
-- [ ] Recommend clustering and anomaly detection when there is no usable target.
-- [ ] Recommend forecasting when a usable time field and numeric measure form a valid chronological series.
-- [ ] Explain the evidence, exclusions, confidence, minimum data requirements, and expected runtime for each recommendation.
-- [ ] Require confirmation when targets, date fields, or business meaning are ambiguous. Never silently select a target because it happens to be numeric or appears first.
-- [ ] Allow users to run more than one compatible analysis on the same dataset without re-uploading it.
+- [x] Profile supported uploads immediately and retain a complete original-column inventory.
+- [x] Recommend/queue binary or multiclass classification and regression when a target and task are defensible.
+- [x] Queue clustering and anomaly detection when the dataset has enough usable records and features, excluding identifiers, explicit labels, and sensitive attributes by default.
+- [x] Queue forecasts when one defensible date axis and named numeric measure/aggregation can be inferred.
+- [x] Create pending decisions for ambiguous targets, positive classes, time axes, or measure/aggregation choices rather than silently guessing.
+- [x] Run compatible jobs independently in the background and expose their status, progress, results, and errors on the dataset page.
+- [x] Permit multiple analysis jobs for the same uploaded dataset.
 
-**Acceptance:** tested fixtures for binary, multiclass, regression, target-free, time-series, mixed-purpose, and ambiguous datasets must produce the correct recommendations. An unsupported dataset must receive a clear explanation and safe alternatives, not a misleading workflow.
+**Acceptance evidence:** automated tests cover CSV upload, the upload-to-worker path, binary and other supervised-target selection, feature selection, numeric-text handling, clustering, anomaly detection, forecasting, and tenant-scoped result downloads. The planner remains bounded by supported formats, the 50,000-row/200-column reader limits, worker resource limits, and conservative semantic heuristics.
 
 ### Phase 2 — Broader ingestion and larger datasets
 
