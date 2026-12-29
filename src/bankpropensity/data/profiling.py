@@ -487,7 +487,10 @@ def _build_dataset_insights(
     for column in categorical_columns:
         name = str(column)
         item = by_name.get(name, {})
-        if item.get("sensitive") or item.get("identifier_like") or item.get("date_like"):
+        metric_semantic = _metric_semantic(name)
+        if item.get("sensitive") or item.get("date_like"):
+            continue
+        if item.get("identifier_like") and metric_semantic == "generic_numeric":
             continue
         raw = analysis_sample[column].dropna()
         if len(raw) < 20:
