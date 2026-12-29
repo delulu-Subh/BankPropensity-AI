@@ -80,26 +80,28 @@ The adapter's tests use a fake S3 client and do not prove access to a real bucke
 
 ### PostgreSQL roles
 
-Run the canonical migrations as a PostgreSQL superuser. Migration `0003_security_definer_role.sql` creates a separate `NOLOGIN BYPASSRLS` function-owner role because PostgreSQL `FORCE ROW LEVEL SECURITY` also applies to ordinary table owners. The role receives only the table privileges needed by the narrowly scoped login, queue-claim, and stale-job-recovery functions. Idempotency-key expiry purge remains an administrative operation. The web login must inherit `bankpropensity_web_runtime`, which in turn inherits `bankpropensity_runtime`. It receives limited identity-table access and the scoped `lookup_user_for_login(citext)` function, but no direct access to password hashes. Migration `0006_worker_role_separation.sql` creates `bankpropensity_worker_runtime`, which alone receives execute rights for cross-tenant queue claim/recovery. Migration `0007_web_worker_identity_privileges.sql` removes identity-table reads and login lookup from the shared runtime role; the worker login must inherit only `bankpropensity_worker_runtime`, not `bankpropensity_web_runtime`. Do not grant worker privileges to the web login. Neither application login may be a tenant-table owner, inherit `bankpropensity_definer`, or create objects in the `public` schema. Both application logins remain `NOBYPASSRLS` and are validated at application startup.
+The final PostgreSQL security model uses a distinct `NOLOGIN NOSUPERUSER NOBYPASSRLS` function-owner role. Its `SECURITY DEFINER` functions receive explicit per-table RLS policies only for the exact global login lookup, queue claim/recovery, and expiry-cleanup operations. The function owner does not own tenant tables and cannot bypass row-level security. Migration `0013_managed_postgres_function_roles.sql` enforces this model for both self-hosted and managed PostgreSQL installations. The web login inherits `bankpropensity_web_runtime`, which inherits the limited `bankpropensity_runtime` group and has scoped identity access plus `lookup_user_for_login(citext)`. The worker login inherits `bankpropensity_worker_runtime`, which alone receives execute rights for cross-tenant queue claim/recovery. Neither runtime login can access the other process's functions, inherit `bankpropensity_definer`, own tenant tables, bypass RLS, or create objects in `public`. Application startup validates these constraints. Historical migrations `0003` and `0007` remain checksum-pinned and unchanged.
 
 Provision the runtime logins using the operator-only script. Store these values in a secret manager and expose them only to the one-off operator shell:
 
-- BANKPROPENSITY_ADMIN_DATABASE_URL: verified-TLS DSN for a PostgreSQL superuser/migration owner. Migration 0003 explicitly requires superuser rights to create the isolated bankpropensity_definer function-owner role.
+- BANKPROPENSITY_ADMIN_DATABASE_URL: verified-TLS DSN for a PostgreSQL migration owner. Self-hosted bootstrap uses superuser. Render-managed PostgreSQL uses the `--managed-postgres-no-superuser` profile and requires CREATEROLE but not superuser.
 - BANKPROPENSITY_POSTGRES_CA_FILE: readable CA file used by sslmode=verify-full.
 - BANKPROPENSITY_WEB_DB_PASSWORD and BANKPROPENSITY_WORKER_DB_PASSWORD: two distinct, independently generated passwords, each at least 32 characters.
 
-The script creates or rotates bankpropensity_web_login and bankpropensity_worker_login, validates their attributes and exact group memberships, and refuses existing roles with extra memberships or unsafe attributes. It checks for a superuser before running any migrations. It never prints passwords or connection strings.
+The script creates or rotates `bankpropensity_web_login` and `bankpropensity_worker_login`, validates their attributes and exact group memberships, and refuses existing roles with extra memberships or unsafe attributes. It checks privileges before applying migrations. In managed mode it sets the managed migration profile only for the migration call, then restores the previous process environment. It never prints passwords or connection strings.
 
-PowerShell operator sequence:
+PowerShell operator sequence for a Render-managed database:
 
     $env:BANKPROPENSITY_ENV = "production"
-    $env:BANKPROPENSITY_ADMIN_DATABASE_URL = "<verified-TLS-superuser-dsn>"
+    $env:BANKPROPENSITY_ADMIN_DATABASE_URL = "<verified-TLS-external-managed-Postgres-DSN>"
     $env:BANKPROPENSITY_POSTGRES_CA_FILE = "C:\\secure\\postgres-ca.crt"
     # Populate both password variables from your secret manager; never put them in command arguments.
-    python scripts/provision_postgres_runtime_roles.py
-    python scripts/provision_postgres_runtime_roles.py --apply
+    python scripts/provision_postgres_runtime_roles.py --managed-postgres-no-superuser
+    python scripts/provision_postgres_runtime_roles.py --managed-postgres-no-superuser --apply
 
-The first command is a no-write preflight. The second applies pending migrations and provisions the two login roles. It can rotate their passwords on a rerun, so refresh the corresponding secret-manager entries before reconfiguring services. The two runtime users must never inherit each other's groups. Neither application login may inherit bankpropensity_definer.
+The first command is a no-write preflight. The second requires `CREATEROLE` (or superuser), registers the original checksums for legacy migrations `0003` and `0007` without executing their superuser-only SQL, applies `0013` to create the scoped `NOBYPASSRLS` function owner, and provisions the two login roles. Do not use this profile on an existing database that already ran the legacy BYPASSRLS migrations unless you have verified the new `0013` conversion path against a restorable copy first. For self-hosted PostgreSQL, omit `--managed-postgres-no-superuser` and run with a superuser migration DSN.
+
+The script can rotate the login passwords on a rerun, so refresh the corresponding secret-manager entries before reconfiguring services. The two runtime users must never inherit each other's groups. Neither application login may inherit `bankpropensity_definer`.
 
 Set BANKPROPENSITY_DATABASE_URL to the bankpropensity_web_login DSN in the web service and BANKPROPENSITY_WORKER_DATABASE_URL to the separate bankpropensity_worker_login DSN in the worker service. Keep BANKPROPENSITY_ADMIN_DATABASE_URL out of all long-running web/worker services. Startup fails if the web or worker DSN does not have its expected role membership, forced RLS, or exact queue-function privileges. On Render, use each database's external hostname/URL with sslmode=verify-full and a trusted CA bundle; the internal URL uses self-signed TLS and cannot satisfy the application's hostname-verification requirement. Keep the Postgres external IP allowlist empty until you obtain the Render web and worker outbound CIDRs, then add only those CIDRs. Do not use sslmode=require or disable verification to make an internal URL work.
 
@@ -109,10 +111,11 @@ For an existing login that you deliberately retain, do not reuse it until a data
 
 The production readiness probe checks web dependencies and worker heartbeat freshness. For separate web and worker services (such as Render), set BANKPROPENSITY_WORKER_HEARTBEAT_BACKEND=redis on both services. It uses the verified rediss:// rate-limit store so no shared container filesystem is required; missing, stale or unavailable Redis heartbeat returns HTTP 503. Docker Compose can retain file mode because web and worker intentionally mount the same private instance volume.
 
-For a manual review of pending SQL before applying it, the normal CLI remains available:
+For a manual review of pending SQL before applying it, the normal CLI remains available. On managed PostgreSQL, set the profile so the dry-run reports the two deferred legacy migrations:
 
     $env:BANKPROPENSITY_ENV = "production"
-    $env:BANKPROPENSITY_ADMIN_DATABASE_URL = "<verified-TLS-superuser-dsn>"
+    $env:BANKPROPENSITY_POSTGRES_MIGRATION_PROFILE = "managed-no-superuser"
+    $env:BANKPROPENSITY_ADMIN_DATABASE_URL = "<verified-TLS-managed-Postgres-DSN>"
     python -m bankpropensity.cli migrate --dry-run
 
 Then provision an organization and owner account using the same admin DSN:
