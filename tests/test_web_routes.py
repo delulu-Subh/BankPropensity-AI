@@ -217,6 +217,51 @@ def test_csrf_rejects_missing_token_when_enabled(tmp_path):
     assert ok_upload.status_code == 302
 
 
+def test_dataset_feature_selector_controls_background_model_predictors(tmp_path):
+    app, org, _user = _make_app_and_user(tmp_path, csrf_enabled=False)
+    client = _login(app.test_client())
+    store = Storage(tmp_path, signing_key=app.config["ARTIFACT_SIGNING_KEY"])
+    uploaded = client.post(
+        "/datasets/upload",
+        data={"file": (BytesIO(sample_csv()), "feature-selection.csv")},
+        content_type="multipart/form-data",
+    )
+    dataset_id = uploaded.headers["Location"].rstrip("/").split("/")[-1]
+
+    dataset_page = client.get(f"/datasets/{dataset_id}")
+    assert dataset_page.status_code == 200
+    page_text = dataset_page.get_data(as_text=True)
+    assert 'name="include_columns_present" value="yes"' in page_text
+    assert 'name="include_columns" value="age"' in page_text
+    assert 'name="include_columns" value="job"' in page_text
+
+    response = client.post(
+        f"/datasets/{dataset_id}/train",
+        data={
+            "target_column": "subscribed",
+            "positive_label": "yes",
+            "test_size": "0.2",
+            "scratch_epochs": "200",
+            "rf_estimators": "25",
+            "include_columns_present": "yes",
+            "include_columns": ["age", "job", "balance"],
+        },
+    )
+    assert response.status_code == 302
+    job_id = response.headers["Location"].rstrip("/").split("/")[-1]
+    assert run_worker_loop(app.extensions["db"], store, once=True) == 1
+    result = client.get(f"/api/v1/jobs/{job_id}").get_json()["result"]
+    run_id = result["model_run_id"]
+    bundle = store.load_model(
+        run_id,
+        organization_id=org["id"],
+        require_signature=True,
+    )
+
+    assert set(bundle["input_columns"]) == {"age", "job", "balance"}
+    assert "contact" not in bundle["input_columns"]
+
+
 def test_alternative_target_requires_confirmation_and_keeps_other_domain_features(tmp_path):
     app, org, _user = _make_app_and_user(tmp_path, csrf_enabled=False)
     client = _login(app.test_client())
