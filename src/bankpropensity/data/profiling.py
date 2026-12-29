@@ -882,7 +882,6 @@ def _build_workflow_recommendations(
     usable_features: list[str] = []
     for column in frame.columns:
         name = str(column)
-        item = by_name.get(name, {})
         lowered = name.casefold()
         if (
             name in identifier_columns
