@@ -811,7 +811,7 @@ def _build_observations(
 
 
 def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
-    """Return aggregate statistics only; never persist customer-level values."""
+    """Return privacy-preserving quality, distribution and business-oriented summaries."""
     if frame.empty:
         raise ValueError("Cannot profile an empty dataset.")
 
@@ -833,41 +833,57 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
         )
     ]
 
+    if row_count > PROFILE_SAMPLE_ROWS:
+        analysis_sample = frame.sample(
+            n=PROFILE_SAMPLE_ROWS,
+            random_state=PROFILE_SAMPLE_SEED,
+        )
+    else:
+        analysis_sample = frame
+
     for column in frame.columns:
         series = frame[column]
         unique_count = int(series.nunique(dropna=True))
         missing_count = int(series.isna().sum())
         column_name = str(column)
+        lowered = column_name.lower()
+        sensitive_field = bool(SENSITIVE_PATTERN.search(column_name))
+        identifier_field = column_name in identifier_columns
+        date_field = column_name in date_columns
+        is_boolean = column in boolean_columns
+        is_numeric = column in numeric_columns
         item: dict[str, Any] = {
             "name": column_name,
             "dtype": (
                 "date"
-                if column_name in date_columns
+                if date_field
                 else "boolean"
-                if column in boolean_columns
+                if is_boolean
                 else str(series.dtype)
             ),
             "missing": missing_count,
             "missing_pct": round(100.0 * missing_count / row_count, 2),
             "unique": unique_count,
             "unique_pct": round(100.0 * unique_count / row_count, 2),
+            "sensitive": sensitive_field,
+            "identifier_like": identifier_field,
+            "date_like": date_field,
         }
-
-        lowered = column_name.lower()
-        sensitive_field = bool(SENSITIVE_PATTERN.search(column_name))
-        identifier_field = column_name in identifier_columns
-        date_field = column_name in date_columns
 
         if date_field:
             non_missing_dates = series.loc[series.notna()]
             parsed_dates = non_missing_dates.map(date_value_to_epoch_days)
             invalid_date_count = int(parsed_dates.isna().sum())
-            ambiguous_date_count = int(non_missing_dates.map(is_ambiguous_date_value).sum())
+            ambiguous_date_count = int(
+                non_missing_dates.map(is_ambiguous_date_value).sum()
+            )
             item["date_parse"] = {
                 "valid": int(len(parsed_dates) - invalid_date_count),
                 "invalid": invalid_date_count,
                 "ambiguous": ambiguous_date_count,
             }
+            if not sensitive_field and not identifier_field:
+                item["date_summary"] = _date_summary(parsed_dates)
             if invalid_date_count:
                 warnings.append(
                     f"'{column_name}' contains {invalid_date_count:,} non-empty values "
@@ -881,40 +897,50 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
                     "before relying on temporal analysis."
                 )
 
-        if column in boolean_columns:
+        if is_boolean:
             item["summary"] = (
                 None
                 if sensitive_field or identifier_field
                 else {
                     "true_count": int((series == True).sum()),  # noqa: E712
                     "false_count": int((series == False).sum()),  # noqa: E712
+                    "true_pct": round(
+                        float((series == True).mean()) * 100.0, 2  # noqa: E712
+                    ),
+                    "false_pct": round(
+                        float((series == False).mean()) * 100.0, 2  # noqa: E712
+                    ),
                 }
             )
-        elif column in numeric_columns:
+        elif is_numeric:
+            item["semantic_type"] = (
+                "suppressed"
+                if sensitive_field or identifier_field
+                else _metric_semantic(column_name)
+            )
             if sensitive_field or identifier_field:
                 # Suppress even aggregates for sensitive/identifier-like fields.
                 item["summary"] = None
             else:
-                numeric = pd.to_numeric(series, errors="coerce")
-                item["summary"] = {
-                    "mean": _json_value(numeric.mean()),
-                    "std": _json_value(numeric.std()),
-                    "min": _json_value(numeric.min()),
-                    "median": _json_value(numeric.median()),
-                    "max": _json_value(numeric.max()),
-                }
+                item["summary"] = _numeric_summary(
+                    series,
+                    analysis_sample[column],
+                )
         elif sensitive_field or identifier_field or date_field:
             item["top_values"] = []
+            item["category_summary"] = None
         else:
-            # Counts are retained, category labels are omitted to avoid persisting
-            # names, rare labels, free text or other customer-identifying values.
-            counts = series.astype("string").fillna("<missing>").value_counts().head(5)
-            item["top_values"] = [{"count": int(count)} for count in counts.values]
-
-        item["sensitive"] = sensitive_field
-        item["identifier_like"] = identifier_field
-        item["date_like"] = date_field
-        columns.append(item)
+            # Store category counts only; do not persist customer labels or free text.
+            counts = (
+                series.astype("string")
+                .fillna("<missing>")
+                .value_counts()
+                .head(5)
+            )
+            item["top_values"] = [
+                {"count": int(count)} for count in counts.values
+            ]
+            item["category_summary"] = _category_summary(series)
 
         if sensitive_field:
             warnings.append(
@@ -937,16 +963,19 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
                 f"'{column_name}' may only be known after a campaign interaction. Check "
                 "prediction-time availability carefully to avoid target leakage."
             )
+        columns.append(item)
 
     if missing_total:
         warnings.append(
-            f"{missing_total:,} cells ({100.0 * missing_total / (row_count * column_count):.2f}%) "
+            f"{missing_total:,} cells "
+            f"({100.0 * missing_total / (row_count * column_count):.2f}%) "
             "are missing. Review missingness patterns before training."
         )
+    numeric_values = frame.select_dtypes(include=[np.number])
     infinite_cells = (
         int(
             np.isinf(
-                frame.select_dtypes(include=[np.number]).to_numpy(
+                numeric_values.to_numpy(
                     dtype=float,
                     na_value=np.nan,
                 )
@@ -960,11 +989,16 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
             f"{infinite_cells:,} numeric cells contain positive or negative infinity; "
             "they will be treated as missing during modelling."
         )
+
     duplicates = int(frame.duplicated().sum())
     binary_targets = _binary_target_candidates(frame, columns)
     automl = build_automl_assessment(frame, binary_targets, columns)
     observations = _build_observations(
-        columns, binary_targets, missing_total, duplicates, row_count
+        columns,
+        binary_targets,
+        missing_total,
+        duplicates,
+        row_count,
     )
     leakage_suspects = automl.get("leakage_suspects") or []
     if leakage_suspects:
@@ -996,11 +1030,22 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
             "This is not a guarantee of data suitability."
         )
 
+    insights = _build_dataset_insights(
+        frame,
+        columns,
+        numeric_columns,
+        categorical_columns,
+        row_count,
+        analysis_sample,
+    )
     return {
-        "schema_version": 5,
+        "schema_version": 6,
         "rows": int(row_count),
         "columns_count": int(column_count),
-        "memory_mb": round(float(frame.memory_usage(index=True, deep=True).sum()) / (1024**2), 3),
+        "memory_mb": round(
+            float(frame.memory_usage(index=True, deep=True).sum()) / (1024**2),
+            3,
+        ),
         "missing_cells": missing_total,
         "duplicate_rows": duplicates,
         "numeric_columns": [str(column) for column in numeric_columns],
@@ -1012,7 +1057,19 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
         "automl": automl,
         "columns": columns,
         "observations": observations,
+        "insights": insights,
+        "statistical_context": {
+            "analysis_sample_rows": int(len(analysis_sample)),
+            "sample_row_limit": PROFILE_SAMPLE_ROWS,
+            "sample_seed": PROFILE_SAMPLE_SEED,
+            "sample_method": (
+                "fixed_seed_random_sample"
+                if row_count > PROFILE_SAMPLE_ROWS
+                else "full_dataset"
+            ),
+            "findings_are_descriptive": True,
+        },
         "warnings": list(dict.fromkeys(warnings)),
-        # No raw values or row previews are persisted in metadata.
+        # No raw values, category labels or row previews are persisted in metadata.
         "preview": [],
     }
