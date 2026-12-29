@@ -525,7 +525,7 @@ def _build_dataset_insights(
         numeric_source = (
             raw.astype("string")
             .str.strip()
-            .str.replace(r"^[£$€₹]\\s*", "", regex=True)
+            .str.replace(r"^[£$€₹]\s*", "", regex=True)
             .str.replace(",", "", regex=False)
             .str.replace("%", "", regex=False)
         )
@@ -568,7 +568,7 @@ def _build_dataset_insights(
             source = (
                 analysis_sample[name].astype("string")
                 .str.strip()
-                .str.replace(r"^[£$€₹]\\s*", "", regex=True)
+                .str.replace(r"^[£$€₹]\s*", "", regex=True)
                 .str.replace(",", "", regex=False)
                 .str.replace("%", "", regex=False)
             )
