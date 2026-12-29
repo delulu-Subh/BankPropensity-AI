@@ -421,6 +421,8 @@ def _execute_job_inner(
                 "test_metrics": bundle["test_metrics"],
                 "validation_metrics": bundle["validation_metrics"],
                 "rows": bundle["row_count"],
+                "target_rows_used": bundle.get("target_rows_used", bundle["row_count"]),
+                "target_rows_dropped": bundle.get("target_rows_dropped", 0),
                 "training_sample": bundle.get("training_sample", {}),
                 "date_parse_diagnostics": bundle.get("date_parse_diagnostics", []),
                 "schema_version": 2,
@@ -482,7 +484,12 @@ def _execute_job_inner(
                         run_id,
                     )
                 raise
-            result = {"model_run_id": run_id, "champion_name": bundle["champion_name"]}
+            result = {
+                "model_run_id": run_id,
+                "champion_name": bundle["champion_name"],
+                "target_rows_used": bundle.get("target_rows_used", bundle["row_count"]),
+                "target_rows_dropped": bundle.get("target_rows_dropped", 0),
+            }
             with db.transaction(org_id=org_id, immediate=True) as s:
                 s.execute(
                     "UPDATE jobs SET model_run_id = ? WHERE organization_id = ? AND id = ?",
