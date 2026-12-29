@@ -11,9 +11,10 @@ import uuid
 from pathlib import Path
 from urllib.parse import urljoin
 
+from playwright.sync_api import sync_playwright
+
 from bankpropensity.auth import create_organization, provision_user
 from bankpropensity.db import Database
-from playwright.sync_api import sync_playwright
 
 
 PASSWORD = "Browser-ML-E2E-Only-2026!"
