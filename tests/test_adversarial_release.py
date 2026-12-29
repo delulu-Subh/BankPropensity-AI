@@ -384,7 +384,8 @@ def test_expired_worker_cannot_overwrite_reclaimed_jobs_terminal_state(
         heartbeat_snapshot.append(utcnow_iso())
         with db.transaction(org_id=org["id"], immediate=True) as session:
             session.execute(
-                "UPDATE jobs SET heartbeat_at = ? WHERE organization_id = ? AND id = ?",
+                "UPDATE jobs SET heartbeat_at = ?, progress = 35 "
+                "WHERE organization_id = ? AND id = ?",
                 (heartbeat_snapshot[0], org["id"], queued["id"]),
             )
 
@@ -430,14 +431,16 @@ def test_expired_worker_cannot_overwrite_reclaimed_jobs_terminal_state(
 
     with db.transaction(org_id=org["id"]) as session:
         current = session.fetchone(
-            "SELECT status, worker_id, attempt_count, heartbeat_at, progress, result, error_code "
-            "FROM jobs WHERE organization_id = ? AND id = ?",
+            "SELECT status, worker_id, attempt_count, heartbeat_at, progress, result, "
+            "error_code, error_message FROM jobs "
+            "WHERE organization_id = ? AND id = ?",
             (org["id"], queued["id"]),
         )
     assert current["status"] == "running"
     assert current["worker_id"] == "worker-A"
     assert current["attempt_count"] == worker_b_claims[0]["attempt_count"]
     assert current["heartbeat_at"] == heartbeat_snapshot[0]
-    assert current["progress"] == 20
+    assert current["progress"] == 35
     assert json.loads(current["result"] or "{}") == {}
     assert current["error_code"] is None
+    assert current["error_message"] is None

@@ -352,8 +352,9 @@ def claim_next_job(db: Database, *, worker_id: str) -> dict[str, Any] | None:
             job_id = str(row["id"])
             attempts = int(row["attempt_count"]) + 1
             s.execute(
-                "UPDATE jobs SET status = 'running', attempt_count = ?, worker_id = ?, "
-                "heartbeat_at = ?, started_at = COALESCE(started_at, ?) "
+                "UPDATE jobs SET status = 'running', progress = 0, attempt_count = ?, "
+                "worker_id = ?, heartbeat_at = ?, started_at = COALESCE(started_at, ?), "
+                "error_code = NULL, error_message = NULL "
                 "WHERE organization_id = ? AND id = ? AND status = 'queued'",
                 (attempts, worker_id, now_iso, now_iso, org_id, job_id),
             )
@@ -363,8 +364,11 @@ def claim_next_job(db: Database, *, worker_id: str) -> dict[str, Any] | None:
                 (now_iso, org_id, job_id),
             )
             row["status"] = "running"
+            row["progress"] = 0
             row["attempt_count"] = attempts
             row["worker_id"] = worker_id
+            row["error_code"] = None
+            row["error_message"] = None
             row["payload"] = json_loads(row.get("payload"), {})
             row["result"] = json_loads(row.get("result"), {})
             return row
