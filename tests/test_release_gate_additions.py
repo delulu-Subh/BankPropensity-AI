@@ -228,11 +228,16 @@ def test_idempotency_and_prediction_contract_reject_replay_conflict_and_maliciou
         email="jobs@release-gate.test",
         role="owner",
     )
+    client = app.test_client()
+    login(client, "jobs@release-gate.test")
+    dataset_id = upload_csv(client)
+
     first = enqueue_job(
         db,
         organization_id=organization["id"],
         requested_by=user["id"],
         kind="train",
+        dataset_id=dataset_id,
         payload={"target_column": "subscribed", "positive_label": "yes"},
         idempotency_key="qa-release-gate-key-001",
     )
@@ -253,6 +258,7 @@ def test_idempotency_and_prediction_contract_reject_replay_conflict_and_maliciou
             organization_id=organization["id"],
             requested_by=user["id"],
             kind="train",
+            dataset_id=dataset_id,
             payload={"target_column": "balance", "positive_label": "yes"},
             idempotency_key="qa-release-gate-key-001",
         )
