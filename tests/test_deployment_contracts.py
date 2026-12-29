@@ -143,6 +143,20 @@ def test_production_compose_accepts_distinct_effective_libpq_user_query_override
     validate_compose_contract(config)
 
 
+def test_production_compose_decodes_effective_libpq_user_query_exactly_once():
+    config = compose_config()
+    config["services"]["web"]["environment"]["BANKPROPENSITY_DATABASE_URL"] = (
+        "postgresql://authority-web@postgres:5432/bankpropensity"
+        "?user=effective%252Frole"
+    )
+    config["services"]["worker"]["environment"]["BANKPROPENSITY_WORKER_DATABASE_URL"] = (
+        "postgresql://authority-worker@postgres:5432/bankpropensity"
+        "?user=effective%2Frole"
+    )
+    # libpq decodes each query value once: "%2F" and "/" are distinct role names.
+    validate_compose_contract(config)
+
+
 def test_production_compose_rejects_duplicate_libpq_user_query_parameters():
     config = compose_config()
     config["services"]["worker"]["environment"]["BANKPROPENSITY_WORKER_DATABASE_URL"] = (
