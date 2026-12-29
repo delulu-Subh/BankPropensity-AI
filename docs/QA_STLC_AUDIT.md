@@ -19,7 +19,7 @@ User-visible flows covered: login/logout; dataset upload/profile; automatic anal
 | P1 | Production readiness did not verify background worker liveness | Addressed on this branch with shared-volume heartbeat and 90-second freshness gate |
 | P2 | Log redaction missed nested lists and exception tracebacks | Addressed on this branch |
 | P2 | Concurrent idempotency and worker-claim races need live PostgreSQL testing | Addressed in isolated PostgreSQL CI: same-token upload races, conflicting-payload races, held-row worker claim contention and commit-boundary failure tests pass |
-| P2 | Existing load smoke test covered health only, not ML workflows | k6 readiness profile added; authenticated workload test remains open |
+| P2 | Measured authenticated application capacity is not established | k6 readiness profile is infrastructure-only; authenticated ML browser E2E now covers the workflow, but sustained throughput/load measurements remain open |
 | P2 | Browser coverage was limited to Chromium upload smoke | Addressed in CI with Chromium/Firefox/WebKit upload/profile/delete, plus authenticated Chromium ML, session-revocation, cross-tenant, offline-poll and responsive/accessibility-markup checks; full assistive-technology validation remains open |
 
 ## Functional / edge-case matrix
