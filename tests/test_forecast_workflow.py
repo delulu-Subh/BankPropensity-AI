@@ -201,7 +201,8 @@ def test_forecast_route_rejects_non_numeric_targets_and_invalid_horizons(tmp_pat
         session.execute(
             "INSERT INTO datasets "
             "(id, organization_id, created_by, filename, extension, object_key, metadata, "
-            "metadata_schema_version, row_count, column_count, size_bytes, sha256, status, created_at) "
+            "metadata_schema_version, row_count, column_count, size_bytes, sha256, status, "
+            "created_at) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, 2, ?, ?, ?, ?, 'ready', ?)",
             (
                 dataset_id,
