@@ -18,10 +18,12 @@ from bankpropensity.db import Database
 
 PASSWORD = "Browser-ML-E2E-Only-2026!"
 EMAIL = f"browser-ml-{uuid.uuid4().hex[:12]}@example.test"
+SECOND_PASSWORD = "Browser-ML-Tenant-B-Only-2026!"
+SECOND_EMAIL = f"browser-ml-b-{uuid.uuid4().hex[:12]}@example.test"
 
 
-def _seed_owner(instance: Path) -> None:
-    """Create a real, isolated owner account in the ephemeral CI SQLite database."""
+def _seed_owner(instance: Path) -> str:
+    """Create two isolated tenant owners in the ephemeral CI SQLite database."""
     database_path = instance / "bankpropensity.db"
     db = Database(f"sqlite:///{database_path.as_posix()}")
     try:
@@ -49,8 +51,30 @@ def _seed_owner(instance: Path) -> None:
             )
         if not seeded or not seeded["is_active"] or not membership:
             raise AssertionError("The authenticated E2E owner was not persisted.")
+
+        second_org = create_organization(
+            db,
+            name="BankPropensity Browser ML E2E Tenant B",
+            slug=f"browser-ml-b-{uuid.uuid4().hex[:12]}",
+        )
+        second_user = provision_user(
+            db,
+            organization_id=second_org["id"],
+            email=SECOND_EMAIL,
+            password=SECOND_PASSWORD,
+            display_name="Browser ML E2E Tenant B Owner",
+            role="owner",
+        )
+        with db.transaction() as session:
+            second_membership = session.fetchone(
+                "SELECT role FROM memberships WHERE organization_id = ? AND user_id = ?",
+                (second_org["id"], second_user["id"]),
+            )
+        if not second_membership:
+            raise AssertionError("The second tenant owner was not persisted.")
     finally:
         db.close()
+    return SECOND_EMAIL
 
 
 def _training_csv() -> bytes:
@@ -202,7 +226,7 @@ def main() -> int:
     instance = Path(
         os.environ.get("BANKPROPENSITY_INSTANCE", Path.cwd() / "instance")
     ).resolve()
-    _seed_owner(instance)
+    second_owner_email = _seed_owner(instance)
 
     training_payload = _training_csv()
     with sync_playwright() as playwright:
@@ -332,6 +356,7 @@ def main() -> int:
         batch_href = batch_download.get_attribute("href")
         if not batch_href:
             raise AssertionError("Successful batch scoring did not publish an export link.")
+        batch_export_id = batch_href.rstrip("/").split("/")[-1]
         batch_response = page.context.request.get(urljoin(base_url, batch_href))
         batch_bytes = batch_response.body()
         if (
@@ -363,6 +388,7 @@ def main() -> int:
         report_href = report_download.get_attribute("href")
         if not report_href:
             raise AssertionError("Successful PDF report job did not publish an export link.")
+        report_export_id = report_href.rstrip("/").split("/")[-1]
         report_response = page.context.request.get(urljoin(base_url, report_href))
         if report_response.status != 200 or not report_response.body().startswith(b"%PDF-"):
             raise AssertionError(
@@ -380,11 +406,92 @@ def main() -> int:
             if status != "succeeded":
                 raise AssertionError(f"Completed {kind} job is not visible to its owner.")
 
+        # Preserve a second copy of the authenticated cookie to verify server-side
+        # logout revocation, not merely deletion of the browser's local cookie.
+        stale_context = browser.new_context()
+        stale_context.add_cookies(page.context.cookies(base_url))
+        stale_client = stale_context.request
+
+        logout_token = page.locator(
+            "form[action='/logout'] input[name='csrf_token']"
+        ).get_attribute("value")
+        if not logout_token:
+            raise AssertionError("The authenticated owner page did not expose a logout CSRF token.")
+        logout_response = page.context.request.post(
+            f"{base_url}/logout",
+            data={"csrf_token": logout_token},
+        )
+        if logout_response.status != 302:
+            raise AssertionError(
+                f"Owner logout did not complete successfully: HTTP {logout_response.status}."
+            )
+        revoked_response = stale_client.get(f"{base_url}/api/v1/models")
+        if revoked_response.status != 401:
+            raise AssertionError(
+                "A copied pre-logout session remained valid after server-side revocation: "
+                f"HTTP {revoked_response.status}."
+            )
+        stale_context.close()
+
+        # After logout, anonymous API requests must not expose model/job/export metadata.
+        anonymous_jobs = page.context.request.get(f"{base_url}/api/v1/jobs/{train_job_id}")
+        if anonymous_jobs.status != 401:
+            raise AssertionError(
+                f"Anonymous job status must return 401, got {anonymous_jobs.status}."
+            )
+
+        # Sign in as a different tenant and attempt to enumerate Tenant A's resources.
+        page.goto(f"{base_url}/login", wait_until="networkidle")
+        page.locator("#login-email").fill(second_owner_email)
+        page.locator("#login-password").fill(SECOND_PASSWORD)
+        with page.expect_response(
+            lambda response: (
+                response.request.method == "POST"
+                and response.url.endswith("/login")
+            )
+        ) as second_login_info:
+            page.get_by_role("button", name=re.compile("Sign in")).click()
+        second_login = second_login_info.value
+        if second_login.status != 302:
+            raise AssertionError(
+                f"Tenant B owner login failed: HTTP {second_login.status}."
+            )
+        page.wait_for_load_state("networkidle")
+
+        protected_resources = (
+            f"/datasets/{dataset_id}",
+            f"/models/{model_id}",
+            f"/models/{model_id}/predict",
+            f"/models/{model_id}/batch-score",
+            f"/models/{model_id}/report.pdf",
+            f"/models/{model_id}/metrics.xlsx",
+            f"/jobs/{train_job_id}",
+            f"/jobs/{batch_job_id}",
+            f"/jobs/{report_job_id}",
+            f"/api/v1/jobs/{train_job_id}",
+            f"/exports/{batch_export_id}",
+            f"/exports/{report_export_id}",
+        )
+        for path in protected_resources:
+            response = page.context.request.get(f"{base_url}{path}")
+            if response.status != 404:
+                raise AssertionError(
+                    "Cross-tenant resource lookup must be indistinguishable from missing: "
+                    f"path={path}, HTTP {response.status}."
+                )
+
+        tenant_b_workspace = page.context.request.get(f"{base_url}/workspace")
+        if tenant_b_workspace.status != 200:
+            raise AssertionError(
+                f"Tenant B could not access its own workspace: HTTP {tenant_b_workspace.status}."
+            )
+
         print(
             "Authenticated ML browser workflow passed: "
             f"dataset={dataset_id}, model={model_id}, "
             f"training_job={train_job_id}, batch_job={batch_job_id}, "
-            f"report_job={report_job_id}, prediction={predicted}."
+            f"report_job={report_job_id}, prediction={predicted}; "
+            "logout revocation, anonymous denial and cross-tenant isolation passed."
         )
         browser.close()
     return 0
