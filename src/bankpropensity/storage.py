@@ -902,7 +902,7 @@ class S3Storage(Storage):
             if (
                 relative.is_absolute()
                 or "\\" in suffix
-                or "\\x00" in suffix
+                or "\x00" in suffix
                 or any(part in {"", ".", ".."} for part in relative.parts)
                 or (relative.parts and ":" in relative.parts[0])
             ):
@@ -1132,7 +1132,7 @@ class S3Storage(Storage):
             if (
                 relative.is_absolute()
                 or "\\" in suffix
-                or "\\x00" in suffix
+                or "\x00" in suffix
                 or any(part in {"", ".", ".."} for part in relative.parts)
                 or (relative.parts and ":" in relative.parts[0])
             ):
