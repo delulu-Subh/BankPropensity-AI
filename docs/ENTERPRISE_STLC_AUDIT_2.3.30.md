@@ -226,7 +226,7 @@ The Compose checker verifies same signing/encryption secrets, distinct web/worke
 
 ### Must close before production approval
 
-- [ ] Run resolved Compose contract in CI and verify both services start with the storage-encryption key and shared volume.
+- [x] Run resolved Compose contract in CI and verify both services start with the storage-encryption key and shared volume.
 - [ ] Provision durable production database and artifact storage; do not use Render Free SQLite/ephemeral filesystem.
 - [ ] Configure the S3 bucket, KMS, versioning, retention/Object Lock and IAM policy; execute scripts/backup_production.py with services quiesced.
 - [ ] Restore with scripts/restore_production.py into a separate empty PostgreSQL cluster/instance; verify application UID/GID 10001 can read artifacts, models/files/keys and role/ACLs, then record RPO/RTO and checksums.
