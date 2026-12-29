@@ -288,6 +288,13 @@ jobs:
           python -m bankpropensity.cli migrate
           gunicorn --bind 127.0.0.1:8001 --workers 1 --threads 2 --timeout 60 wsgi:app > "$RUNNER_TEMP/gunicorn-ml-e2e.log" 2>&1 &
           echo $! > "$RUNNER_TEMP/gunicorn-ml-e2e.pid"
+          for attempt in $(seq 1 30); do
+            if [ -s "$BANKPROPENSITY_INSTANCE/.artifact-signing-key" ]; then
+              break
+            fi
+            sleep 1
+          done
+          test -s "$BANKPROPENSITY_INSTANCE/.artifact-signing-key"
           python -m bankpropensity.worker --poll-interval 0.2 > "$RUNNER_TEMP/worker-ml-e2e.log" 2>&1 &
           echo $! > "$RUNNER_TEMP/worker-ml-e2e.pid"
           for attempt in $(seq 1 60); do
