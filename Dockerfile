@@ -29,7 +29,7 @@ RUN set -eux; \
       https://www.postgresql.org/media/keys/ACCC4CF8.asc | \
       gpg --dearmor -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.gpg; \
     . /etc/os-release; \
-    printf 'deb [signed-by=%s] %s %s-pgdg main\\n' \
+    printf 'deb [signed-by=%s] %s %s-pgdg main\n' \
       /usr/share/postgresql-common/pgdg/apt.postgresql.org.gpg \
       https://apt.postgresql.org/pub/repos/apt \
       "${VERSION_CODENAME}" > /etc/apt/sources.list.d/pgdg.list; \
