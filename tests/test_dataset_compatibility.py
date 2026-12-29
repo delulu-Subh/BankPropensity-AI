@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from importlib import import_module
-
 import numpy as np
 import pandas as pd
 import pytest
@@ -162,10 +160,9 @@ def test_titanic_style_mixed_data_with_missing_predictors_trains_and_scores() ->
 
 
 def test_bundled_sklearn_benchmark_datasets_train_and_score() -> None:
-    from sklearn.datasets import load_breast_cancer, load_diabetes, load_wine
+    import sklearn.datasets as datasets
 
     # Binary classification: local scikit-learn breast-cancer benchmark.
-    datasets = import_module("sklearn.datasets")
     breast = datasets.load_breast_cancer(as_frame=True)
     binary_frame = breast.data.copy()
     binary_frame["diagnosis"] = np.where(
