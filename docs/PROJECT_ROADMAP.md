@@ -77,7 +77,8 @@ Categorical pairwise association is summarized with bias-corrected Cramer's V. B
 - [ ] Add additional clustering families where justified, such as density-based or probabilistic clustering, with suitability checks rather than offering every algorithm for every dataset.
 - [x] Add repeated-initialization adjusted-Rand cluster stability diagnostics alongside silhouette separation, with explicit limitations.
 - [x] Compare Isolation Forest rankings with a robust numeric median/MAD z-score baseline; agreement is descriptive rather than ground truth.
-- [ ] Add temporal cluster stability, richer segment profiling, and validated alternative anomaly families.
+- [x] Add a bounded Local Outlier Factor comparison against Isolation Forest with rank correlation and top-k overlap, alongside the robust median/MAD baseline.
+- [ ] Add temporal cluster stability, richer segment profiling, and supervised validation of alternative anomaly families.
 - [ ] Extend forecasting with seasonality diagnostics, additional validated baselines/models, optional exogenous regressors, and clearer handling of irregular/intermittent series.
 - [ ] Report forecast errors by horizon and compare every model with a naive baseline.
 

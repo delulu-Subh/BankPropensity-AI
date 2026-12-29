@@ -130,6 +130,9 @@ def _aggregate_trials(trials: list[dict[str, Any]]) -> list[dict[str, Any]]:
             metrics_summary[metric_name] = {
                 "mean": float(statistics.fmean(values)),
                 "sample_std": float(statistics.stdev(values)) if len(values) > 1 else 0.0,
+                "median": float(statistics.median(values)),
+                "minimum": float(min(values)),
+                "maximum": float(max(values)),
                 "trial_count": len(values),
             }
         result.append({"model": model_name, "test_metrics": metrics_summary})

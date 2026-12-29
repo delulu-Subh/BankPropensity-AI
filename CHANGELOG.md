@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.3.34 — 2026-12-30 · Multi-method anomaly comparison and benchmark dispersion
+
+- Compare Isolation Forest rankings with bounded Local Outlier Factor rankings on a deterministic sample and report rank correlation/top-k overlap alongside the robust numeric baseline.
+- Surface LOF comparison evidence on completed anomaly-analysis jobs.
+- Expand CI ML benchmark from two to five fixed seeds and record median/minimum/maximum as well as mean and sample standard deviation.
+
 ## 2.3.33 — 2026-12-30 · Drift monitoring and reproducible ML benchmarks
 
 - Capture numeric and hashed-categorical feature distributions from the training partition and compare new data with missingness, unseen-category, schema and PSI drift diagnostics.
