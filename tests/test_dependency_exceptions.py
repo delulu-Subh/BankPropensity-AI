@@ -1,0 +1,58 @@
+"""Regression tests for the temporary Pillow dependency exception guard."""
+
+from __future__ import annotations
+
+from runpy import run_path
+from pathlib import Path
+
+import pytest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+GUARD = run_path(str(ROOT / "scripts" / "check_dependency_exceptions.py"))
+source_uses_pillow = GUARD["_source_uses_pillow_imagemath"]
+allowed_upload_extensions = GUARD["_allowed_upload_extensions"]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from PIL import ImageMath",
+        "from PIL import ImageMath as math_ops",
+        "from PIL.ImageMath import eval",
+        "import PIL",
+        "import PIL.ImageMath",
+        "import PIL.ImageMath as math_ops",
+        "from PIL import *",
+        "import importlib; importlib.import_module('PIL.ImageMath')",
+        "__import__('PIL.Image')",
+        "module = importlib.import_module('PIL'); getattr(module, 'ImageMath')",
+        "from PIL import Image; ImageMath = getattr(Image, 'ImageMath')",
+    ],
+)
+def test_pillow_import_or_dynamic_imagemath_reference_is_rejected(source):
+    assert source_uses_pillow(source) is True
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import csv",
+        "from openpyxl import load_workbook",
+        "from reportlab.pdfgen import canvas",
+        "import pandas as pd",
+    ],
+)
+def test_non_image_dependencies_remain_allowed(source):
+    assert source_uses_pillow(source) is False
+
+
+def test_supported_upload_formats_are_read_from_literal_allowlist():
+    assert allowed_upload_extensions(
+        'ALLOWED_EXTENSIONS = {".csv", ".xlsx"}'
+    ) == {".csv", ".xlsx"}
+
+
+def test_non_literal_upload_allowlist_fails_closed():
+    with pytest.raises((ValueError, TypeError, SyntaxError)):
+        allowed_upload_extensions("ALLOWED_EXTENSIONS = get_upload_extensions()")
