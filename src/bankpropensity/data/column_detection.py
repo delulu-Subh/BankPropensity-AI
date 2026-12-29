@@ -1,239 +1,134 @@
-"""Robust date parsing that avoids pandas nanosecond timestamp limits."""
+"""Shared, conservative column-type detection for profiling and modelling."""
 
 from __future__ import annotations
 
-import math
 import re
-from datetime import date, datetime, timedelta, timezone
-from typing import Any
 
-from dateutil.parser import ParserError
-from dateutil.parser import parse as parse_datetime
+import numpy as np
+import pandas as pd
 
-UTC = timezone.utc
-UNIX_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
-EXCEL_EPOCH = datetime(1899, 12, 30, tzinfo=UTC)
+from bankpropensity.data.dates import parse_datetime_value
 
-_YYYYMMDD = re.compile(r"^\d{8}$")
-_NUMERIC_TEXT = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$")
-_NUMERIC_DATE_PARTS = re.compile(
-    r"^(?P<first>\d{1,4})(?P<separator>[-/.])"
-    r"(?P<second>\d{1,2})(?P=separator)(?P<third>\d{1,4})"
-    r"(?:[ T](?P<time>.*))?$"
+_MONTH_NAME_LABELS = frozenset(
+    {
+        "jan", "january", "feb", "february", "mar", "march", "apr", "april",
+        "may", "jun", "june", "jul", "july", "aug", "august", "sep", "sept",
+        "september", "oct", "october", "nov", "november", "dec", "december",
+    }
 )
-_FOUR_DIGIT_YEAR = re.compile(r"\b\d{4}\b")
-_MONTH_NAME = re.compile(
-    r"\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|"
-    r"jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|"
-    r"nov(?:ember)?|dec(?:ember)?)\b",
+
+_IDENTIFIER_NAME_PATTERN = re.compile(
+    r"(?:^id$|(?:^|[_\W])(?:id|uuid|guid|identifier|key)(?:$|[_\W])|"
+    r"(?:customer|client|account|record|row|serial|transaction|reference)"
+    r"(?:id|[_\W]*(?:number|no))$)",
     re.IGNORECASE,
 )
 
 
-def _parse_unambiguous_numeric_date(text: str) -> datetime | None:
-    """Parse separated numeric dates only when their year/order is unambiguous."""
-    match = _NUMERIC_DATE_PARTS.fullmatch(text)
-    if not match:
-        return None
-
-    first, separator, second, third, time_text = (
-        match.group("first"),
-        match.group("separator"),
-        match.group("second"),
-        match.group("third"),
-        match.group("time"),
-    )
-    if len(first) == 4:
-        date_format = f"%Y{separator}%m{separator}%d"
-    elif len(third) == 4:
-        first_value = int(first)
-        second_value = int(second)
-        if first_value > 12 and second_value <= 12:
-            date_format = f"%d{separator}%m{separator}%Y"
-        elif second_value > 12 and first_value <= 12:
-            date_format = f"%m{separator}%d{separator}%Y"
-        else:
-            # Ambiguous month/day values use a deterministic month-first fallback,
-            # but are reported separately so users can verify the source locale.
-            date_format = f"%m{separator}%d{separator}%Y"
-    else:
-        return None
-
-    date_text = separator.join((first, second, third))
-    try:
-        parsed = datetime.strptime(date_text, date_format)
-    except ValueError:
-        return None
-
-    if time_text is None:
-        return parsed
-    iso_text = (
-        f"{parsed.year:04d}-{parsed.month:02d}-{parsed.day:02d}T{time_text}"
-    )
-    try:
-        return datetime.fromisoformat(iso_text)
-    except ValueError:
-        return None
-
-
-def is_ambiguous_date_value(value: Any) -> bool:
-    """Return True for numeric dates whose month/day order cannot be inferred."""
-    if not isinstance(value, str):
+def _is_month_label_column(values: pd.Series, column_name: str) -> bool:
+    """Keep month names and month numbers categorical instead of parsing them as dates."""
+    if pd.api.types.is_numeric_dtype(values.dtype):
         return False
-    match = _NUMERIC_DATE_PARTS.fullmatch(value.strip())
-    if not match:
+
+    labels = values.astype("string").str.strip().str.casefold().str.rstrip(".").dropna()
+    if labels.empty or labels.nunique() > 13:
         return False
-    first = match.group("first")
-    second = match.group("second")
-    third = match.group("third")
-    if len(first) == 4 or len(third) != 4:
-        return False
-    first_value = int(first)
-    second_value = int(second)
-    return (
-        first_value <= 12
-        and second_value <= 12
-        and first_value != second_value
+    month_name_ratio = float(labels.isin(_MONTH_NAME_LABELS).mean())
+    if month_name_ratio >= 0.90:
+        return True
+
+    name_is_month = bool(
+        re.search(r"(?:^|[^A-Za-z0-9])month(?:$|[^A-Za-z0-9])", str(column_name), re.IGNORECASE)
     )
+    return name_is_month and bool(labels.str.fullmatch(r"(?:0?[1-9]|1[0-2])").all())
 
 
-def parse_datetime_value(value: Any) -> datetime | None:
-    """Parse a textual or Python date value without forcing datetime64[ns]."""
-    if isinstance(value, datetime):
-        return value
-    if isinstance(value, date):
-        return datetime(value.year, value.month, value.day)
+def is_date_like(series: pd.Series, column_name: str) -> bool:
+    """Identify real date columns without Pandas nanosecond timestamp parsing."""
+    if pd.api.types.is_datetime64_any_dtype(series.dtype):
+        return True
 
-    text = str(value).strip()
-    if not text:
-        return None
-
-    if _YYYYMMDD.fullmatch(text):
-        try:
-            return datetime.strptime(text, "%Y%m%d")
-        except ValueError:
-            return None
-
-    if _NUMERIC_TEXT.fullmatch(text):
-        # Short numeric strings are ambiguous identifiers, labels, or measures.
-        return None
-
-    iso_text = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
-    try:
-        return datetime.fromisoformat(iso_text)
-    except ValueError:
-        pass
-
-    numeric_date = _parse_unambiguous_numeric_date(text)
-    if numeric_date is not None:
-        return numeric_date
-    if _NUMERIC_DATE_PARTS.fullmatch(text):
-        # Do not let dateutil reinterpret ambiguous values such as 1-08-01
-        # as a different century/order.
-        return None
-    if not (_FOUR_DIGIT_YEAR.search(text) and _MONTH_NAME.search(text)):
-        # A bare month label (Jan/Feb/Mar) is a categorical value, not a date.
-        return None
-
-    try:
-        return parse_datetime(
-            text,
-            default=datetime(2000, 1, 1),
-            dayfirst=False,
-            yearfirst=False,
-            fuzzy=False,
+    name_suggests_date = bool(
+        re.search(
+            r"(?:^|[^A-Za-z0-9])(?:date|datetime|timestamp|created_at|updated_at|"
+            r"signup_date|registration_date|joined_date|birth_date)(?:$|[^A-Za-z0-9])",
+            str(column_name),
+            re.IGNORECASE,
         )
-    except (ParserError, OverflowError, TypeError, ValueError):
-        return None
-
-
-def datetime_to_epoch_days(value: datetime | None) -> float:
-    """Convert a Python datetime to fractional UTC days since 1970-01-01."""
-    if value is None:
-        return math.nan
-    try:
-        normalized = (
-            value.replace(tzinfo=UTC)
-            if value.tzinfo is None
-            else value.astimezone(UTC)
-        )
-        delta = normalized - UNIX_EPOCH
-    except (OverflowError, ValueError):
-        return math.nan
-    return (
-        float(delta.days)
-        + float(delta.seconds) / 86_400.0
-        + float(delta.microseconds) / 86_400_000_000.0
     )
+    values = series.dropna()
+    if values.empty:
+        return name_suggests_date
+    if _is_month_label_column(values, column_name):
+        return False
+    if name_suggests_date:
+        return True
+    if pd.api.types.is_numeric_dtype(series.dtype) or values.nunique(dropna=True) < 3:
+        return False
 
-
-def epoch_days_to_iso(value: float) -> str | None:
-    """Format epoch days as an ISO date without pandas timestamp bounds."""
-    try:
-        numeric = float(value)
-        if not math.isfinite(numeric):
-            return None
-        parsed = UNIX_EPOCH + timedelta(days=numeric)
-    except (OverflowError, TypeError, ValueError):
-        return None
-    return f"{parsed.year:04d}-{parsed.month:02d}-{parsed.day:02d}"
-
-
-def _numeric_date_to_datetime(value: float) -> datetime | None:
-    """Interpret common Excel and Unix timestamp representations."""
-    if not math.isfinite(value):
-        return None
-
-    if value.is_integer():
-        integer = int(value)
-        if len(str(abs(integer))) == 8:
-            try:
-                return datetime.strptime(str(integer), "%Y%m%d").replace(tzinfo=UTC)
-            except ValueError:
-                pass
-
-    magnitude = abs(value)
-    units: tuple[tuple[float, float, float], ...] = (
-        (1e17, math.inf, 1_000_000_000.0),
-        (1e14, 1e17, 1_000_000.0),
-        (1e11, 1e14, 1_000.0),
-        (1e8, 1e11, 1.0),
+    sample = values.astype(str).str.strip().head(256)
+    parse_ratio = (
+        float(sample.map(lambda value: parse_datetime_value(value) is not None).mean())
+        if len(sample)
+        else 0.0
     )
-    for lower, upper, divisor in units:
-        if lower <= magnitude < upper:
-            try:
-                return UNIX_EPOCH + timedelta(seconds=value / divisor)
-            except (OverflowError, ValueError):
-                return None
-
-    if 20_000 <= value <= 80_000:
-        try:
-            return EXCEL_EPOCH + timedelta(days=value)
-        except (OverflowError, ValueError):
-            return None
-    return None
+    return parse_ratio >= 0.90
 
 
-def date_value_to_epoch_days(value: Any) -> float:
-    """Convert one date, Excel serial, or Unix timestamp to fractional epoch days."""
-    if value is None or isinstance(value, bool):
-        return math.nan
+def infer_date_columns(frame: pd.DataFrame) -> list[str]:
+    """Return date-like source fields in their original order."""
+    return [
+        str(column)
+        for column in frame.columns
+        if is_date_like(frame[column], str(column))
+    ]
 
-    if isinstance(value, str):
-        text = value.strip()
-        if not text:
-            return math.nan
-        if _YYYYMMDD.fullmatch(text):
-            return datetime_to_epoch_days(parse_datetime_value(text))
-        if _NUMERIC_TEXT.fullmatch(text):
-            try:
-                return datetime_to_epoch_days(_numeric_date_to_datetime(float(text)))
-            except ValueError:
-                return math.nan
-        return datetime_to_epoch_days(parse_datetime_value(text))
 
-    try:
-        numeric = float(value)
-    except (TypeError, ValueError, OverflowError):
-        return datetime_to_epoch_days(parse_datetime_value(value))
-    return datetime_to_epoch_days(_numeric_date_to_datetime(numeric))
+def is_identifier_like(series: pd.Series, column_name: str) -> bool:
+    """Detect named IDs and high-cardinality opaque/sequential identifier fields."""
+    if is_date_like(series, column_name):
+        return False
+    if _IDENTIFIER_NAME_PATTERN.search(str(column_name)):
+        return True
+
+    values = series.dropna()
+    count = len(values)
+    if count < 20:
+        return False
+
+    unique_count = int(values.nunique(dropna=True))
+    unique_ratio = unique_count / count
+    if unique_ratio < 0.98:
+        return False
+
+    # High-cardinality text fields are usually IDs, tokens, or free-text records,
+    # not useful nominal categories. Date-like strings were screened above.
+    if (
+        pd.api.types.is_object_dtype(series.dtype)
+        or pd.api.types.is_string_dtype(series.dtype)
+        or isinstance(series.dtype, pd.CategoricalDtype)
+    ):
+        return unique_count >= max(20, int(np.ceil(0.5 * count)))
+
+    # Also catch unlabelled sequential integer keys, but do not discard continuous
+    # numeric measurements merely because most values happen to be distinct.
+    numeric = pd.to_numeric(values, errors="coerce").dropna().to_numpy(dtype=float)
+    if len(numeric) != count or not np.all(np.isfinite(numeric)):
+        return False
+    if not np.allclose(numeric, np.round(numeric)):
+        return False
+
+    ordered = np.unique(np.round(numeric).astype(np.int64))
+    if len(ordered) < 20:
+        return False
+    span = int(ordered[-1] - ordered[0] + 1)
+    return span <= int(np.ceil(len(ordered) * 1.05))
+
+
+def infer_identifier_columns(frame: pd.DataFrame) -> list[str]:
+    """Return identifier-like source fields in their original order."""
+    return [
+        str(column)
+        for column in frame.columns
+        if is_identifier_like(frame[column], str(column))
+    ]
