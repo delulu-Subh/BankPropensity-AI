@@ -80,7 +80,7 @@
   {% if automl.get('leakage_suspects') %}
     <div class="notice warn-notice">
       <b>Potential target leakage detected</b>
-      <p>High-confidence target copies and known post-contact fields are automatically excluded from model predictors for the selected recommended target. Review all remaining fields for prediction-time availability.</p>
+      <p>High-confidence target copies and strong post-event fields are automatically excluded for the selected target. Ambiguous fields are flagged for review rather than silently discarded.</p>
       <ul class="warning-list">
         {% for suspect in automl.get('leakage_suspects', []) %}
           <li><b>{{ suspect.column }}</b> — {{ suspect.reason }}
