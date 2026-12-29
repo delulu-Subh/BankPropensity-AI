@@ -365,8 +365,8 @@ def test_restore_assigns_private_artifacts_to_runtime_uid_and_gid(tmp_path, monk
     source = tmp_path / "source-instance"
     nested = source / "datasets" / "tenant"
     nested.mkdir(parents=True)
-    artifact = nested / "dataset.enc"
-    artifact.write_bytes(b"encrypted-data")
+    source_artifact = nested / "dataset.enc"
+    source_artifact.write_bytes(b"encrypted-data")
     target = tmp_path / "restore-target"
     chown_calls = []
 
@@ -384,15 +384,17 @@ def test_restore_assigns_private_artifacts_to_runtime_uid_and_gid(tmp_path, monk
     )
 
     assert target.is_dir()
-    assert artifact.read_bytes() == b"encrypted-data"
+    assert (target / "datasets" / "tenant" / "dataset.enc").read_bytes() == b"encrypted-data"
+    staging_root = chown_calls[0][0]
     owned_paths = {path for path, uid, gid, follow in chown_calls}
-    assert target in owned_paths
-    assert target / "datasets" in owned_paths
-    assert target / "datasets" / "tenant" in owned_paths
-    assert target / "datasets" / "tenant" / "dataset.enc" in owned_paths
+    assert staging_root.name.startswith(".restore-target.restore-")
+    assert staging_root in owned_paths
+    assert staging_root / "datasets" in owned_paths
+    assert staging_root / "datasets" / "tenant" in owned_paths
+    assert staging_root / "datasets" / "tenant" / "dataset.enc" in owned_paths
     assert all(uid == 10001 and gid == 10001 and not follow for _, uid, gid, follow in chown_calls)
     assert stat.S_IMODE((target / "datasets").stat().st_mode) == 0o700
-    assert stat.S_IMODE(artifact.parent.stat().st_mode) == 0o700
+    assert stat.S_IMODE((target / "datasets" / "tenant").stat().st_mode) == 0o700
     assert stat.S_IMODE((target / "datasets" / "tenant" / "dataset.enc").stat().st_mode) == 0o600
 
 
