@@ -190,6 +190,37 @@ The retry command refuses a non-empty target prefix; remove/inspect any partial 
 
 The scripts are recovery tooling, not proof of a completed backup or restore drill. A production release still requires an actual encrypted off-site backup, object-retention configuration, a successful restore in an isolated environment, and recorded RPO/RTO results. Install PostgreSQL client tools (`pg_dump`, `pg_restore`) and AWS CLI on the operator host when using S3.
 
+
+
+## Scheduled drift and delayed-outcome monitoring
+
+The scheduled monitor is a tenant-scoped command, not a cross-tenant administrator scan. Configure one scheduler invocation per organization so PostgreSQL row-level security remains active and the job can only inspect that organization's promoted models and uploaded datasets.
+
+Apply migrations through `0016_model_drift_monitor_runs.sql` before enabling the scheduler. The task uses the web-runtime database login (not the worker or migration-owner login), the same artifact signing/encryption keys as the web service, and the same object-storage backend and prefix. For production S3, grant the web runtime the normal model/dataset read permissions plus the registry and drift-monitor table permissions added by the migrations. The script refuses to operate without a valid organization UUID and caps a single invocation at 500 model/dataset pairs.
+
+Example Linux/Render Cron environment (store values in secret environment settings, not in this file):
+
+```bash
+export BANKPROPENSITY_ENV=production
+export BANKPROPENSITY_DATABASE_URL='<web-runtime PostgreSQL DSN with verified TLS>'
+export BANKPROPENSITY_POSTGRES_CA_FILE='/etc/bankpropensity/postgres-ca.crt'
+export BANKPROPENSITY_ORG_ID='<one organization UUID>'
+export BANKPROPENSITY_INSTANCE='/var/lib/bankpropensity'
+export BANKPROPENSITY_ARTIFACT_SIGNING_KEY='<same external signing key as web>'
+export BANKPROPENSITY_STORAGE_ENCRYPTION_KEY='<same application storage key as web>'
+export BANKPROPENSITY_STORAGE_BACKEND=s3
+export BANKPROPENSITY_S3_BUCKET='<application artifact bucket>'
+export BANKPROPENSITY_S3_REGION='<bucket region>'
+export BANKPROPENSITY_S3_PREFIX='bankpropensity'
+python scripts/run_scheduled_drift_monitor.py --max-pairs 250
+```
+
+Schedule this command at an approved interval (for example, daily) using a persistent scheduled-job host with network access to PostgreSQL and the artifact store. On Render, a Cron Job is a separately provisioned service and may incur plan charges; this repository change does not create or activate a paid service. Do not schedule it on the public Free demo or use its ephemeral local filesystem for durable model artifacts.
+
+The monitor compares new, ready datasets uploaded after a registry version was promoted. It persists the feature-drift report and emits immutable audit events for moderate/high drift signals. A feature-only upload does not establish predictive-performance drift. When outcomes mature, upload a target-labelled follow-up dataset; the next scheduled scan then evaluates the actual labels against the model. Repeated scans of an unchanged dataset fingerprint are skipped. A changed fingerprint is re-evaluated and the report check count is incremented.
+
+The stored alert is an auditable application event; external email, Slack, PagerDuty or ticket delivery requires a separately configured notification integration and is not implied by this command.
+
 ## Release verification
 
 The CI workflow builds the production Docker image, exercises upload/profile/delete in Chromium, checks SQLite and PostgreSQL migrations, verifies repository/package migration copies, and audits the full production dependency extra. The Render demo is configured to deploy from main after successful GitHub checks and uses /health/ready; this does not make the free ephemeral filesystem suitable for durable production data.
