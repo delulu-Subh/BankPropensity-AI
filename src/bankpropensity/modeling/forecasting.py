@@ -57,7 +57,14 @@ def _aggregate_history(
         raise ValueError("Choose sum, mean or last for period aggregation.")
 
     epoch_days = frame[date_column].map(date_value_to_epoch_days)
-    numeric_target = pd.to_numeric(frame[target_column], errors="coerce").replace(
+    numeric_source = (
+        frame[target_column].astype("string")
+        .str.strip()
+        .str.replace(r"^[£$€₹]\s*", "", regex=True)
+        .str.replace(",", "", regex=False)
+        .str.replace("%", "", regex=False)
+    )
+    numeric_target = pd.to_numeric(numeric_source, errors="coerce").replace(
         [np.inf, -np.inf],
         np.nan,
     )
