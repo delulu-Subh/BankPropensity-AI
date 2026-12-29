@@ -17,6 +17,9 @@ SENSITIVE_KEYS = {
     "secret",
     "secret_key",
     "token",
+    "access_token",
+    "refresh_token",
+    "auth_token",
     "csrf_token",
     "cookie",
     "set_cookie",
@@ -39,25 +42,28 @@ SENSITIVE_KEYS = {
 }
 _SECRET_VALUE_RE = re.compile(
     r"(?i)(password|passwd|secret|token|api[_-]?key|access[_-]?key|"
-    r"client[_-]?secret|authorization)(\\s*[=:]\\s*)([^\\s&;,]+)"
+    r"client[_-]?secret|authorization)(\s*[=:]\s*)([^\s&;,]+)"
 )
-_BEARER_RE = re.compile(r"(?i)(\\bBearer\\s+)[A-Za-z0-9._~+/=-]+")
+_BEARER_RE = re.compile(r"(?i)(\bBearer\s+)[A-Za-z0-9._~+/=-]+")
 _URI_CREDENTIAL_RE = re.compile(
-    r"(?i)(\\b(?:postgres(?:ql)?|rediss?|mysql)://[^:/\\s@]+:)([^@\\s/]+)(@)"
+    r"(?i)(\b(?:postgres(?:ql)?|rediss?|mysql)://[^:/\s@]+:)([^@\s/]+)(@)"
 )
 
 
 def redact_text(value: str) -> str:
     """Redact assignments, bearer tokens, and database/cache URI passwords."""
-    redacted = _BEARER_RE.sub(r"\\1[REDACTED]", value)
-    redacted = _SECRET_VALUE_RE.sub(r"\\1\\2[REDACTED]", redacted)
-    return _URI_CREDENTIAL_RE.sub(r"\\1[REDACTED]\\3", redacted)
+    redacted = _BEARER_RE.sub(r"\1[REDACTED]", value)
+    redacted = _SECRET_VALUE_RE.sub(r"\1\2[REDACTED]", redacted)
+    return _URI_CREDENTIAL_RE.sub(r"\1[REDACTED]\3", redacted)
 
 
 def redact_value(key: str, value: Any) -> Any:
     """Recursively redact sensitive mapping keys, including keys nested in lists/tuples."""
     normalized_key = str(key).strip().lower().replace("-", "_")
-    if normalized_key in SENSITIVE_KEYS:
+    if (
+        normalized_key in SENSITIVE_KEYS
+        or normalized_key.endswith(("_password", "_token", "_secret", "_api_key", "_access_key"))
+    ):
         return REDACTED
     if isinstance(value, dict):
         return {str(k): redact_value(str(k), v) for k, v in value.items()}
