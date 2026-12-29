@@ -630,3 +630,56 @@ def test_dataset_training_picker_supports_multiclass_and_regression_targets(tmp_
     assert 'data-recommended-target="revenue"' in regression_html
     assert 'id="positive-label-field" hidden' in regression_html
 
+
+
+def test_upload_and_train_succeeds_when_some_outcome_labels_are_missing(tmp_path):
+    import pandas as pd
+
+    app, _org, _user = _make_app_and_user(tmp_path, csrf_enabled=False)
+    client = _login(app.test_client())
+    store = Storage(tmp_path, signing_key=app.config["ARTIFACT_SIGNING_KEY"])
+    frame = pd.read_csv(BytesIO(sample_csv()))
+    missing_positions = list(range(0, len(frame), 20))
+    frame.loc[missing_positions, "subscribed"] = None
+
+    uploaded = client.post(
+        "/datasets/upload",
+        data={
+            "file": (
+                BytesIO(frame.to_csv(index=False).encode()),
+                "campaign-with-unlabelled-rows.csv",
+            )
+        },
+        content_type="multipart/form-data",
+    )
+    assert uploaded.status_code == 302
+    dataset_url = uploaded.headers["Location"]
+    dataset_page = client.get(dataset_url).get_data(as_text=True)
+    assert f"{len(missing_positions)} rows with missing/blank targets will be omitted" in dataset_page
+
+    dataset_id = dataset_url.rstrip("/").split("/")[-1]
+    queued = client.post(
+        f"/datasets/{dataset_id}/train",
+        data={
+            "target_column": "subscribed",
+            "positive_label": "yes",
+            "test_size": "0.2",
+            "scratch_epochs": "200",
+            "rf_estimators": "25",
+        },
+    )
+    assert queued.status_code == 302
+    job_id = queued.headers["Location"].rstrip("/").split("/")[-1]
+
+    assert run_worker_loop(app.extensions["db"], store, once=True) == 1
+    job = client.get(f"/api/v1/jobs/{job_id}").get_json()
+
+    assert job["status"] == "succeeded"
+    assert job["result"]["target_rows_used"] == len(frame) - len(missing_positions)
+    assert job["result"]["target_rows_dropped"] == len(missing_positions)
+
+    model_id = job["result"]["model_run_id"]
+    model_page = client.get(f"/models/{model_id}")
+    assert model_page.status_code == 200
+    assert b"Rows without a usable target were excluded" in model_page.data
+    assert str(len(missing_positions)).encode() in model_page.data
