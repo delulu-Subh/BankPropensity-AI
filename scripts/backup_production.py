@@ -43,7 +43,10 @@ def main() -> int:
     dsn = os.environ.get("BANKPROPENSITY_ADMIN_DATABASE_URL", "").strip()
     secret = os.environ.get("BANKPROPENSITY_BACKUP_ENCRYPTION_KEY", "")
     if not dsn:
-        parser.error("Set BANKPROPENSITY_ADMIN_DATABASE_URL to a verified-TLS backup/migration role DSN.")
+        parser.error(
+            "Set BANKPROPENSITY_ADMIN_DATABASE_URL to a verified-TLS "
+            "backup/migration role DSN."
+        )
     if not secret:
         parser.error("Set BANKPROPENSITY_BACKUP_ENCRYPTION_KEY from your secret manager.")
 
