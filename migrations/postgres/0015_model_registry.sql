@@ -64,5 +64,14 @@ CREATE POLICY model_registry_events_tenant_policy ON model_registry_events
     WITH CHECK (organization_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid);
 
 REVOKE UPDATE, DELETE, TRUNCATE ON model_registry_events FROM PUBLIC;
-GRANT SELECT, INSERT, UPDATE ON model_registry_versions TO bankpropensity_runtime;
-GRANT SELECT, INSERT ON model_registry_events TO bankpropensity_runtime;
+DO $
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'bankpropensity_web_runtime') THEN
+        RAISE EXCEPTION 'bankpropensity_web_runtime must exist before model registry migration.';
+    END IF;
+END
+$;
+
+-- The web runtime can operate the organization registry; workers receive no registry grants.
+GRANT SELECT, INSERT, UPDATE ON model_registry_versions TO bankpropensity_web_runtime;
+GRANT SELECT, INSERT ON model_registry_events TO bankpropensity_web_runtime;
