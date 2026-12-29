@@ -923,6 +923,7 @@ def _render_dataset_detail(
             recommended_target=recommended_target,
             form_values=form_values or {},
             idempotency_key=secrets.token_hex(16),
+            analysis_idempotency_key=secrets.token_hex(16),
         ),
         status_code,
     )
@@ -1030,6 +1031,75 @@ def delete_dataset(dataset_id: str):
         )
     flash(f"Dataset '{dataset_row['filename']}' and its derived files were deleted.", "success")
     return redirect(url_for("main.list_datasets_page"))
+
+
+@bp.post("/datasets/<dataset_id>/unsupervised")
+@login_required
+@require_permission("train")
+@limiter.limit("5 per hour")
+@limiter.limit("10 per hour", key_func=_client_ip_rate_limit_key)
+@limiter.limit("100 per day", key_func=_service_rate_limit_key)
+def unsupervised_dataset_analysis(dataset_id: str):
+    dataset_row = _get_org_dataset(dataset_id)
+    method = request.form.get("analysis_method", "").strip().lower()
+    cluster_count_raw = request.form.get("cluster_count", "auto").strip().lower()
+    contamination_raw = request.form.get("contamination", "0.05").strip()
+    idempotency_key = (
+        request.form.get("idempotency_key")
+        or request.headers.get("Idempotency-Key")
+    )
+    form_values = {
+        "analysis_method": method,
+        "cluster_count": cluster_count_raw,
+        "contamination": contamination_raw,
+    }
+
+    try:
+        if method not in {"kmeans", "isolation_forest"}:
+            raise ValueError("Choose clustering or anomaly detection.")
+        if cluster_count_raw in {"", "auto"}:
+            cluster_count = None
+        else:
+            cluster_count = int(cluster_count_raw)
+            if not 2 <= cluster_count <= 12:
+                raise ValueError("Choose automatic cluster selection or a count from 2 to 12.")
+        contamination = float(contamination_raw)
+        if not 0.01 <= contamination <= 0.20:
+            raise ValueError("Expected anomaly share must be between 1% and 20%.")
+        if method == "kmeans" and cluster_count is not None:
+            profile_rows = int(dataset_row.get("row_count") or 0)
+            if profile_rows and cluster_count >= profile_rows:
+                raise ValueError("The number of clusters must be smaller than the row count.")
+
+        job = enqueue_job(
+            _db(),
+            organization_id=g.user["organization_id"],
+            requested_by=g.user["user_id"],
+            kind="unsupervised_analysis",
+            dataset_id=dataset_id,
+            payload={
+                "method": method,
+                "cluster_count": cluster_count,
+                "contamination": contamination,
+            },
+            idempotency_key=idempotency_key,
+            request_id=g.request_id,
+            source_ip=request.remote_addr,
+        )
+    except IdempotencyConflictError as exc:
+        flash(str(exc), "error")
+        return _render_dataset_detail(dataset_row, form_values=form_values, status_code=409)
+    except (ValueError, TypeError) as exc:
+        flash(str(exc), "error")
+        return _render_dataset_detail(dataset_row, form_values=form_values, status_code=400)
+
+    if _wants_json():
+        return jsonify({"job_id": job["id"], "status": job["status"]}), 202
+    flash(
+        "Unsupervised analysis queued. The XLSX report will be available when the worker finishes.",
+        "success",
+    )
+    return redirect(url_for("main.job_detail", job_id=job["id"]))
 
 
 @bp.post("/datasets/<dataset_id>/train")
