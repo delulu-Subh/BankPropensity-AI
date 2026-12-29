@@ -313,10 +313,11 @@ def test_enqueue_job_rolls_back_job_outbox_and_idempotency_on_audit_failure(
         ) == 0
 
 
+@pytest.mark.parametrize("late_failure", [False, True])
 def test_expired_worker_cannot_overwrite_reclaimed_jobs_terminal_state(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, late_failure
 ):
-    """A's delayed completion must not overwrite the lease now owned by B."""
+    """A's delayed success or failure must not overwrite B's reclaimed lease."""
     import bankpropensity.jobs as jobs_module
 
     _app, db, org, user, dataset_id = _workspace(tmp_path)
@@ -413,6 +414,8 @@ def test_expired_worker_cannot_overwrite_reclaimed_jobs_terminal_state(
                 progress=99,
             )
 
+        if late_failure:
+            raise RuntimeError("late report failure from worker A")
         return b"late report from worker A"
 
     monkeypatch.setattr(jobs_module, "build_decision_report", delayed_report)
@@ -422,7 +425,7 @@ def test_expired_worker_cannot_overwrite_reclaimed_jobs_terminal_state(
     assert result == {"status": "lease_lost"}
     assert worker_b_claims[0]["worker_id"] == "worker-A"
     assert worker_b_claims[0]["attempt_count"] == worker_a["attempt_count"] + 1
-    assert len(store.deleted_exports) == 1
+    assert len(store.deleted_exports) == (0 if late_failure else 1)
     assert store.saved_exports == set()
 
     with db.transaction(org_id=org["id"]) as session:
