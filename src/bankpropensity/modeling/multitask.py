@@ -34,7 +34,7 @@ from sklearn.metrics import (
 )
 from sklearn.model_selection import GroupShuffleSplit, train_test_split
 
-from bankpropensity.data.automl import detect_target_leakage
+from bankpropensity.data.automl import detect_alternative_outcome_columns, detect_target_leakage
 from bankpropensity.data.column_detection import (
     infer_boolean_columns,
     infer_date_columns,
@@ -613,9 +613,21 @@ def train_multitask_models(
         for item in leakage_assessment
         if item.get("severity") == "warning" and item.get("auto_exclude")
     ]
-    excluded_outcome_columns = [
-        str(column) for column in X.columns if str(column).strip() in explicit_excluded
+    excluded_alternative_outcome_columns = [
+        column
+        for column in detect_alternative_outcome_columns(frame, target_column)
+        if column in X.columns
     ]
+    excluded_outcome_columns = list(
+        dict.fromkeys(
+            [
+                str(column)
+                for column in X.columns
+                if str(column).strip() in explicit_excluded
+            ]
+            + excluded_alternative_outcome_columns
+        )
+    )
     detected_identifier_columns = infer_identifier_columns(
         frame.drop(columns=[target_column])
     )
@@ -912,6 +924,7 @@ def train_multitask_models(
         "feature_schema": feature_schema,
         "input_columns": [str(column) for column in X.columns],
         "excluded_outcome_columns": excluded_outcome_columns,
+        "excluded_alternative_outcome_columns": excluded_alternative_outcome_columns,
         "excluded_user_columns": excluded_user_columns,
         "excluded_time_columns": excluded_time_columns,
         "included_identifier_columns": included_identifier_columns,
