@@ -760,13 +760,6 @@ def list_datasets_page():
     )
 
 
-@bp.route("/datasets/upload", methods=["GET", "POST"])
-@login_required
-@require_permission("upload")
-@limiter.limit("10 per hour", methods=["POST"])
-@limiter.limit("30 per hour", methods=["POST"], key_func=_client_ip_rate_limit_key)
-@limiter.limit("150 per day", methods=["POST"], key_func=_service_rate_limit_key)
-
 def _automatic_binary_positive_label(candidate: dict[str, Any]) -> str | None:
     """Choose a positive label only when its meaning is recognisable from the label itself."""
     classes = [str(value) for value in candidate.get("classes") or []]
@@ -1097,6 +1090,13 @@ def _queue_automatic_dataset_analyses(
     state["state"] = "queued" if state["jobs"] else "needs_input" if state["pending_decisions"] else "profiled"
     return state
 
+
+@bp.route("/datasets/upload", methods=["GET", "POST"])
+@login_required
+@require_permission("upload")
+@limiter.limit("10 per hour", methods=["POST"])
+@limiter.limit("30 per hour", methods=["POST"], key_func=_client_ip_rate_limit_key)
+@limiter.limit("150 per day", methods=["POST"], key_func=_service_rate_limit_key)
 
 def upload_dataset():
     if request.method == "POST":
