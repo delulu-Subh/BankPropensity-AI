@@ -1230,11 +1230,10 @@ def upload_dataset():
         metadata["auto_analysis"] = auto_analysis
         with _db().transaction(org_id=g.user["organization_id"], user_id=g.user["user_id"]) as s:
             s.execute(
-                "UPDATE datasets SET metadata = ?, updated_at = ? "
+                "UPDATE datasets SET metadata = ? "
                 "WHERE organization_id = ? AND id = ?",
                 (
                     json_dumps(metadata),
-                    utcnow_iso(),
                     g.user["organization_id"],
                     dataset_id,
                 ),
