@@ -25,81 +25,57 @@ def _assert_responsive_layout(page, phase: str) -> None:
             )
 
 
-def _simulate_lost_upload_response(page, base_url: str) -> None:
-    """Commit an upload server-side, drop its browser response, then retry the same form."""
-    state: dict[str, object] = {"attempts": 0, "upstream_status": None, "upstream_url": None}
+def _simulate_lost_upload_response(page, base_url: str, csv_data: bytes) -> None:
+    """Commit an upload, discard its acknowledgement, then retry through the real browser form."""
+    original_token = page.locator('input[name="upload_request_key"]').input_value()
+    csrf_token = page.locator('input[name="csrf_token"]').input_value()
+    if not original_token or len(original_token) != 32:
+        raise AssertionError("Upload request token is missing or malformed before submission.")
+    if not csrf_token:
+        raise AssertionError("Upload form did not expose its CSRF token.")
 
-    def drop_first_response(route) -> None:
-        if route.request.method != "POST":
-            route.continue_()
-            return
-        state["attempts"] = int(state["attempts"] or 0) + 1
-        if state["attempts"] == 1:
-            # route.fetch reaches the real application and follows its redirect. Aborting
-            # the original browser fetch simulates a lost response after the DB commit.
-            response = route.fetch()
-            state["upstream_status"] = response.status
-            state["upstream_url"] = response.url
-            route.abort("internetdisconnected")
-            return
-        route.continue_()
-
-    route_pattern = f"{base_url}/datasets/upload"
-    page.route(route_pattern, drop_first_response)
-    try:
-        original_token = page.locator('input[name="upload_request_key"]').input_value()
-        if not original_token or len(original_token) != 32:
-            raise AssertionError("Upload request token is missing or malformed before submission.")
-        request_result = page.evaluate(
-            """async () => {
-              const form = document.querySelector("form.upload-panel");
-              if (!form) throw new Error("Upload form is missing.");
-              try {
-                const response = await fetch(form.action || window.location.href, {
-                  method: "POST",
-                  body: new FormData(form),
-                  credentials: "same-origin"
-                });
-                return {networkError: false, status: response.status};
-              } catch (error) {
-                return {networkError: true, name: error?.name || "Error"};
-              }
-            }"""
+    # Use the browser context's cookie-sharing API client for the first POST. Deliberately
+    # do not navigate or render its success response: from the UI's perspective the outcome
+    # is uncertain, so the user retries the original form with its unchanged request token.
+    first_response = page.context.request.post(
+        f"{base_url}/datasets/upload",
+        multipart={
+            "csrf_token": csrf_token,
+            "upload_request_key": original_token,
+            "file": {
+                "name": "browser-smoke.csv",
+                "mimeType": "text/csv",
+                "buffer": csv_data,
+            },
+        },
+    )
+    if first_response.status not in {200, 201, 302, 303}:
+        raise AssertionError(
+            "The first upload did not commit successfully before its acknowledgement "
+            f"was discarded: status={first_response.status}."
         )
-        if not request_result.get("networkError"):
-            raise AssertionError(
-                "The simulated first upload response was not lost in the browser."
-            )
-        if state["attempts"] != 1:
-            raise AssertionError(f"Expected one intercepted upload, got {state}.")
-        upstream_status = state["upstream_status"]
-        if upstream_status not in {200, 201, 302, 303}:
-            raise AssertionError(
-                f"The application did not accept the first upload before response loss: {state}."
-            )
+    first_committed_url = first_response.url.rstrip("/")
+    if not re.search(r"/datasets/[a-f0-9]{32}$", first_committed_url):
+        raise AssertionError(
+            f"The first upload did not resolve to a saved dataset: {first_committed_url}."
+        )
 
-        # A lost response must not force the user to obtain a new idempotency key.
-        token = page.locator('input[name="upload_request_key"]').input_value()
-        if token != original_token:
-            raise AssertionError("The upload request token changed after the lost response.")
-        page.get_by_role("button", name=re.compile("Upload and profile")).click()
-        if state["attempts"] != 2:
-            raise AssertionError(
-                "Expected the browser retry to reuse the intercepted route: "
-                f"{state}."
-            )
-        page.wait_for_url(re.compile(r"/datasets/[a-f0-9]{32}$"), timeout=15_000)
-        if page.locator("body").inner_text().count("browser-smoke.csv") < 1:
-            raise AssertionError("The idempotent retry did not reach the saved dataset page.")
-        first_committed_url = str(state["upstream_url"] or "").rstrip("/")
-        if first_committed_url and page.url.rstrip("/") != first_committed_url:
-            raise AssertionError(
-                "Retry created or opened a different dataset instead of replaying "
-                "the first commit: "
-                f"first={first_committed_url}, retry={page.url}"
-            )
-    finally:
-        page.unroute(route_pattern, drop_first_response)
+    # The browser remains on the original form and must retry with exactly the same key.
+    if not page.url.endswith("/datasets/upload"):
+        raise AssertionError("The simulated lost acknowledgement unexpectedly navigated the UI.")
+    token = page.locator('input[name="upload_request_key"]').input_value()
+    if token != original_token:
+        raise AssertionError("The upload request token changed after the discarded response.")
+
+    page.get_by_role("button", name=re.compile("Upload and profile")).click()
+    page.wait_for_url(re.compile(r"/datasets/[a-f0-9]{32}$"), timeout=15_000)
+    if page.locator("body").inner_text().count("browser-smoke.csv") < 1:
+        raise AssertionError("The idempotent retry did not reach the saved dataset page.")
+    if page.url.rstrip("/") != first_committed_url:
+        raise AssertionError(
+            "Retry created or opened a different dataset instead of replaying the first commit: "
+            f"first={first_committed_url}, retry={page.url}"
+        )
 
 
 def main() -> int:
@@ -152,7 +128,7 @@ def main() -> int:
         # Exercise uncertain-commit recovery in every supported browser engine: the
         # server accepts the first upload, the response is dropped, and the same form
         # token is submitted again. Exactly one dataset should be created.
-        _simulate_lost_upload_response(page, base_url)
+        _simulate_lost_upload_response(page, base_url, csv_data)
 
         page.get_by_role("heading", name="browser-smoke.csv").wait_for()
         page.get_by_text("Column profile").wait_for()
