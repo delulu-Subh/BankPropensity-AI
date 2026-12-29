@@ -1180,138 +1180,254 @@ def _queue_automatic_dataset_analyses(
     return state
 
 
+def _upload_request_fingerprint(
+    stream: Any,
+    *,
+    filename: str,
+    sheet_name: str | None,
+) -> str:
+    """Hash the exact uploaded bytes and parsing options without buffering the full file."""
+    digest = hashlib.sha256()
+    digest.update(b"bankpropensity-dataset-upload-v1\\0")
+    digest.update(filename.encode("utf-8"))
+    digest.update(b"\\0")
+    digest.update((sheet_name or "").encode("utf-8"))
+    digest.update(b"\\0")
+    try:
+        stream.seek(0)
+        while True:
+            chunk = stream.read(1024 * 1024)
+            if not chunk:
+                break
+            if not isinstance(chunk, bytes):
+                raise ValueError("The uploaded file stream returned invalid data.")
+            digest.update(chunk)
+        stream.seek(0)
+    except (OSError, ValueError) as exc:
+        raise DatasetReadError("The uploaded file could not be read safely.") from exc
+    return digest.hexdigest()
+
+
+def _render_upload_error(message: str, status_code: int):
+    flash(message, "error")
+    return (
+        render_template("upload.html", upload_request_key=secrets.token_hex(16)),
+        status_code,
+    )
+
+
 @bp.route("/datasets/upload", methods=["GET", "POST"])
 @login_required
 @require_permission("upload")
 @limiter.limit("10 per hour", methods=["POST"])
 @limiter.limit("30 per hour", methods=["POST"], key_func=_client_ip_rate_limit_key)
 @limiter.limit("150 per day", methods=["POST"], key_func=_service_rate_limit_key)
-
 def upload_dataset():
-    if request.method == "POST":
-        upload = request.files.get("file")
-        if upload is None or not upload.filename:
-            flash("Choose a CSV or XLSX file to upload.", "error")
-            return redirect(url_for("main.upload_dataset"))
-        try:
-            display_name, extension = validate_and_sanitize_filename(upload.filename)
-            sheet_name = request.form.get("sheet_name", "").strip() or None
-            frame = read_dataset(upload.stream, display_name, sheet_name=sheet_name)
-            profile = profile_dataset(frame)
-            dataset_id = new_id()
-            now_iso = datetime.now(timezone.utc).isoformat()
-            metadata = {
-                "schema_version": 2,
-                "filename": display_name,
-                "extension": extension,
-                "created_at": now_iso,
-                "rows": int(len(frame)),
-                "columns_count": int(len(frame.columns)),
-                "organization_id": g.user["organization_id"],
-                "profile": profile,
-            }
-            store = _storage()
-            store.save_dataset(frame, metadata, dataset_id=dataset_id)
-            try:
-                saved_meta = store.dataset_metadata(dataset_id)
-                with _db().transaction(
-                    org_id=g.user["organization_id"], user_id=g.user["user_id"], immediate=True
-                ) as s:
-                    s.execute(
-                        "INSERT INTO datasets "
-                        "(id, organization_id, created_by, filename, extension, "
-                        "object_key, metadata, "
-                        "metadata_schema_version, row_count, column_count, size_bytes, "
-                        "sha256, status, created_at) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?, 2, ?, ?, ?, ?, 'ready', ?)",
-                        (
-                            dataset_id,
-                            g.user["organization_id"],
-                            g.user["user_id"],
-                            display_name,
-                            extension,
-                            f"datasets/{dataset_id}/data.csv",
-                            json_dumps(saved_meta),
-                            int(len(frame)),
-                            int(len(frame.columns)),
-                            int(saved_meta.get("size_bytes", 0)),
-                            saved_meta.get("sha256"),
-                            now_iso,
-                        ),
-                    )
-                    record_audit_event(
-                        s,
-                        organization_id=g.user["organization_id"],
-                        actor_user_id=g.user["user_id"],
-                        action="dataset.uploaded",
-                        resource_type="dataset",
-                        resource_id=dataset_id,
-                        outcome="success",
-                        request_id=g.request_id,
-                        source_ip=request.remote_addr,
-                        details={
-                            "rows": int(len(frame)),
-                            "columns": int(len(frame.columns)),
-                            "ext": extension,
-                        },
-                    )
-            except Exception:
-                # A connection error can occur after COMMIT reached the database.
-                # Delete the filesystem copy only when a follow-up query proves the row absent.
-                try:
-                    with _db().transaction(org_id=g.user["organization_id"]) as check:
-                        committed = check.fetchone(
-                            "SELECT id FROM datasets WHERE organization_id = ? AND id = ?",
-                            (g.user["organization_id"], dataset_id),
-                        )
-                    if not committed:
-                        store.delete_dataset_files(dataset_id)
-                except Exception:
-                    current_app.logger.exception(
-                        "Could not determine upload commit state; preserving dataset files "
-                        "dataset_id=%s",
-                        dataset_id,
-                    )
-                raise
-        except (DatasetReadError, ValueError, UnicodeDecodeError) as exc:
-            flash(str(exc), "error")
-            return render_template("upload.html"), 400
+    if request.method != "POST":
+        return render_template("upload.html", upload_request_key=secrets.token_hex(16))
 
-        # Upload and profiling are committed before jobs are queued. Analysis failures
-        # must never roll back or delete a successfully uploaded source dataset.
-        auto_analysis = _queue_automatic_dataset_analyses(
-            dataset_id,
-            frame,
-            metadata.get("profile") or {},
+    upload = request.files.get("file")
+    if upload is None or not upload.filename:
+        flash("Choose a CSV or XLSX file to upload.", "error")
+        return redirect(url_for("main.upload_dataset"))
+
+    try:
+        display_name, extension = validate_and_sanitize_filename(upload.filename)
+        upload_request_key = str(request.form.get("upload_request_key") or "")
+        if (
+            len(upload_request_key) != 32
+            or any(character not in "0123456789abcdef" for character in upload_request_key)
+        ):
+            raise ValueError("The upload request token is invalid. Reload the upload form.")
+        sheet_name = request.form.get("sheet_name", "").strip() or None
+        upload_fingerprint = _upload_request_fingerprint(
+            upload.stream,
+            filename=display_name,
+            sheet_name=sheet_name,
         )
-        metadata["auto_analysis"] = auto_analysis
-        with _db().transaction(org_id=g.user["organization_id"], user_id=g.user["user_id"]) as s:
-            s.execute(
-                "UPDATE datasets SET metadata = ? "
-                "WHERE organization_id = ? AND id = ?",
+
+        # Fast replay path avoids parsing/profiling a duplicate request.
+        with _db().transaction(
+            org_id=g.user["organization_id"], user_id=g.user["user_id"]
+        ) as check:
+            existing = check.fetchone(
+                "SELECT id, upload_request_fingerprint, status FROM datasets "
+                "WHERE organization_id = ? AND created_by = ? AND upload_request_key = ?",
                 (
-                    json_dumps(metadata),
                     g.user["organization_id"],
-                    dataset_id,
+                    g.user["user_id"],
+                    upload_request_key,
                 ),
             )
-        queued_count = len(auto_analysis.get("jobs") or [])
-        pending_count = len(auto_analysis.get("pending_decisions") or [])
-        summary = (
-            f" {queued_count} automated analysis job(s) queued."
-            if queued_count
-            else " Dataset profiling completed."
-        )
-        if pending_count:
-            summary += f" {pending_count} decision(s) need your input."
-        flash(
-            f"Dataset uploaded and profiled: {len(frame):,} rows, "
-            f"{len(frame.columns)} columns.{summary}",
-            "success",
-        )
-        return redirect(url_for("main.dataset_detail", dataset_id=dataset_id))
-    return render_template("upload.html")
+        if existing:
+            same_payload = hmac.compare_digest(
+                str(existing.get("upload_request_fingerprint") or ""),
+                upload_fingerprint,
+            )
+            if same_payload and existing.get("status") == "ready":
+                return redirect(
+                    url_for("main.dataset_detail", dataset_id=str(existing["id"]))
+                )
+            return _render_upload_error(
+                "This upload token was already used for a different file or is still being "
+                "processed. Reload the form before submitting another upload.",
+                409,
+            )
 
+        frame = read_dataset(upload.stream, display_name, sheet_name=sheet_name)
+        profile = profile_dataset(frame)
+        dataset_id = new_id()
+        now_iso = datetime.now(timezone.utc).isoformat()
+        metadata = {
+            "schema_version": 2,
+            "filename": display_name,
+            "extension": extension,
+            "created_at": now_iso,
+            "rows": int(len(frame)),
+            "columns_count": int(len(frame.columns)),
+            "organization_id": g.user["organization_id"],
+            "profile": profile,
+        }
+        store = _storage()
+        store.save_dataset(frame, metadata, dataset_id=dataset_id)
+        try:
+            saved_meta = store.dataset_metadata(dataset_id)
+            with _db().transaction(
+                org_id=g.user["organization_id"],
+                user_id=g.user["user_id"],
+                immediate=True,
+            ) as session:
+                session.execute(
+                    "INSERT INTO datasets "
+                    "(id, organization_id, created_by, filename, extension, object_key, "
+                    "metadata, metadata_schema_version, row_count, column_count, size_bytes, "
+                    "sha256, upload_request_key, upload_request_fingerprint, status, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, 2, ?, ?, ?, ?, ?, ?, 'ready', ?)",
+                    (
+                        dataset_id,
+                        g.user["organization_id"],
+                        g.user["user_id"],
+                        display_name,
+                        extension,
+                        f"datasets/{dataset_id}/data.csv",
+                        json_dumps(saved_meta),
+                        int(len(frame)),
+                        int(len(frame.columns)),
+                        int(saved_meta.get("size_bytes", 0)),
+                        saved_meta.get("sha256"),
+                        upload_request_key,
+                        upload_fingerprint,
+                        now_iso,
+                    ),
+                )
+                record_audit_event(
+                    session,
+                    organization_id=g.user["organization_id"],
+                    actor_user_id=g.user["user_id"],
+                    action="dataset.uploaded",
+                    resource_type="dataset",
+                    resource_id=dataset_id,
+                    outcome="success",
+                    request_id=g.request_id,
+                    source_ip=request.remote_addr,
+                    details={
+                        "rows": int(len(frame)),
+                        "columns": int(len(frame.columns)),
+                        "ext": extension,
+                    },
+                )
+        except Exception:
+            # The unique index serializes concurrent retries. Reconcile both the
+            # request token and this attempt's dataset ID before removing any files.
+            try:
+                with _db().transaction(
+                    org_id=g.user["organization_id"], user_id=g.user["user_id"]
+                ) as check:
+                    existing = check.fetchone(
+                        "SELECT id, upload_request_fingerprint, status FROM datasets "
+                        "WHERE organization_id = ? AND created_by = ? "
+                        "AND upload_request_key = ?",
+                        (
+                            g.user["organization_id"],
+                            g.user["user_id"],
+                            upload_request_key,
+                        ),
+                    )
+                    own_row = check.fetchone(
+                        "SELECT id, upload_request_fingerprint, status FROM datasets "
+                        "WHERE organization_id = ? AND id = ?",
+                        (g.user["organization_id"], dataset_id),
+                    )
+            except Exception:
+                current_app.logger.exception(
+                    "Could not reconcile dataset upload commit; preserving files dataset_id=%s",
+                    dataset_id,
+                )
+                raise
+
+            if own_row:
+                if not hmac.compare_digest(
+                    str(own_row.get("upload_request_fingerprint") or ""),
+                    upload_fingerprint,
+                ):
+                    raise
+                # The INSERT and audit event committed but the client lost the commit
+                # acknowledgement. Continue to queue automatic analysis exactly once.
+            elif existing:
+                store.delete_dataset_files(dataset_id)
+                same_payload = hmac.compare_digest(
+                    str(existing.get("upload_request_fingerprint") or ""),
+                    upload_fingerprint,
+                )
+                if same_payload and existing.get("status") == "ready":
+                    return redirect(
+                        url_for("main.dataset_detail", dataset_id=str(existing["id"]))
+                    )
+                return _render_upload_error(
+                    "This upload token was used concurrently for a different file. "
+                    "Reload the form before submitting another upload.",
+                    409,
+                )
+            else:
+                # A follow-up query proved that neither this ID nor the request token
+                # committed, so deleting this attempt's filesystem copy is safe.
+                store.delete_dataset_files(dataset_id)
+                raise
+    except (DatasetReadError, ValueError, UnicodeDecodeError) as exc:
+        return _render_upload_error(str(exc), 400)
+
+    # Upload and profiling are committed before jobs are queued. Analysis failures
+    # must never roll back or delete a successfully uploaded source dataset.
+    auto_analysis = _queue_automatic_dataset_analyses(
+        dataset_id,
+        frame,
+        metadata.get("profile") or {},
+    )
+    metadata["auto_analysis"] = auto_analysis
+    with _db().transaction(org_id=g.user["organization_id"], user_id=g.user["user_id"]) as session:
+        session.execute(
+            "UPDATE datasets SET metadata = ? WHERE organization_id = ? AND id = ?",
+            (
+                json_dumps(metadata),
+                g.user["organization_id"],
+                dataset_id,
+            ),
+        )
+    queued_count = len(auto_analysis.get("jobs") or [])
+    pending_count = len(auto_analysis.get("pending_decisions") or [])
+    summary = (
+        f" {queued_count} automated analysis job(s) queued."
+        if queued_count
+        else " Dataset profiling completed."
+    )
+    if pending_count:
+        summary += f" {pending_count} decision(s) need your input."
+    flash(
+        f"Dataset uploaded and profiled: {len(frame):,} rows, "
+        f"{len(frame.columns)} columns.{summary}",
+        "success",
+    )
+    return redirect(url_for("main.dataset_detail", dataset_id=dataset_id))
 
 def _render_dataset_detail(
     dataset_row: dict[str, Any],
