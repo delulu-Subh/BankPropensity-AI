@@ -32,7 +32,9 @@ class BackupError(RuntimeError):
 def derive_backup_key(secret: str) -> bytes:
     """Derive an AES-256 key from a separately managed backup secret."""
     if not isinstance(secret, str) or len(secret) < 32:
-        raise BackupError("BANKPROPENSITY_BACKUP_ENCRYPTION_KEY must contain at least 32 characters.")
+        raise BackupError(
+            "BANKPROPENSITY_BACKUP_ENCRYPTION_KEY must contain at least 32 characters."
+        )
     return hashlib.sha256(b"BankPropensity-AI backup key v1:" + secret.encode("utf-8")).digest()
 
 
@@ -105,7 +107,9 @@ def _atomic_decrypt_file(source: Path, destination: Path, key: bytes) -> None:
             os.replace(temporary, destination)
             temporary = None
         except InvalidTag as exc:
-            raise BackupError("Backup authentication failed; the file or key is incorrect.") from exc
+            raise BackupError(
+                "Backup authentication failed; the file or key is incorrect."
+            ) from exc
         finally:
             if temporary is not None:
                 temporary.unlink(missing_ok=True)
@@ -173,7 +177,9 @@ def _run_pg_dump(dsn: str, output: Path) -> str:
     ]
     result = subprocess.run(command, env=env, capture_output=True, text=True, check=False)
     if result.returncode != 0:
-        raise BackupError("pg_dump failed. Review PostgreSQL connectivity and backup-role privileges.")
+        raise BackupError(
+            "pg_dump failed. Review PostgreSQL connectivity and backup-role privileges."
+        )
     return database_name
 
 
@@ -226,7 +232,9 @@ def _archive_instance(instance: Path, destination: Path) -> int:
                 raise BackupError("Artifact storage contains a symlink; refusing an unsafe backup.")
             if candidate.name in _OMIT_NAMES or candidate.name.endswith(".tmp"):
                 continue
-            relative = PurePosixPath("instance") / PurePosixPath(candidate.relative_to(root).as_posix())
+            relative = PurePosixPath("instance") / PurePosixPath(
+                candidate.relative_to(root).as_posix()
+            )
             if candidate.is_dir():
                 archive.add(candidate, arcname=str(relative), recursive=False)
             elif candidate.is_file():
@@ -284,10 +292,14 @@ def create_encrypted_backup(
 
     if upload_uri:
         if not upload_uri.startswith("s3://") or upload_uri.endswith("/"):
-            raise BackupError("Off-site upload destination must be a full s3:// bucket object prefix.")
+            raise BackupError(
+                "Off-site upload destination must be a full s3:// bucket object prefix."
+            )
         aws = shutil.which("aws")
         if not aws:
-            raise BackupError("AWS CLI is required for S3 upload; install it or omit the S3 option.")
+            raise BackupError(
+                "AWS CLI is required for S3 upload; install it or omit the S3 option."
+            )
         remote = f"{upload_uri.rstrip('/')}/{filename}"
         result = subprocess.run(
             [aws, "s3", "cp", str(destination), remote, "--sse", "aws:kms", "--only-show-errors"],
@@ -339,7 +351,9 @@ def _extract_artifacts(archive_path: Path, destination: Path) -> None:
             for member in archive.getmembers():
                 member_path = _safe_member_path(member.name)
                 if member_path.parts[0] != "instance":
-                    raise BackupError("Artifact archive contains a path outside the instance directory.")
+                    raise BackupError(
+                        "Artifact archive contains a path outside the instance directory."
+                    )
                 if member.name in seen:
                     raise BackupError("Backup archive contains duplicate filesystem paths.")
                 seen.add(member.name)
