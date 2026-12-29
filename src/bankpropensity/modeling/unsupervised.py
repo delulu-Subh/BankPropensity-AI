@@ -21,13 +21,13 @@ from sklearn.metrics import silhouette_score
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
+from bankpropensity.data.automl import is_post_call_duration
 from bankpropensity.data.column_detection import (
     infer_boolean_columns,
     infer_date_columns,
     infer_identifier_columns,
     infer_numeric_columns,
 )
-from bankpropensity.data.automl import is_post_call_duration
 from bankpropensity.data.dates import date_value_to_epoch_days
 from bankpropensity.data.profiling import POST_OUTCOME_TERMS, profile_dataset
 from bankpropensity.modeling.preprocessing import normalize_input_features
@@ -106,7 +106,9 @@ def _feature_schema(
         if name in target_names:
             excluded[name] = "selected target for the supported supervised task"
             continue
-        if any(term in lowered for term in POST_OUTCOME_TERMS) or is_post_call_duration(frame, name):
+        if any(term in lowered for term in POST_OUTCOME_TERMS) or is_post_call_duration(
+            frame, name
+        ):
             excluded[name] = "post-outcome or campaign-interaction field"
             continue
         if int(series.nunique(dropna=True)) <= 1:
