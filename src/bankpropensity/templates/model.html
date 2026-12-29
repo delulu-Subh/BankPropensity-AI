@@ -264,6 +264,24 @@
 {% if bundle.get('excluded_identifier_columns') %}
   <section class="notice"><b>Identifier-like fields excluded automatically</b><p>{{ bundle.excluded_identifier_columns|join(', ') }} were removed from the predictor set because identifiers are not customer behaviour signals.</p></section>
 {% endif %}
+{% if bundle.get('excluded_user_columns') %}
+  <section class="notice"><b>Features excluded by your selection</b><p>{{ bundle.excluded_user_columns|join(', ') }} were not included in this training run.</p></section>
+{% endif %}
+{% if bundle.get('excluded_constant_columns') %}
+  <section class="notice"><b>Constant fields excluded</b><p>{{ bundle.excluded_constant_columns|join(', ') }} had no variation in this dataset.</p></section>
+{% endif %}
+{% if bundle.get('excluded_target_proxy_columns') %}
+  <section class="notice warn-notice"><b>Possible copies of the selected target excluded</b><p>{{ bundle.excluded_target_proxy_columns|join(', ') }} matched the selected outcome closely and were removed to reduce leakage.</p></section>
+{% endif %}
+{% if bundle.get('excluded_identifier_columns') %}
+  <section class="notice"><b>Identifier-like fields excluded by default</b><p>{{ bundle.excluded_identifier_columns|join(', ') }} were removed to reduce memorization. Explicit selection can override this, but may cause overfitting.</p></section>
+{% endif %}
+{% if bundle.get('included_identifier_columns') %}
+  <section class="notice warn-notice"><b>Identifier fields explicitly included</b><p>{{ bundle.included_identifier_columns|join(', ') }} were retained because they were selected. Check that these identifiers generalise to unseen records.</p></section>
+{% endif %}
+{% if bundle.get('excluded_time_columns') %}
+  <section class="notice"><b>Validation-only date fields</b><p>{{ bundle.excluded_time_columns|join(', ') }} were used to create chronological partitions but not as model predictors.</p></section>
+{% endif %}
 {% if bundle.get('date_columns') %}
   <section class="notice"><b>Date fields parsed as temporal predictors</b><p>{{ bundle.date_columns|join(', ') }} were converted to numeric time values and standardized using training data only.</p></section>
 {% endif %}
