@@ -70,15 +70,12 @@ def _feature_schema(
         for item in (profile.get("columns") or [])
         if isinstance(item, dict)
     }
-    target_names = {
-        str(item.get("name"))
-        for item in (profile.get("automl") or {}).get("target_candidates", [])
-        if isinstance(item, dict) and item.get("name")
-    }
-    target_names.update(
-        str(item.get("name"))
-        for item in (profile.get("binary_targets") or [])
-        if isinstance(item, dict) and item.get("name")
+    automl = profile.get("automl") or {}
+    recommended_target = automl.get("recommended_target")
+    target_names = (
+        {str(recommended_target)}
+        if recommended_target and automl.get("problem_type") != "undetermined"
+        else set()
     )
     date_names = set(profile.get("date_columns") or infer_date_columns(frame))
     identifier_names = set(profile.get("identifier_columns") or infer_identifier_columns(frame))
