@@ -11,7 +11,7 @@
     </div>
     <span id="job-status-pill" class="pill status-{{ job.status }}">{{ job.status }}</span>
   </div>
-  <p id="job-stage-text" class="footnote" role="status" aria-live="polite">{% if job.status == 'queued' %}Waiting for an available worker.{% elif job.kind == 'train' and job.progress <= 25 %}Preparing features and evaluation data.{% else %}Processing background task.{% endif %}</p>
+  <p id="job-stage-text" class="footnote" role="status" aria-live="polite">{% if job.status == 'queued' %}Waiting for an available worker.{% elif job.kind == 'train' and job.progress <= 25 %}Preparing features and evaluation data.{% elif job.kind == 'unsupervised_analysis' %}Preparing features and target-free analysis.{% else %}Processing background task.{% endif %}</p>
   <div class="job-progress-wrap">
     <div class="job-progress-head">
       <span>Progress</span>
@@ -30,6 +30,18 @@
       {% elif job.result.get('export_id') %}
         <a class="button primary" href="{{ url_for('main.download_export', export_id=job.result.export_id) }}">↓ Download {{ job.result.get('download_name', 'export') }}</a>
         {% if job.result.get('rows_scored') %}<p class="footnote">Scored {{ job.result.rows_scored }} customer rows.</p>{% endif %}
+        {% if job.kind == 'unsupervised_analysis' %}
+          <div class="stat-grid three">
+            <article class="stat-card"><span>ROWS ANALYZED</span><strong>{{ job.result.get('rows_analyzed', 0) }}</strong><small>Source records</small></article>
+            <article class="stat-card"><span>FEATURES USED</span><strong>{{ job.result.get('feature_count', 0) }}</strong><small>{{ job.result.get('features_excluded', 0) }} fields excluded</small></article>
+            {% if job.result.get('analysis_method') == 'kmeans' %}
+              <article class="stat-card"><span>SEGMENTS FOUND</span><strong>{{ job.result.get('cluster_count', 'N/A') }}</strong><small>Silhouette: {% if job.result.get('silhouette_score') is not none %}{{ '%.3f'|format(job.result.silhouette_score) }}{% else %}N/A{% endif %}</small></article>
+            {% else %}
+              <article class="stat-card"><span>ANOMALIES FLAGGED</span><strong>{{ job.result.get('anomaly_count', 0) }}</strong><small>{{ job.result.get('anomaly_pct', 0) }}% of records</small></article>
+            {% endif %}
+          </div>
+          <p class="footnote">{{ job.result.get('method_label', 'Unsupervised analysis') }}. Features used: {{ job.result.get('features_used', [])|join(', ') }}.</p>
+        {% endif %}
         {% if job.result.get('missing_input_columns') %}
           <div class="notice compact-notice warn-notice">
             <b>Some trained features were absent from the scoring file</b>
