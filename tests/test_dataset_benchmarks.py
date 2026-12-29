@@ -34,7 +34,11 @@ def make_bank_marketing_frame(rows: int = 50_000, seed: int = 2026) -> pd.DataFr
     campaign = rng.integers(1, 11, rows)
     pdays = rng.choice([-1, 5, 12, 30, 90, 180, 365], rows)
     previous = rng.integers(0, 11, rows)
-    poutcome = rng.choice(["unknown", "success", "failure", "other"], rows, p=[0.8, 0.05, 0.1, 0.05])
+    poutcome = rng.choice(
+        ["unknown", "success", "failure", "other"],
+        rows,
+        p=[0.8, 0.05, 0.1, 0.05],
+    )
 
     probability = np.clip(
         0.055 + 0.0008 * (age - 18) + 0.035 * (job == "retired")
