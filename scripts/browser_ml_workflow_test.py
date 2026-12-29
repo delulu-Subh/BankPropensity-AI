@@ -412,19 +412,21 @@ def main() -> int:
         stale_context.add_cookies(page.context.cookies(base_url))
         stale_client = stale_context.request
 
-        logout_token = page.locator(
-            "form[action='/logout'] input[name='csrf_token']"
-        ).get_attribute("value")
-        if not logout_token:
-            raise AssertionError("The authenticated owner page did not expose a logout CSRF token.")
-        logout_response = page.context.request.post(
-            f"{base_url}/logout",
-            data={"csrf_token": logout_token},
-        )
+        with page.expect_response(
+            lambda response: (
+                response.request.method == "POST"
+                and response.url.endswith("/logout")
+            )
+        ) as logout_response_info:
+            page.locator("form[action='/logout'] button[type='submit']").click()
+        logout_response = logout_response_info.value
         if logout_response.status != 302:
             raise AssertionError(
-                f"Owner logout did not complete successfully: HTTP {logout_response.status}."
+                "Owner logout did not complete successfully through its browser form: "
+                f"HTTP {logout_response.status}, "
+                f"page={page.locator('body').inner_text()!r}."
             )
+        page.wait_for_url(re.compile(r"/login$"))
         revoked_response = stale_client.get(f"{base_url}/api/v1/models")
         if revoked_response.status != 401:
             raise AssertionError(
