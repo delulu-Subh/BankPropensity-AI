@@ -55,7 +55,10 @@ def test_backup_operator_can_restore_artifacts_but_cannot_delete_backup_objects(
     assert "s3:GetObject" in backup_object["Action"]
     assert "s3:PutObject" in backup_object["Action"]
     assert "s3:DeleteObject" not in backup_object["Action"]
-    assert "REPLACE_WITH_BACKUP_BUCKET/bankpropensity-backups/*" == backup_object["Resource"]
+    assert (
+        "arn:aws:s3:::REPLACE_WITH_BACKUP_BUCKET/bankpropensity-backups/*"
+        == backup_object["Resource"]
+    )
 
     artifact_object = next(
         statement
