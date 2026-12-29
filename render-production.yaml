@@ -30,6 +30,14 @@ databases:
     ipAllowList: []
 
 services:
+  - type: keyvalue
+    name: bankpropensity-production-redis
+    region: singapore
+    plan: 1g
+    maxmemoryPolicy: noeviction
+    persistenceMode: journal-snapshot
+    ipAllowList: []
+
   - type: web
     name: bankpropensity-production-web
     runtime: docker
@@ -55,7 +63,10 @@ services:
       - key: BANKPROPENSITY_DATABASE_URL
         sync: false
       - key: BANKPROPENSITY_RATE_LIMIT_STORAGE_URI
-        sync: false
+        fromService:
+          type: keyvalue
+          name: bankpropensity-production-redis
+          property: connectionString
       - key: BANKPROPENSITY_WORKER_HEARTBEAT_BACKEND
         value: redis
       - key: BANKPROPENSITY_STORAGE_BACKEND
@@ -92,7 +103,10 @@ services:
       - key: BANKPROPENSITY_WORKER_DATABASE_URL
         sync: false
       - key: BANKPROPENSITY_RATE_LIMIT_STORAGE_URI
-        sync: false
+        fromService:
+          type: keyvalue
+          name: bankpropensity-production-redis
+          property: connectionString
       - key: BANKPROPENSITY_WORKER_HEARTBEAT_BACKEND
         value: redis
       - key: BANKPROPENSITY_STORAGE_BACKEND
