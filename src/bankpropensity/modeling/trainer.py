@@ -799,7 +799,9 @@ def train_models(
         "excluded_constant_columns": excluded_constant_columns,
         "excluded_target_proxy_columns": excluded_target_proxy_columns,
         "excluded_secondary_outcome_columns": excluded_secondary_outcome_columns,
-        "explicitly_included_secondary_outcome_columns": explicitly_included_secondary_outcome_columns,
+        "explicitly_included_secondary_outcome_columns": (
+            explicitly_included_secondary_outcome_columns
+        ),
         "included_sensitive_columns": included_sensitive_columns,
         "excluded_sensitive_columns": excluded_sensitive_columns,
         "excluded_post_outcome_columns": excluded_post_outcome_columns,
