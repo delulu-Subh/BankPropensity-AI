@@ -66,6 +66,72 @@
 </section>
 {% endif %}
 
+{% if metadata.profile.get('association_rules') %}
+<section class="panel">
+  <div class="panel-heading">
+    <div>
+      <p class="eyebrow">PATTERN DISCOVERY</p>
+      <h2>Association rules</h2>
+      <p class="panel-subtitle">Frequent co-occurrence patterns with support, confidence and lift. Category labels are anonymized in the report. Rules describe association, not causation.</p>
+    </div>
+    <span class="pill">{{ metadata.profile.association_rules|length }} rules</span>
+  </div>
+  {% if metadata.profile.association_rules %}
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>WHEN THIS OCCURS</th><th>IT OFTEN CO-OCCURS WITH</th><th>SUPPORT</th><th>CONFIDENCE</th><th>LIFT</th></tr></thead>
+      <tbody>
+        {% for rule in metadata.profile.association_rules %}
+        <tr>
+          <td>{{ rule.antecedent }}</td>
+          <td>{{ rule.consequent }}</td>
+          <td>{{ "%.2f"|format(rule.support_pct) }}%</td>
+          <td>{{ "%.2f"|format(rule.confidence_pct) }}%</td>
+          <td>{{ "%.3f"|format(rule.lift) }}×</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+    <p class="notice compact-notice">No association rules met the minimum support, confidence and lift thresholds for this dataset.</p>
+  {% endif %}
+</section>
+{% endif %}
+
+{% if metadata.profile.get('text_analysis') %}
+<section class="panel">
+  <div class="panel-heading">
+    <div>
+      <p class="eyebrow">TEXT QUALITY INTELLIGENCE</p>
+      <h2>Free-text diagnostics</h2>
+      <p class="panel-subtitle">Aggregate-only diagnostics for text length, token density, repetition, placeholders, and contact-like content. No words, phrases, or row samples are stored.</p>
+    </div>
+    <span class="pill">{{ metadata.profile.text_analysis|length }} fields</span>
+  </div>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>FIELD</th><th>MEDIAN CHARACTERS</th><th>P90 CHARACTERS</th><th>MEDIAN TOKENS</th><th>DISTINCT TEXT</th><th>PLACEHOLDERS</th><th>EMAIL-LIKE</th><th>URL-LIKE</th></tr></thead>
+      <tbody>
+        {% for item in metadata.profile.text_analysis %}
+        <tr>
+          <td>{{ item.column }}</td>
+          <td>{{ item.median_characters }}</td>
+          <td>{{ item.p90_characters }}</td>
+          <td>{{ item.median_tokens }}</td>
+          <td>{{ item.distinct_text_pct }}%</td>
+          <td>{{ item.placeholder_pct }}%</td>
+          <td>{{ item.email_like_pct }}%</td>
+          <td>{{ item.url_like_pct }}%</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="footnote">This release measures free-text structure and data-quality signals. It does not infer sentiment, named entities, themes, or intent; those require a separately approved privacy-preserving language-analysis workflow.</p>
+</section>
+{% endif %}
+
 {% set automl = metadata.profile.get('automl', {}) %}
 {% if automl %}
 <section class="panel">
