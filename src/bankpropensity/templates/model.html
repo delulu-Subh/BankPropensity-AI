@@ -240,6 +240,7 @@
   <div class="export-links">
     <a href="{{ url_for('main.export_pdf_report', run_id=run_id) }}">↓ Download validation report (PDF)</a>
     <a href="{{ url_for('main.export_metrics_xlsx', run_id=run_id) }}">↓ Download metrics workbook (Excel)</a>
+    {% if can('export') %}<a href="{{ url_for('main.export_model_card_json', run_id=run_id) }}">↓ Download model card and lineage (JSON)</a>{% endif %}
     <form method="post" class="inline-form" action="{{ url_for('main.enqueue_report_job', run_id=run_id) }}">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <input type="hidden" name="idempotency_key" value="{{ report_idempotency_key }}">

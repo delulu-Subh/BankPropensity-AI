@@ -84,6 +84,7 @@ from bankpropensity.logging_utils import configure_logging
 from bankpropensity.metrics_obs import metrics
 from bankpropensity.modeling.explain import explain_record
 from bankpropensity.modeling.exports import metrics_xlsx_bytes
+from bankpropensity.modeling.governance import build_model_card
 from bankpropensity.modeling.forecasting import validate_time_series_history
 from bankpropensity.modeling.trainer import score_frame
 from bankpropensity.reporting import (
@@ -2557,6 +2558,43 @@ def export_metrics_xlsx(run_id: str):
         mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         as_attachment=True,
         download_name=f"bankpropensity_metrics_{run_id[:8]}.xlsx",
+    )
+
+
+@bp.get("/models/<run_id>/card.json")
+@login_required
+@require_permission("export")
+@limiter.limit("20 per hour")
+def export_model_card_json(run_id: str):
+    bundle, metadata, _row = _load_verified_bundle(run_id)
+    card = bundle.get("model_card") or metadata.get("model_card")
+    if not isinstance(card, dict) or not card:
+        card = build_model_card(
+            bundle,
+            {
+                "model_run_id": run_id,
+                "dataset_id": metadata.get("dataset_id"),
+                "filename": metadata.get("filename"),
+            },
+        )
+    payload = json.dumps(card, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8")
+    with _db().transaction(org_id=g.user["organization_id"], user_id=g.user["user_id"]) as s:
+        record_audit_event(
+            s,
+            organization_id=g.user["organization_id"],
+            actor_user_id=g.user["user_id"],
+            action="model.exported_card_json",
+            resource_type="model_run",
+            resource_id=run_id,
+            outcome="success",
+            request_id=g.request_id,
+            source_ip=request.remote_addr,
+        )
+    return send_file(
+        BytesIO(payload),
+        mimetype="application/json",
+        as_attachment=True,
+        download_name=f"bankpropensity_model_card_{run_id[:8]}.json",
     )
 
 
