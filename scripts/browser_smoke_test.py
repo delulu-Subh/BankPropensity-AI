@@ -28,7 +28,7 @@ def _assert_responsive_layout(page, phase: str) -> None:
 def _simulate_lost_upload_response(page, base_url: str, csv_data: bytes) -> None:
     """Commit an upload, discard its acknowledgement, then retry through the real browser form."""
     original_token = page.locator('input[name="upload_request_key"]').input_value()
-    csrf_token = page.locator('input[name="csrf_token"]').input_value()
+    csrf_token = page.locator('form.upload-panel input[name="csrf_token"]').input_value()
     if not original_token or len(original_token) != 32:
         raise AssertionError("Upload request token is missing or malformed before submission.")
     if not csrf_token:
