@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.3.28 — 2026-12-29 · Advanced dataset intelligence and consolidated reporting
+
+- Add bounded association-rule mining with support, confidence, and lift; category values are mapped to anonymized frequency levels and never persisted.
+- Add aggregate-only free-text diagnostics for content length, token density/diversity, repetition, placeholders, and email/URL-like content; no words, phrases, or row examples are stored.
+- Add an authenticated, permission-checked, rate-limited consolidated dataset PDF covering profile findings, workflow recommendations, schema handling, association rules, text diagnostics, model summaries, and job history.
+- Record a tenant-scoped audit event for every consolidated dataset report export.
+- Accept the common `Sept` month abbreviation in date parsing and restore the SQLite export lookup index after the unsupervised-job migration rebuilds the jobs table.
+- Add regression tests for association rules, privacy-safe text diagnostics, date parsing, migration index preservation, PDF generation, and the report download route.
+
 ## 2.3.27 — 2026-12-29 · Forecast planner ambiguity fix
 
 - Require explicit review when a measure name contains conflicting sum and mean semantics; do not select an aggregation just because one heuristic score is larger.
