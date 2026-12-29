@@ -798,10 +798,20 @@ def cleanup_expired_guest_workspaces(
             )
             if still_expired is None:
                 continue
+            # Stop queued guest analyses before deleting their source datasets.
+            # A running worker must finish before files are removed; queued work can
+            # safely be failed so it cannot start against an expired workspace.
+            session.execute(
+                "UPDATE jobs SET status = 'failed', "
+                "error_code = 'WORKSPACE_EXPIRED', "
+                "error_message = 'Guest workspace expired before queued analysis began.' "
+                "WHERE organization_id = ? AND status = 'queued'",
+                (org_id,),
+            )
             active_jobs = int(
                 session.scalar(
                     "SELECT COUNT(*) FROM jobs WHERE organization_id = ? "
-                    "AND status IN ('queued', 'running')",
+                    "AND status = 'running'",
                     (org_id,),
                 ) or 0
             )
