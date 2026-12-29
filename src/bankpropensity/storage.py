@@ -761,7 +761,9 @@ class S3Storage(Storage):
         except ArtifactIntegrityError:
             raise
         except Exception as exc:
-            raise ArtifactIntegrityError("Could not list the configured S3 storage prefix.") from exc
+            raise ArtifactIntegrityError(
+                "Could not list the configured S3 storage prefix."
+            ) from exc
         return keys
 
     def _server_side_encryption(self) -> dict[str, str]:
