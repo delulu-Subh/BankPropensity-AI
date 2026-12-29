@@ -416,13 +416,13 @@ def _restore_artifacts_and_database(
     target = target_instance.absolute()
     if target.exists() or target.is_symlink():
         raise BackupError("Restore target instance path must not already exist.")
-    target.parent.mkdir(parents=True, exist_ok=True)
 
     current = Path(target.anchor)
     for part in target.parts[1:-1]:
         current = current / part
         if current.is_symlink():
             raise BackupError("Restore target path cannot contain symlinked parent directories.")
+    target.parent.mkdir(parents=True, exist_ok=True)
 
     staging = Path(
         tempfile.mkdtemp(prefix=f".{target.name}.restore-", dir=target.parent)
