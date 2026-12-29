@@ -110,7 +110,8 @@ def test_s3_dataset_round_trip_listing_and_remote_delete(tmp_path):
 
 def test_s3_model_manifest_is_published_and_model_can_be_loaded(tmp_path):
     client = FakeS3Client()
-    store = build_store(tmp_path, client)
+    store = build_store(tmp_path / "web", client)
+    worker_store = build_store(tmp_path / "worker", client)
     run_id = new_id()
     organization_id = "s3-tenant-001"
     manifest = store.save_model(
@@ -132,8 +133,9 @@ def test_s3_model_manifest_is_published_and_model_can_be_loaded(tmp_path):
         prefix + "manifest.json",
     }
 
-    shutil.rmtree(store.model_dir(run_id))
-    bundle = store.load_model(
+    assert worker_store.list_models()[0]["id"] == run_id
+    assert not worker_store.model_dir(run_id).exists()
+    bundle = worker_store.load_model(
         run_id,
         organization_id=organization_id,
         require_signature=True,
@@ -143,12 +145,13 @@ def test_s3_model_manifest_is_published_and_model_can_be_loaded(tmp_path):
 
 def test_s3_export_round_trip_and_delete(tmp_path):
     client = FakeS3Client()
-    store = build_store(tmp_path, client)
+    store = build_store(tmp_path / "web", client)
+    worker_store = build_store(tmp_path / "worker", client)
     export_id = new_id()
     payload = b"encrypted export payload"
     store.save_export(export_id, ".csv", payload)
 
-    assert store.load_export(export_id, ".csv") == payload
+    assert worker_store.load_export(export_id, ".csv") == payload
     key = "integration-tests/bankpropensity/exports/" + export_id + ".csv"
     assert (("bankpropensity-test", key) in client.objects)
     store.delete_export_file(export_id, ".csv")
