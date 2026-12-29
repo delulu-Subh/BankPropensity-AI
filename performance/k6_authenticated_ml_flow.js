@@ -65,8 +65,8 @@ function trainingCsv() {
 function htmlDecode(value) {
   return value.replace(/&quot;/g, "\"")
     .replace(/&#34;/g, "\"")
-    .replace(/&#39;/g, "\\u0027")
-    .replace(/&#x27;/gi, "\\u0027")
+    .replace(/&#39;/g, "'")
+    .replace(/&#x27;/gi, "'")
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
     .replace(/&amp;/g, "&");
@@ -195,7 +195,7 @@ export default function () {
   if (predictPage.status !== 200) fail("Prediction form returned HTTP " + predictPage.status + ".");
   const predictCsrf = hiddenValue(predictPage.body, "csrf_token");
   const recordMatch = String(predictPage.body).match(
-    /<textarea[^>]*id="record-json-input"[^>]*>([\\s\\S]*?)<\\/textarea>/
+    /<textarea[^>]*id="record-json-input"[^>]*>([\s\S]*?)<\/textarea>/
   );
   if (!predictCsrf || !recordMatch) fail("Prediction form is missing CSRF or reference JSON.");
   const recordJson = htmlDecode(recordMatch[1]);
