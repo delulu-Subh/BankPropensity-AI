@@ -73,6 +73,7 @@ def is_date_like(series: pd.Series, column_name: str) -> bool:
     )
     return parse_ratio >= 0.90
 
+
 def infer_date_columns(frame: pd.DataFrame) -> list[str]:
     """Return date-like source fields in their original order."""
     return [
