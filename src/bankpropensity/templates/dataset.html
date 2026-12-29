@@ -83,7 +83,9 @@
       <p>High-confidence target copies and known post-contact fields are automatically excluded from model predictors for the selected recommended target. Review all remaining fields for prediction-time availability.</p>
       <ul class="warning-list">
         {% for suspect in automl.get('leakage_suspects', []) %}
-          <li><b>{{ suspect.column }}</b> — {{ suspect.reason }} <span class="pill">Automatically excluded</span></li>
+          <li><b>{{ suspect.column }}</b> — {{ suspect.reason }}
+            {% if suspect.auto_exclude %}<span class="pill">Automatically excluded</span>{% else %}<span class="pill">Review required</span>{% endif %}
+          </li>
         {% endfor %}
       </ul>
     </div>
@@ -121,7 +123,8 @@
         <thead>
           <tr>
             <th scope="col">Column</th>
-            <th scope="col">Type</th>
+            <th scope="col">Detected type</th>
+            <th scope="col">Training treatment</th>
             <th scope="col">Missing</th>
             <th scope="col">Unique</th>
             <th scope="col">Distribution summary</th>
@@ -131,7 +134,12 @@
           {% for column in metadata.profile.columns %}
             <tr>
               <td><b>{{ column.name }}</b></td>
-              <td><span class="type-tag">{{ column.dtype }}</span></td>
+              <td><span class="type-tag">{{ column.get('detected_type', column.dtype) }}</span></td>
+              <td>
+                <span class="pill {% if column.get('training_action') == 'excluded' %}status-failed{% elif column.get('feature_role') == 'sensitive' %}status-pending{% else %}status-succeeded{% endif %}">{{ column.get('training_action', 'review')|title }}</span>
+                <small>{{ column.get('training_reason', 'Review how this field should be used.') }}</small>
+                <small>{{ column.get('processing', 'Task-specific preprocessing') }}</small>
+              </td>
               <td>{{ column.missing }} <small>({{ column.missing_pct }}%)</small></td>
               <td>{{ column.unique }}</td>
               <td class="examples">
