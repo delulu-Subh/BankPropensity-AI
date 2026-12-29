@@ -221,7 +221,11 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
             if bool(SENSITIVE_PATTERN.search(column_name))
             else "feature"
         )
-        training_action = "excluded" if constant_field or column_name in identifier_columns else "included"
+        training_action = (
+            "excluded"
+            if constant_field or column_name in identifier_columns
+            else "included"
+        )
         training_reason = (
             "No observed variation; the field cannot help distinguish records."
             if constant_field
