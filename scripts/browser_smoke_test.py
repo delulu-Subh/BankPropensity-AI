@@ -75,9 +75,46 @@ def _assert_responsive_layout(page, phase: str) -> None:
                   paddingRight: style.paddingRight,
                   flex: style.flex,
                   position: style.position,
-                  overflowX: style.overflowX
+                  overflowX: style.overflowX,
+                  inlineStyle: element.getAttribute("style")
                 };
               });
+              const matchedRules = [];
+              function walkRules(rules, conditions, href) {
+                for (const rule of Array.from(rules || [])) {
+                  if (rule.cssRules) {
+                    const condition = rule.conditionText || rule.media?.mediaText || rule.cssText.slice(0, 100);
+                    const nextConditions = [...conditions, condition];
+                    walkRules(rule.cssRules, nextConditions, href);
+                  } else if (
+                    rule.selectorText
+                    && (
+                      rule.selectorText.includes(".app-main")
+                      || rule.selectorText.includes(".app-content.container")
+                    )
+                  ) {
+                    matchedRules.push({
+                      href,
+                      selector: rule.selectorText,
+                      cssText: rule.style?.cssText || "",
+                      conditions,
+                      conditionsMatch: conditions.every(condition =>
+                        !condition.startsWith("(") || window.matchMedia(condition).matches
+                      )
+                    });
+                  }
+                }
+              }
+              for (const sheet of Array.from(document.styleSheets)) {
+                try {
+                  walkRules(sheet.cssRules, [], sheet.href);
+                } catch (error) {
+                  matchedRules.push({
+                    href: sheet.href,
+                    inaccessible: String(error)
+                  });
+                }
+              }
               return {
                 client,
                 scroll,
@@ -96,6 +133,8 @@ def _assert_responsive_layout(page, phase: str) -> None:
                   max1120: window.matchMedia("(max-width: 1120px)").matches
                 },
                 layout,
+                matchedRules,
+                stylesheets: Array.from(document.styleSheets).map(sheet => sheet.href),
                 offenders
               };
             }"""
