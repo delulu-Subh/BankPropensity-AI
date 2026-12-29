@@ -366,6 +366,29 @@ def test_upload_train_predict_batch_and_exports(tmp_path):
     assert labelled_report["performance"]["evaluation_available"] is True
     assert "roc_auc" in labelled_report["performance"]["metric_deltas_vs_original_holdout"]
 
+    # Model cards and drift checks must remain tenant-scoped like scoring and exports.
+    other_org = create_organization(
+        app.extensions["db"],
+        name="Second Test Organization",
+        slug="second-test-organization",
+    )
+    provision_user(
+        app.extensions["db"],
+        organization_id=other_org["id"],
+        email="owner@second.test",
+        password="SecondTenant!12345",
+        display_name="Second Tenant Owner",
+        role="owner",
+    )
+    other_client = app.test_client()
+    _login(
+        other_client,
+        email="owner@second.test",
+        password="SecondTenant!12345",
+    )
+    assert other_client.get(f"/models/{run_id}/card.json").status_code == 404
+    assert other_client.post(f"/models/{run_id}/drift-check").status_code == 404
+
 
 def test_csrf_rejects_missing_token_when_enabled(tmp_path):
     app, _org, _user = _make_app_and_user(tmp_path, csrf_enabled=True)

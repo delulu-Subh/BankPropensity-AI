@@ -195,6 +195,10 @@ def test_anomaly_summary_compares_isolation_forest_with_robust_numeric_baseline(
         "max_absolute_median_mad_robust_z_score"
     )
     assert 0.0 <= summary["baseline_comparison"]["top_k_overlap_pct"] <= 100.0
+    assert summary["lof_comparison"]["available"] is True
+    workbook_file = load_workbook(BytesIO(workbook), read_only=True, data_only=True)
+    overview_rows = list(workbook_file["Overview"].values)
+    assert any(row[0] == "Lof Comparison" for row in overview_rows)
     assert workbook.startswith(b"PK")
 
 

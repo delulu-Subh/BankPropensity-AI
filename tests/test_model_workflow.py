@@ -135,6 +135,10 @@ def test_train_compare_and_score_full_workflow():
     assert bundle["model_card"]["model"]["task_type"] == "binary_classification"
     assert bundle["model_card"]["data"]["labelled_rows_used"] == len(frame)
     assert bundle["model_card"]["review_status"] == "not_independently_reviewed"
+    assert (
+        bundle["model_card"]["methodology"]["class_imbalance_handling"]["method"]
+        == bundle["imbalance_handling"]["method"]
+    )
 
     assert bundle["split"]["train_rows"] + bundle["split"]["validation_rows"] + bundle["split"][
         "test_rows"
