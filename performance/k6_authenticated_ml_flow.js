@@ -108,6 +108,7 @@ export default function () {
   const loginPage = http.get(BASE_URL + "/login", {
     tags: { flow: "login", endpoint: "login-form" },
   });
+  if (loginPage.status !== 200) fail("Login form returned HTTP " + loginPage.status + ".");
   const loginCsrf = hiddenValue(loginPage.body, "csrf_token");
   check(loginPage, {
     "login page is available": (r) => r.status === 200,
@@ -129,11 +130,13 @@ export default function () {
     tags: { flow: "authenticated_read", endpoint: "dashboard" },
   });
   check(dashboard, { "authenticated dashboard returns 200": (r) => r.status === 200 });
+  if (dashboard.status !== 200) fail("Authenticated dashboard returned HTTP " + dashboard.status + ".");
 
   // Upload a deterministic synthetic dataset using the form idempotency token.
   const uploadPage = http.get(BASE_URL + "/datasets/upload", {
     tags: { flow: "authenticated_read", endpoint: "upload-form" },
   });
+  if (uploadPage.status !== 200) fail("Upload form returned HTTP " + uploadPage.status + ".");
   const csrf = hiddenValue(uploadPage.body, "csrf_token");
   const uploadToken = hiddenValue(uploadPage.body, "upload_request_key");
   if (!csrf || !uploadToken) fail("Upload form did not expose CSRF and idempotency tokens.");
@@ -158,6 +161,7 @@ export default function () {
     tags: { flow: "authenticated_read", endpoint: "dataset-detail" },
   });
   check(datasetDetail, { "uploaded dataset detail returns 200": (r) => r.status === 200 });
+  if (datasetDetail.status !== 200) fail("Dataset detail returned HTTP " + datasetDetail.status + ".");
 
   // Queue one supervised job per VU. The unique idempotency key prevents accidental
   // duplicate training caused by retries within this virtual user iteration.
@@ -213,6 +217,9 @@ export default function () {
     "single prediction returns 200": (r) => r.status === 200,
     "single prediction renders output": (r) => String(r.body).includes("probability-display"),
   });
+  if (prediction.status !== 200 || !String(prediction.body).includes("probability-display")) {
+    fail("Single-record prediction failed: HTTP " + prediction.status + ".");
+  }
 
   const workbook = http.get(BASE_URL + "/models/" + modelId + "/metrics.xlsx", {
     tags: { flow: "report_download", endpoint: "metrics-xlsx" },
@@ -221,11 +228,15 @@ export default function () {
     "metrics workbook returns 200": (r) => r.status === 200,
     "metrics workbook is an XLSX": (r) => r.body && r.body.slice(0, 2) === "PK",
   });
+  if (workbook.status !== 200 || !workbook.body || workbook.body.slice(0, 2) !== "PK") {
+    fail("Metrics workbook download failed integrity validation: HTTP " + workbook.status + ".");
+  }
 
   const logout = http.post(BASE_URL + "/logout", { csrf_token: predictCsrf }, {
     redirects: 0,
     tags: { flow: "logout", endpoint: "logout-submit" },
   });
   check(logout, { "logout revokes session": (r) => r.status === 302 || r.status === 303 });
+  if (logout.status !== 302 && logout.status !== 303) fail("Logout returned HTTP " + logout.status + ".");
   sleep(1);
 }
