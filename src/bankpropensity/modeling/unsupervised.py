@@ -362,7 +362,10 @@ def _robust_numeric_anomaly_baseline(
     if not score_columns:
         return {
             "available": False,
-            "reason": "No numeric features with measurable spread were available for the robust z-score baseline.",
+            "reason": (
+                "No numeric features with measurable spread were available for the "
+                "robust z-score baseline."
+            ),
         }
     baseline_scores = np.max(np.column_stack(score_columns), axis=1)
     iso = np.asarray(isolation_scores, dtype=float)
@@ -396,7 +399,10 @@ def _robust_numeric_anomaly_baseline(
         ),
         "top_k_count": int(top_count),
         "note": (
-            "A univariate numeric baseline cannot detect all multivariate or categorical anomalies. "
+            (
+                "A univariate numeric baseline cannot detect all multivariate or categorical "
+                "anomalies. "
+            )
             "Agreement is descriptive, not ground truth or a fraud finding."
         ),
     }

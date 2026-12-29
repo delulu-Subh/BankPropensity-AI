@@ -195,7 +195,7 @@ def compare_feature_drift(
 
 
 def analyze_model_drift(bundle: dict[str, Any], frame: pd.DataFrame) -> dict[str, Any]:
-    """Compare a new tabular file to training references and evaluate performance only with labels."""
+    """Compare new data with training references; evaluate performance only when labelled."""
     if frame.empty:
         raise ValueError("The comparison dataset contains no records.")
     if frame.columns.duplicated().any():
@@ -204,7 +204,11 @@ def analyze_model_drift(bundle: dict[str, Any], frame: pd.DataFrame) -> dict[str
     target_present = bool(target_column and target_column in frame.columns)
     raw_features = frame.drop(columns=[target_column]) if target_present else frame.copy()
     input_columns = [str(column) for column in bundle.get("input_columns", [])]
-    unexpected = sorted(str(column) for column in raw_features.columns if str(column) not in input_columns)
+    unexpected = sorted(
+        str(column)
+        for column in raw_features.columns
+        if str(column) not in input_columns
+    )
 
     from bankpropensity.modeling.preprocessing import (
         align_scoring_features,
@@ -246,7 +250,10 @@ def evaluate_labelled_performance(
     if not target_column or target_column not in frame.columns:
         return {
             "labels_available": False,
-            "note": "No target column was supplied; predictive-performance drift cannot be measured from unlabeled rows.",
+            "note": (
+                "No target column was supplied; predictive-performance drift cannot be "
+                "measured from unlabeled rows."
+            ),
         }
     features = frame.drop(columns=[target_column])
     from bankpropensity.modeling.trainer import score_frame
@@ -264,7 +271,10 @@ def evaluate_labelled_performance(
                 "evaluation_available": False,
                 "rows_used": int(valid.sum()),
                 "rows_dropped": int(len(frame) - valid.sum()),
-                "note": "At least two rows from both known classes are required to evaluate binary metrics.",
+                "note": (
+                    "At least two rows from both known classes are required to evaluate "
+                    "binary metrics."
+                ),
             }
         scored = score_frame(bundle, features.loc[valid])
         from bankpropensity.modeling.metrics import classification_metrics
@@ -339,7 +349,9 @@ def evaluate_labelled_performance(
         return {
             "labels_available": True, "evaluation_available": False,
             "rows_used": int(valid.sum()), "rows_dropped": int(len(frame) - valid.sum()),
-            "note": "At least two finite numeric target values are required for regression metrics.",
+            "note": (
+                "At least two finite numeric target values are required for regression metrics."
+            ),
         }
     scored = score_frame(bundle, features.loc[valid])
     y_true = actual.loc[valid].to_numpy(dtype=float)
