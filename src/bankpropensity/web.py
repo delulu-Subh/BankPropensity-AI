@@ -55,6 +55,7 @@ from bankpropensity.auth import (
     role_has_permission,
 )
 from bankpropensity.connection_security import secure_postgres_url, secure_redis_url
+from bankpropensity.data.dates import date_value_to_epoch_days
 from bankpropensity.data.io import (
     MAX_COLUMNS,
     MAX_ROWS,
@@ -62,7 +63,6 @@ from bankpropensity.data.io import (
     read_dataset,
     validate_and_sanitize_filename,
 )
-from bankpropensity.data.dates import date_value_to_epoch_days
 from bankpropensity.data.profiling import profile_dataset
 from bankpropensity.data.request_validation import parse_prediction_record
 from bankpropensity.db import (
@@ -870,11 +870,30 @@ def _automatic_forecast_measures(
             continue
         lowered = name.casefold()
         sum_score = sum(
-            2 for token in ("revenue", "sales", "amount", "volume", "count", "quantity", "enrollment", "admission")
+            2
+            for token in (
+                "revenue",
+                "sales",
+                "amount",
+                "volume",
+                "count",
+                "quantity",
+                "enrollment",
+                "admission",
+            )
             if token in lowered
         )
         mean_score = sum(
-            1 for token in ("score", "rate", "average", "price", "balance", "temperature", "duration")
+            1
+            for token in (
+                "score",
+                "rate",
+                "average",
+                "price",
+                "balance",
+                "temperature",
+                "duration",
+            )
             if token in lowered
         )
         aggregation = "sum" if sum_score > mean_score else "mean"
@@ -1007,7 +1026,10 @@ def _queue_automatic_dataset_analyses(
         state["not_applicable"].append(
             {
                 "task": "supervised_training",
-                "reason": "No supported target column was detected; target-free analyses will still run.",
+                "reason": (
+                    "No supported target column was detected; target-free analyses "
+                    "will still run."
+                ),
             }
         )
 
@@ -1063,7 +1085,9 @@ def _queue_automatic_dataset_analyses(
             state["not_applicable"].append(
                 {
                     "task": "forecasting",
-                    "reason": "No numeric measure had enough finite, varying observations to forecast.",
+                    "reason": (
+                        "No numeric measure had enough finite, varying observations to forecast."
+                    ),
                 }
             )
     elif profile.get("date_columns") and profile.get("numeric_columns"):
@@ -1083,11 +1107,19 @@ def _queue_automatic_dataset_analyses(
         state["not_applicable"].append(
             {
                 "task": "forecasting",
-                "reason": "A valid date axis and numeric measure with sufficient history were not both present.",
+                "reason": (
+                    "A valid date axis and numeric measure with sufficient history "
+                    "were not both present."
+                ),
             }
         )
 
-    state["state"] = "queued" if state["jobs"] else "needs_input" if state["pending_decisions"] else "profiled"
+    if state["jobs"]:
+        state["state"] = "queued"
+    elif state["pending_decisions"]:
+        state["state"] = "needs_input"
+    else:
+        state["state"] = "profiled"
     return state
 
 
