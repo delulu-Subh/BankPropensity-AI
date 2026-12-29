@@ -11,8 +11,12 @@ import pandas as pd
 
 from bankpropensity.data.automl import build_automl_assessment
 from bankpropensity.data.column_detection import (
+    infer_boolean_columns,
     infer_date_columns,
     infer_identifier_columns,
+    infer_numeric_columns,
+    is_sensitive_column_name,
+    is_text_like,
 )
 from bankpropensity.data.dates import (
     date_value_to_epoch_days,
@@ -52,8 +56,15 @@ def _json_value(value: Any) -> Any:
 
 
 def _finite_numeric(series: pd.Series) -> pd.Series:
-    """Coerce a series to finite numeric values without mutating the source."""
-    numeric = pd.to_numeric(series, errors="coerce")
+    """Coerce ordinary numeric text, currency and percentages without mutating the source."""
+    cleaned = (
+        series.astype("string")
+        .str.strip()
+        .str.replace(r"^[£$€₹]\\s*", "", regex=True)
+        .str.replace(",", "", regex=False)
+        .str.replace("%", "", regex=False)
+    )
+    numeric = pd.to_numeric(cleaned, errors="coerce")
     return numeric.replace([np.inf, -np.inf], np.nan).dropna()
 
 
@@ -1013,8 +1024,8 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
     missing_total = int(frame.isna().sum().sum())
     columns: list[dict[str, Any]] = []
     warnings: list[str] = []
-    numeric_columns = frame.select_dtypes(include=[np.number]).columns.tolist()
-    boolean_columns = frame.select_dtypes(include=["bool"]).columns.tolist()
+    numeric_columns = infer_numeric_columns(frame)
+    boolean_columns = infer_boolean_columns(frame)
     date_columns = set(infer_date_columns(frame))
     identifier_columns = set(infer_identifier_columns(frame))
     categorical_columns = [
@@ -1041,7 +1052,51 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
         missing_count = int(series.isna().sum())
         column_name = str(column)
         lowered = column_name.lower()
-        sensitive_field = bool(SENSITIVE_PATTERN.search(column_name))
+        sensitive_field = is_sensitive_column_name(column_name)
+        text_field = is_text_like(series)
+        constant_field = unique_count <= 1
+        detected_type = (
+            "date"
+            if date_field
+            else "boolean"
+            if is_boolean
+            else "numeric"
+            if is_numeric
+            else "text"
+            if text_field
+            else "categorical"
+        )
+        feature_role = (
+            "constant"
+            if constant_field
+            else "identifier"
+            if identifier_field
+            else "sensitive"
+            if sensitive_field
+            else "feature"
+        )
+        training_action = (
+            "excluded" if constant_field or identifier_field else "included"
+        )
+        training_reason = (
+            "No observed variation; the field cannot help distinguish records."
+            if constant_field
+            else "Identifier-like field; excluded by default to reduce memorization and leakage."
+            if identifier_field
+            else (
+                "Potentially sensitive field; included in general analysis by default. "
+                "Review privacy, fairness, and legal requirements before modelling."
+            )
+            if sensitive_field
+            else "Eligible predictor; included in the task-appropriate preprocessing pipeline."
+        )
+        processing = {
+            "date": "Parsed to a numeric temporal feature.",
+            "boolean": "Normalized to a 0/1 numeric feature.",
+            "numeric": "Numeric coercion, missing-value imputation, and scaling.",
+            "text": "Retained as categorical text; rare levels are grouped during encoding.",
+            "categorical": "Missing-value imputation and one-hot encoding; rare levels are grouped.",
+        }[detected_type]
         identifier_field = column_name in identifier_columns
         date_field = column_name in date_columns
         is_boolean = column in boolean_columns
@@ -1062,6 +1117,11 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
             "sensitive": sensitive_field,
             "identifier_like": identifier_field,
             "date_like": date_field,
+            "detected_type": detected_type,
+            "feature_role": feature_role,
+            "training_action": training_action,
+            "training_reason": training_reason,
+            "processing": processing,
         }
 
         if date_field:
