@@ -1327,7 +1327,9 @@ body.app-shell {
 
 .app-content table caption {
   padding: 12px 14px;
-  color: var(--bp-dim);
+  border-bottom: 1px solid rgba(178, 203, 226, .12);
+  background: #0d1723;
+  color: #bdc9d6;
   font-size: 10px;
   text-align: left;
 }
@@ -1350,7 +1352,13 @@ body.app-shell {
 .app-content td {
   padding: 12px 13px;
   border-bottom: 1px solid rgba(178, 203, 226, .08);
+  background: #0c1724;
+  color: #c8d4df;
   vertical-align: top;
+}
+
+.app-content tbody tr:nth-child(even) td {
+  background: #101d2b;
 }
 
 .app-content tbody tr:last-child td {
@@ -1370,7 +1378,7 @@ body.app-shell {
 }
 
 .app-content td small {
-  color: var(--bp-dim);
+  color: #b1c0ce;
   font-size: 9px;
 }
 
@@ -1386,7 +1394,7 @@ body.app-shell {
 }
 
 .app-content .muted {
-  color: var(--bp-dim);
+  color: #bdc9d6;
 }
 
 .app-content .examples {
@@ -1398,9 +1406,10 @@ body.app-shell {
 
 .app-content .examples span {
   padding: 3px 6px;
-  border: 1px solid rgba(178, 203, 226, .11);
+  border: 1px solid rgba(178, 203, 226, .16);
   border-radius: 6px;
-  color: #9dabb8;
+  background: #172638;
+  color: #c5d1dc;
   font-size: 9px;
   white-space: nowrap;
 }
