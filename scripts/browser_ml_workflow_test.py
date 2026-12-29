@@ -319,7 +319,9 @@ def main() -> int:
             or not model_card.get("reproducibility", {}).get("dataset_fingerprint_sha256")
             or not model_card.get("lineage", {}).get("source_dataset_id")
         ):
-            raise AssertionError("Model card omitted its run identity, fingerprint or source lineage.")
+            raise AssertionError(
+                "Model card omitted its run identity, fingerprint or source lineage."
+            )
 
         # The model page and the feature-drift report are checked by axe-core.
         page.goto(f"{base_url}/models/{model_id}", wait_until="networkidle")
@@ -338,7 +340,8 @@ def main() -> int:
         drift_text = page.locator("body").inner_text()
         if "Performance not measurable" not in drift_text:
             raise AssertionError(
-                "Unlabelled drift input was incorrectly treated as a labelled performance evaluation."
+                "Unlabelled drift input was incorrectly treated as a labelled "
+                "performance evaluation."
             )
 
         # Single-record prediction runs through the authenticated browser form.
