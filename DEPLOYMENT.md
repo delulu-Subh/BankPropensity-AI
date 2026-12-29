@@ -43,12 +43,32 @@ Production startup requires:
 | `BANKPROPENSITY_RATE_LIMIT_STORAGE_URI` | Production requires `rediss://` with certificate and hostname verification; unavailable store fails requests closed with 503 |
 | `BANKPROPENSITY_POSTGRES_CA_FILE` | Required in production; readable trusted CA file for PostgreSQL `sslmode=verify-full` |
 | `BANKPROPENSITY_REDIS_CA_FILE` | Optional production CA file for Redis/Valkey; system trust is used when omitted |
-| `BANKPROPENSITY_INSTANCE` | Persistent private single-node storage path |
+| `BANKPROPENSITY_INSTANCE` | Private local cache/staging path. With `BANKPROPENSITY_STORAGE_BACKEND=filesystem`, this must be durable and shared by web/worker. With `s3`, it is only a per-instance cache and may be ephemeral. |
 | `BANKPROPENSITY_WORKER_HEARTBEAT_FILE` | Optional override; defaults to `<BANKPROPENSITY_INSTANCE>/.worker-heartbeat`. Web and worker must see the same private volume. Production readiness returns 503 if the heartbeat is missing or older than 90 seconds. |
 | `BANKPROPENSITY_MIGRATIONS_DIR` | Directory containing `sqlite/` and `postgres/` migration folders; Docker sets `/app/migrations` |
 | `BANKPROPENSITY_METRICS_TOKEN` | Optional scrape token for `/metrics` |
+| `BANKPROPENSITY_STORAGE_BACKEND` | `filesystem` (default) or `s3`; use `s3` for horizontally scaled production web/worker services |
+| `BANKPROPENSITY_S3_BUCKET` | Required when backend is `s3`; private application-artifact bucket name |
+| `BANKPROPENSITY_S3_REGION` | Required S3 region; defaults to `AWS_REGION` when omitted |
+| `BANKPROPENSITY_S3_PREFIX` | Optional object prefix; defaults to `bankpropensity` |
+| `BANKPROPENSITY_S3_ENDPOINT_URL` | Optional S3-compatible endpoint; production requires HTTPS |
+| `BANKPROPENSITY_S3_KMS_KEY_ID` | Optional KMS key ID; when absent uploads use S3-managed AES256 server-side encryption |
+| AWS credentials | Prefer workload IAM roles. On Render, provide a dedicated restricted `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` pair as secret environment variables. Never share backup-bucket credentials. |
 
 `BANKPROPENSITY_STORAGE_ENCRYPTION_KEY` protects stored dataset CSVs/metadata, trained model artifacts/metadata, exports, and staged batch inputs using AES-256-GCM. It is a separate key from the Flask session and model-signing secrets and must be identical in the web and worker processes. Back it up in a secret manager. Loss of the key makes ciphertext unreadable; rotating it requires a controlled decrypt/re-encrypt procedure. The application does not encrypt SQLite database pages, so this is file-level encryption and not a complete database encryption-at-rest guarantee.
+
+### Shared S3 artifact storage
+
+The production package includes a boto3-backed S3-compatible storage adapter. Set `BANKPROPENSITY_STORAGE_BACKEND=s3` identically on the web and worker services, and set the same bucket, region and object prefix on both. Dataset CSVs, metadata, model artifacts, signed model manifests and exports are encrypted by the application's AES-256-GCM envelope before upload. Uploads also request S3 server-side encryption (`AES256` by default, or `aws:kms` when `BANKPROPENSITY_S3_KMS_KEY_ID` is configured). Every read fetches the authoritative object; the local `BANKPROPENSITY_INSTANCE` path is only a cache/staging directory in S3 mode.
+
+Configure the application-artifact bucket outside the application before deploying:
+
+1. Block all public access and enable bucket versioning. Add a lifecycle policy for noncurrent versions and incomplete multipart uploads. Keep the separate encrypted backup bucket under a different IAM identity.
+2. Grant the application role only `s3:ListBucket` on the bucket and `s3:GetObject`, `s3:PutObject`, and `s3:DeleteObject` on the configured prefix. When using a customer-managed KMS key, grant only the required `kms:GenerateDataKey` and `kms:Decrypt` permissions on that key.
+3. Set `BANKPROPENSITY_STORAGE_BACKEND=s3`, `BANKPROPENSITY_S3_BUCKET`, `BANKPROPENSITY_S3_REGION`, the same `BANKPROPENSITY_S3_PREFIX` on web and worker, and the restricted credentials/role. Use an HTTPS endpoint for S3-compatible providers.
+4. Deploy both web and worker with the same signing and storage-encryption keys. Upload a synthetic dataset, confirm its objects exist in the configured prefix, read it from a separate worker/web instance, train and load a synthetic model, download an export, then delete the test records and verify the bucket reflects the expected object lifecycle.
+
+The adapter's tests use a fake S3 client and do not prove access to a real bucket, its IAM policy, versioning, lifecycle or KMS configuration. Do not mark OPS-001 closed until those are configured and a cross-instance read/write test has passed.
 
 `BANKPROPENSITY_ADMIN_DATABASE_URL` is for one-off CLI migration and provisioning commands only. Do not set it in the web/worker runtime. In production, `bankpropensity-cli` refuses to use the runtime DSN for administrative commands unless an admin DSN is supplied.
 
