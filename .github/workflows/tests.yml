@@ -274,7 +274,6 @@ jobs:
           cat "$RUNNER_TEMP/gunicorn-e2e.log"
           exit 1
       - name: Exercise upload, profile and deletion in Chromium, Firefox and WebKit
-        env:
         run: |
           set -euo pipefail
           for browser in chromium firefox webkit; do
