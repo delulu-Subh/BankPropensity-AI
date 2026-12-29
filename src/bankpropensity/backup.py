@@ -412,19 +412,40 @@ def _restore_artifacts_and_database(
     target_instance: Path,
     restore_database: Callable[[], None],
 ) -> None:
-    """Publish a new artifact directory and roll it back only when this call created it."""
-    target_created_by_restore = False
-    try:
-        shutil.copytree(source_instance, target_instance)
-        target_created_by_restore = True
-        restore_database()
-    except Exception:
-        # copytree may fail because another process created target_instance after the
-        # caller checked it. Never remove a path unless this operation created it.
-        if target_created_by_restore:
-            shutil.rmtree(target_instance, ignore_errors=True)
-        raise
+    """Stage artifacts beside the target and publish only after the DB commits."""
+    target = target_instance.absolute()
+    if target.exists() or target.is_symlink():
+        raise BackupError("Restore target instance path must not already exist.")
+    target.parent.mkdir(parents=True, exist_ok=True)
 
+    current = Path(target.anchor)
+    for part in target.parts[1:-1]:
+        current = current / part
+        if current.is_symlink():
+            raise BackupError("Restore target path cannot contain symlinked parent directories.")
+
+    staging = Path(
+        tempfile.mkdtemp(prefix=f".{target.name}.restore-", dir=target.parent)
+    )
+    staging.rmdir()
+    database_restored = False
+    try:
+        # A unique sibling makes cross-filesystem rename impossible and prevents a
+        # destination race from overwriting or deleting an operator-owned directory.
+        shutil.copytree(source_instance, staging)
+        restore_database()
+        database_restored = True
+        try:
+            os.replace(staging, target)
+        except OSError as exc:
+            raise BackupError(
+                "PostgreSQL restore committed, but artifact publication failed. "
+                f"Artifacts were retained at {staging}; move them to {target} after review."
+            ) from exc
+    except Exception:
+        if not database_restored:
+            shutil.rmtree(staging, ignore_errors=True)
+        raise
 
 def restore_encrypted_backup(
     *,
