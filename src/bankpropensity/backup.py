@@ -407,6 +407,9 @@ def _extract_artifacts(archive_path: Path, destination: Path) -> None:
 
 def _apply_runtime_ownership(root: Path, runtime_uid: int | None, runtime_gid: int | None) -> None:
     """Give the restored private tree to the non-root application process."""
+    root = Path(root)
+    if root.is_symlink() or not root.is_dir():
+        raise BackupError("Restored artifact root must be a regular directory.")
     if os.name != "posix" or not hasattr(os, "chown"):
         raise BackupError(
             "Restore ownership requires a POSIX host. Run restore from Linux or the "
