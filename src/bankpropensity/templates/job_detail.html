@@ -27,6 +27,9 @@
     {% if job.status == 'succeeded' %}
       {% if job.result.get('model_run_id') %}
         <a class="button primary" href="{{ url_for('main.model_detail', run_id=job.result.model_run_id) }}">View trained model ({{ job.result.get('champion_name', 'Champion') }}) →</a>
+        {% if job.result.get('target_rows_dropped', 0)|int > 0 %}
+          <p class="footnote">{{ job.result.target_rows_dropped|int }} rows with missing, blank or invalid target values were excluded; {{ job.result.target_rows_used|int }} labelled rows were used.</p>
+        {% endif %}
       {% elif job.result.get('export_id') %}
         <a class="button primary" href="{{ url_for('main.download_export', export_id=job.result.export_id) }}">↓ Download {{ job.result.get('download_name', 'export') }}</a>
         {% if job.result.get('rows_scored') %}<p class="footnote">Scored {{ job.result.rows_scored }} customer rows.</p>{% endif %}
