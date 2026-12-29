@@ -42,7 +42,12 @@ def main() -> int:
             }
         )
         page.get_by_role("button", name=re.compile("Upload and profile")).click()
-        page.wait_for_url(re.compile(r"/datasets/[a-f0-9]{32}$"), timeout=15_000)
+        try:
+            page.wait_for_url(re.compile(r"/datasets/[a-f0-9]{32}$"), timeout=15_000)
+        except Exception:
+            print(f"Upload ended at: {page.url}")
+            print("Upload page content:", page.locator("body").inner_text()[:5_000])
+            raise
         page.get_by_role("heading", name="browser-smoke.csv").wait_for()
         page.get_by_text("Column profile").wait_for()
 
