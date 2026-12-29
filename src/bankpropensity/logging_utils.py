@@ -39,7 +39,7 @@ SENSITIVE_KEYS = {
 }
 _SECRET_VALUE_RE = re.compile(
     r"(?i)(password|passwd|secret|token|api[_-]?key|access[_-]?key|"
-    r"client[_-]?secret|authorization)(\\s*[=:]\\s*)([^&\\s,;\\\"']+)"
+    r"client[_-]?secret|authorization)(\\s*[=:]\\s*)([^\\s&;,]+)"
 )
 _BEARER_RE = re.compile(r"(?i)(\\bBearer\\s+)[A-Za-z0-9._~+/=-]+")
 _URI_CREDENTIAL_RE = re.compile(
@@ -48,9 +48,9 @@ _URI_CREDENTIAL_RE = re.compile(
 
 
 def redact_text(value: str) -> str:
-    """Redact common secret assignments, bearer tokens, and database/cache URI passwords."""
-    redacted = _SECRET_VALUE_RE.sub(r"\\1\\2[REDACTED]", value)
-    redacted = _BEARER_RE.sub(r"\\1[REDACTED]", redacted)
+    """Redact assignments, bearer tokens, and database/cache URI passwords."""
+    redacted = _BEARER_RE.sub(r"\\1[REDACTED]", value)
+    redacted = _SECRET_VALUE_RE.sub(r"\\1\\2[REDACTED]", redacted)
     return _URI_CREDENTIAL_RE.sub(r"\\1[REDACTED]\\3", redacted)
 
 
