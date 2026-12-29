@@ -134,6 +134,12 @@ def transition_model_registry(
         key = _registry_key(
             str(model["dataset_id"]), str(model.get("target_column") or ""), task_type
         )
+        if db.backend == "postgres":
+            # Serialize changes to one registry even when two model runs are
+            # registered/promoted concurrently by separate web workers.
+            session.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", (key,)
+            )
 
         if action == "register":
             existing = session.fetchone(
