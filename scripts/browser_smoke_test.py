@@ -12,6 +12,9 @@ from playwright.sync_api import sync_playwright
 
 def main() -> int:
     base_url = sys.argv[1].rstrip("/") if len(sys.argv) > 1 else "http://127.0.0.1:8000"
+    browser_name = sys.argv[2].lower() if len(sys.argv) > 2 else "chromium"
+    if browser_name not in {"chromium", "firefox", "webkit"}:
+        raise ValueError("Browser must be one of: chromium, firefox, webkit.")
     csv_data = (
         b"age,segment,subscribed\n"
         b"24,retail,yes\n"
@@ -25,7 +28,8 @@ def main() -> int:
     )
 
     with sync_playwright() as playwright:
-        browser = playwright.chromium.launch()
+        browser_type = getattr(playwright, browser_name)
+        browser = browser_type.launch()
         page = browser.new_page()
         page.goto(base_url, wait_until="networkidle")
         if "BankPropensity AI" not in page.title():
@@ -76,7 +80,7 @@ def main() -> int:
         page.get_by_text("No matching datasets found").wait_for()
         browser.close()
 
-    print("Browser smoke test passed: upload, profile, and delete.")
+    print(f"Browser smoke test passed ({browser_name}): upload, profile, and delete.")
     return 0
 
 
