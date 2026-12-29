@@ -18,7 +18,7 @@ Dataset file contents and metadata, trained model artifacts and metadata, export
 
 1. In local loopback SQLite development, the application opens a private local workspace automatically without an administrator password or login page. Remote and production deployments require authenticated user accounts; there is no public self-registration.
 2. An authenticated user uploads a bounded CSV or XLSX file.
-3. The application profiles columns, missingness, duplicate rows, cardinality, and potential identifier, sensitive, or post-outcome leakage fields.
+3. The application profiles columns, missingness, duplicate rows, cardinality, and potential identifier, sensitive, or post-outcome leakage fields. Upload-time insights also summarize numeric tails and quantiles, zero/negative values, category concentration, rare groups, time coverage and ordering, numeric-like text, strong numeric associations, and between-group metric differences. Relationship diagnostics use a fixed-seed sample capped at 5,000 rows; profiling does not fit predictive models or wait for a training job.
 4. The user selects a binary target, positive class, validation design, threshold objective, and model settings.
 5. A durable job is queued. A separate worker performs training and records job progress and results.
 6. The user compares a NumPy logistic-regression implementation, scikit-learn logistic regression, and random forest using validation-selected thresholds and held-out test metrics.
@@ -43,7 +43,8 @@ The public Render demo uses isolated anonymous guest workspaces. Guest creation 
 - SQLite for local development and tests; PostgreSQL with Row-Level Security for production.
 - Local filesystem storage for single-node development; not suitable for horizontally scaled production without an encrypted object-storage adapter.
 - Redis/Valkey-backed Flask-Limiter for production rate limits.
-- Database-polled background worker for training, batch scoring, report generation, clustering, and anomaly-detection jobs.
+- Fast upload-time statistical profiling with deterministic bounded sampling for pairwise and segment insights; no model fitting occurs in this step.
+- Database-polled background worker for training, batch scoring, report generation, clustering, forecasting and anomaly-detection jobs.
 - joblib model bundles protected by HMAC-SHA256 manifests; this protects artifact integrity only while the signing key and runtime remain trusted.
 - ReportLab PDF reports and openpyxl XLSX exports.
 - Pytest and Ruff for automated testing and linting.
