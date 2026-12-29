@@ -2295,3 +2295,33 @@ body.app-shell.sidebar-open {
     position: static;
   }
 }
+
+/* Keep the unauthenticated/public workspace shell inside narrow WebKit viewports. */
+@media (max-width: 680px) {
+  .app-layout,
+  .app-main,
+  .app-main.public-main {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  .app-main.public-main {
+    margin-left: 0;
+    margin-right: 0;
+    padding-left: 0;
+    padding-right: 0;
+  }
+
+  .app-content.container {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+
+  .app-shell .app-footer {
+    width: 100%;
+    max-width: 100%;
+  }
+}
