@@ -892,19 +892,31 @@ class S3Storage(Storage):
         keys = self._list_object_keys(self._object_prefix(relative_prefix))
         if not keys:
             raise FileNotFoundError("Stored artifact was not found.")
-        _assert_not_symlink(directory)
-        if directory.exists():
-            shutil.rmtree(directory)
+        _assert_no_symlink(directory)
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         prefix = self._object_prefix(relative_prefix)
+        safe_root = _assert_no_symlink_ancestors(directory)
         for key in keys:
             suffix = key[len(prefix):]
             relative = PurePosixPath(suffix)
-            if relative.is_absolute() or any(
-                part in {"", ".", ".."} for part in relative.parts
+            if (
+                relative.is_absolute()
+                or "\\" in suffix
+                or "\\x00" in suffix
+                or any(part in {"", ".", ".."} for part in relative.parts)
+                or (relative.parts and ":" in relative.parts[0])
             ):
                 raise ArtifactIntegrityError("S3 storage returned an unsafe object key.")
-            target = directory.joinpath(*relative.parts)
+            target = _assert_no_symlink_ancestors(directory.joinpath(*relative.parts))
+            try:
+                target.relative_to(safe_root)
+            except ValueError as exc:
+                raise ArtifactIntegrityError(
+                    "S3 object path escapes the local cache directory."
+                ) from exc
+            # Each file is downloaded to a sibling temporary path and atomically
+            # replaced. Existing files are never removed before the new copy is ready,
+            # so concurrent model readers cannot observe a missing path.
             if not self._download_remote_file(target):
                 raise FileNotFoundError("Stored artifact was not found.")
 
@@ -1119,7 +1131,7 @@ class S3Storage(Storage):
             relative = PurePosixPath(suffix)
             if (
                 relative.is_absolute()
-                or "\\\\" in suffix
+                or "\\" in suffix
                 or "\\x00" in suffix
                 or any(part in {"", ".", ".."} for part in relative.parts)
                 or (relative.parts and ":" in relative.parts[0])
@@ -1132,7 +1144,15 @@ class S3Storage(Storage):
                 )
             seen.add(normalized)
 
-            local_path = _assert_no_symlink_ancestors(target.joinpath(*relative.parts))
+            local_path = _assert_no_symlink_ancestors(
+                target.joinpath(*relative.parts)
+            )
+            try:
+                local_path.relative_to(target)
+            except ValueError as exc:
+                raise ArtifactIntegrityError(
+                    "S3 backup object path escapes the snapshot destination."
+                ) from exc
             local_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             _assert_no_symlink_ancestors(local_path.parent)
             temporary: Path | None = None
