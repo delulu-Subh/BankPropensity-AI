@@ -65,3 +65,28 @@ def test_supported_upload_formats_are_read_from_literal_allowlist():
 def test_non_literal_upload_allowlist_fails_closed():
     with pytest.raises((ValueError, TypeError, SyntaxError)):
         allowed_upload_extensions("ALLOWED_EXTENSIONS = get_upload_extensions()")
+
+
+def test_non_pillow_lazy_importlib_usage_remains_allowed():
+    assert source_uses_pillow(
+        "from importlib import import_module\n"
+        "module = import_module('.io', __name__)\n"
+    ) is False
+    assert source_uses_pillow(
+        "import importlib as loader\n"
+        "module = loader.import_module('.profiling', __package__)\n"
+    ) is False
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import importlib as loader; loader.import_module('PIL.ImageMath')",
+        "from importlib import import_module as load; load('PIL.ImageMath')",
+        "import builtins as runtime; runtime.__import__('PIL.ImageMath')",
+        "from builtins import __import__ as load; load('PIL.ImageMath')",
+        "importlib.import_module('PIL' + '.' + 'ImageMath')",
+    ],
+)
+def test_aliased_dynamic_pillow_imports_are_rejected(source):
+    assert source_uses_pillow(source) is True
