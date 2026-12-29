@@ -263,6 +263,10 @@ def create_encrypted_backup(
     """Create an encrypted, checksummed archive; optionally upload it to an S3 bucket."""
     key = derive_backup_key(encryption_secret)
     root = instance.expanduser()
+    if root.is_symlink() or not root.is_dir():
+        raise BackupError(
+            "The configured artifact instance must be an existing regular directory."
+        )
     output_dir = output_dir.expanduser().resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -308,11 +312,24 @@ def create_encrypted_backup(
                 "AWS CLI is required for S3 upload; install it or omit the S3 option."
             )
         remote = f"{upload_uri.rstrip('/')}/{filename}"
+        aws_environment = os.environ.copy()
+        for sensitive_name in (
+            "BANKPROPENSITY_ADMIN_DATABASE_URL",
+            "BANKPROPENSITY_DATABASE_URL",
+            "BANKPROPENSITY_WORKER_DATABASE_URL",
+            "BANKPROPENSITY_BACKUP_ENCRYPTION_KEY",
+            "BANKPROPENSITY_SECRET_KEY",
+            "BANKPROPENSITY_ARTIFACT_SIGNING_KEY",
+            "BANKPROPENSITY_STORAGE_ENCRYPTION_KEY",
+        ):
+            aws_environment.pop(sensitive_name, None)
         result = subprocess.run(
             [aws, "s3", "cp", str(destination), remote, "--sse", "aws:kms", "--only-show-errors"],
+            env=aws_environment,
             capture_output=True,
             text=True,
             check=False,
+            timeout=3600,
         )
         if result.returncode != 0:
             raise BackupError("Encrypted backup creation succeeded, but S3 upload failed.")
@@ -428,10 +445,15 @@ def restore_encrypted_backup(
         staging = workspace / "extracted"
         _extract_artifacts(extracted["artifacts.tar.gz"], staging)
         target.parent.mkdir(parents=True, exist_ok=True)
+        target_created_by_restore = False
         try:
             shutil.copytree(staging / "instance", target)
+            target_created_by_restore = True
             _run_pg_restore(dsn, extracted["database.dump"], confirmed_database)
         except Exception:
-            shutil.rmtree(target, ignore_errors=True)
+            # Never remove a path that appeared after the initial non-existence check.
+            # In particular, copytree may fail because another process created it.
+            if target_created_by_restore:
+                shutil.rmtree(target, ignore_errors=True)
             raise
     return manifest
