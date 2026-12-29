@@ -18,6 +18,7 @@ from bankpropensity.data.column_detection import (
     infer_date_columns,
     infer_identifier_columns,
     infer_numeric_columns,
+    is_sensitive_column_name,
 )
 from bankpropensity.data.validation import validate_binary_target
 from bankpropensity.modeling.metrics import (
@@ -439,6 +440,18 @@ def train_models(
         if not item.get("auto_exclude")
     ]
 
+    detected_sensitive_columns = [
+        str(column)
+        for column in frame.columns
+        if str(column) != target_column and is_sensitive_column_name(str(column))
+    ]
+    included_sensitive_columns = [
+        column for column in detected_sensitive_columns if column in X.columns
+    ]
+    excluded_sensitive_columns = [
+        column for column in detected_sensitive_columns if column not in included_sensitive_columns
+    ]
+
     if X.shape[1] == 0:
         raise ValueError(
             "No predictor columns remain after excluding the selected target, confirmed leakage, "
@@ -767,6 +780,8 @@ def train_models(
         "excluded_identifier_columns": excluded_identifier_columns,
         "excluded_constant_columns": excluded_constant_columns,
         "excluded_target_proxy_columns": excluded_target_proxy_columns,
+        "included_sensitive_columns": included_sensitive_columns,
+        "excluded_sensitive_columns": excluded_sensitive_columns,
         "excluded_post_outcome_columns": excluded_post_outcome_columns,
         "leakage_warning_columns": leakage_warnings,
         "numeric_columns": numeric_columns,
