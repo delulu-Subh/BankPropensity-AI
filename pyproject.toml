@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "bankpropensity-ai"
-version = "2.3.22"
+version = "2.3.23"
 description = "Customer data profiling, propensity modelling, scoring, explainability, and reporting"
 readme = "README.md"
 requires-python = ">=3.10"
