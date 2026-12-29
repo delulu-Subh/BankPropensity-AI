@@ -89,7 +89,7 @@ def infer_numeric_columns(frame: pd.DataFrame) -> list[str]:
         cleaned = (
             values.astype("string")
             .str.strip()
-            .str.replace(r"^[£$€₹]\\s*", "", regex=True)
+            .str.replace(r"^[£$€₹]\s*", "", regex=True)
             .str.replace(",", "", regex=False)
             .str.replace("%", "", regex=False)
         )
