@@ -246,6 +246,7 @@ def test_idempotency_and_prediction_contract_reject_replay_conflict_and_maliciou
         organization_id=organization["id"],
         requested_by=user["id"],
         kind="train",
+        dataset_id=dataset_id,
         payload={"target_column": "subscribed", "positive_label": "yes"},
         idempotency_key="qa-release-gate-key-001",
     )
