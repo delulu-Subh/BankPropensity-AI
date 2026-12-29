@@ -11,7 +11,7 @@ Create two buckets in `ap-southeast-1`:
 
 For both buckets, enable S3 Block Public Access (all four settings), disable ACLs with bucket-owner-enforced Object Ownership, require HTTPS, and use SSE-KMS with a dedicated customer-managed KMS key. Enable bucket versioning. Configure lifecycle rules for noncurrent versions and incomplete multipart uploads. Set a documented retention period based on operational/legal requirements; do not invent one.
 
-Apply `backup-bucket-policy.json` to the backup bucket after substituting the exact bucket name, account ID, and KMS key ARN. Set bucket default encryption to the same KMS key as well. The policy deliberately rejects uploads that do not request that key.
+Apply `artifact-bucket-policy.json` to the artifact bucket and `backup-bucket-policy.json` to the backup bucket after substituting the exact bucket names, account ID, and KMS key ARNs. Set each bucket's default encryption to its matching KMS key as well. Both policies reject insecure transport and uploads that do not explicitly request the matching key.
 
 ## IAM principals
 
