@@ -14,13 +14,20 @@ from bankpropensity.data.column_detection import (
     infer_date_columns,
     infer_identifier_columns,
 )
-from bankpropensity.data.dates import date_value_to_epoch_days, is_ambiguous_date_value
+from bankpropensity.data.dates import (
+    date_value_to_epoch_days,
+    epoch_days_to_iso,
+    is_ambiguous_date_value,
+)
 
 SENSITIVE_PATTERN = re.compile(
     r"(?:^|[_\W])(age|gender|sex|race|ethnicity|religion|caste|disability|"
-    r"nationality|marital|pregnancy|health)(?:$|[_\W])",
+    r"nationality|marital|pregnancy|health|dob|birth|date_of_birth)(?:$|[_\W])",
     re.I,
 )
+PROFILE_SAMPLE_ROWS = 5_000
+PROFILE_SAMPLE_SEED = 23
+MIN_SEGMENT_ROWS = 20
 POST_OUTCOME_TERMS = {"duration", "call_duration", "result_after_call", "subscription_status"}
 
 
@@ -36,6 +43,594 @@ def _json_value(value: Any) -> Any:
     if isinstance(value, (pd.Timestamp,)):
         return value.isoformat()
     return str(value) if not isinstance(value, (str, int, float, bool)) else value
+
+
+def _finite_numeric(series: pd.Series) -> pd.Series:
+    """Coerce a series to finite numeric values without mutating the source."""
+    numeric = pd.to_numeric(series, errors="coerce")
+    return numeric.replace([np.inf, -np.inf], np.nan).dropna()
+
+
+def _metric_semantic(column_name: str) -> str:
+    """Infer a conservative business-metric family from a field name only."""
+    tokens = set(re.split(r"[^a-z0-9]+", column_name.lower()))
+    if tokens & {
+        "rate",
+        "ratio",
+        "percent",
+        "percentage",
+        "pct",
+        "probability",
+        "score",
+        "margin",
+    }:
+        return "rate_or_score"
+    if tokens & {
+        "amount",
+        "balance",
+        "revenue",
+        "sales",
+        "spend",
+        "price",
+        "cost",
+        "fee",
+        "profit",
+        "income",
+        "payment",
+        "premium",
+        "salary",
+        "value",
+        "turnover",
+        "budget",
+    }:
+        return "amount_or_value"
+    if tokens & {
+        "count",
+        "quantity",
+        "qty",
+        "units",
+        "transactions",
+        "transaction_count",
+        "visits",
+        "orders",
+        "items",
+        "volume",
+        "frequency",
+    }:
+        return "count_or_volume"
+    if tokens & {"tenure", "duration", "days", "months", "years", "age"}:
+        return "time_or_tenure"
+    return "generic_numeric"
+
+
+def _numeric_summary(series: pd.Series, sample: pd.Series) -> dict[str, Any] | None:
+    """Calculate exact basic totals and bounded-sample distribution diagnostics."""
+    finite = _finite_numeric(series)
+    sampled = _finite_numeric(sample)
+    if finite.empty:
+        return None
+
+    quantiles = sampled.quantile([0.05, 0.25, 0.50, 0.75, 0.95]) if not sampled.empty else {}
+    q1 = float(quantiles.loc[0.25]) if len(sampled) else None
+    q3 = float(quantiles.loc[0.75]) if len(sampled) else None
+    iqr = q3 - q1 if q1 is not None and q3 is not None else None
+    if iqr is not None and iqr > 0:
+        lower_bound = q1 - 1.5 * iqr
+        upper_bound = q3 + 1.5 * iqr
+        outlier_pct = float(
+            ((sampled < lower_bound) | (sampled > upper_bound)).mean() * 100.0
+        )
+    else:
+        outlier_pct = 0.0
+
+    mean_value = float(finite.mean())
+    std_value = float(finite.std()) if len(finite) > 1 else 0.0
+    cv_pct = (
+        abs(std_value / mean_value) * 100.0
+        if abs(mean_value) > 1e-12
+        else None
+    )
+    skewness = (
+        float(sampled.skew())
+        if len(sampled) >= 3 and int(sampled.nunique()) >= 3
+        else None
+    )
+    return {
+        "mean": _json_value(mean_value),
+        "std": _json_value(std_value),
+        "min": _json_value(float(finite.min())),
+        "median": _json_value(float(finite.median())),
+        "max": _json_value(float(finite.max())),
+        "p05": _json_value(float(quantiles.loc[0.05])) if len(sampled) else None,
+        "q1": _json_value(q1),
+        "q3": _json_value(q3),
+        "p95": _json_value(float(quantiles.loc[0.95])) if len(sampled) else None,
+        "skewness": _json_value(skewness),
+        "iqr_outlier_pct": round(outlier_pct, 2),
+        "zero_pct": round(float(finite.eq(0).mean()) * 100.0, 2),
+        "negative_pct": round(float(finite.lt(0).mean()) * 100.0, 2),
+        "coefficient_of_variation_pct": _json_value(
+            round(cv_pct, 2) if cv_pct is not None else None
+        ),
+        "distribution_sample_rows": int(len(sampled)),
+    }
+
+
+def _category_summary(series: pd.Series) -> dict[str, Any]:
+    """Summarize category concentration without storing category labels."""
+    values = series.dropna().astype("string")
+    counts = values.value_counts(dropna=True)
+    total = int(counts.sum())
+    category_count = int(len(counts))
+    if total == 0 or category_count == 0:
+        return {
+            "category_count": 0,
+            "dominant_share_pct": None,
+            "rare_category_count": 0,
+            "rare_record_pct": 0.0,
+            "entropy_bits": None,
+            "normalized_entropy_pct": None,
+        }
+
+    proportions = counts.to_numpy(dtype=float) / total
+    entropy = float(-(proportions * np.log2(proportions)).sum())
+    maximum_entropy = math.log2(category_count) if category_count > 1 else 0.0
+    rare_threshold = max(5, int(math.ceil(total * 0.01)))
+    rare = counts[counts < rare_threshold]
+    rare_records = int(rare.sum())
+    return {
+        "category_count": category_count,
+        "dominant_share_pct": round(float(counts.iloc[0]) / total * 100.0, 2),
+        "rare_category_count": int(len(rare)),
+        "rare_record_pct": round(rare_records / total * 100.0, 2),
+        "entropy_bits": round(entropy, 4),
+        "normalized_entropy_pct": (
+            round(entropy / maximum_entropy * 100.0, 2)
+            if maximum_entropy > 0
+            else 0.0
+        ),
+    }
+
+
+def _date_summary(parsed_dates: pd.Series) -> dict[str, Any] | None:
+    """Summarize temporal coverage while preserving the safe scalar date parser."""
+    valid = parsed_dates.dropna().astype(float)
+    if valid.empty:
+        return None
+    values = valid.to_numpy(dtype=float)
+    differences = np.diff(values)
+    return {
+        "start": epoch_days_to_iso(float(np.min(values))),
+        "end": epoch_days_to_iso(float(np.max(values))),
+        "span_days": round(float(np.max(values) - np.min(values)), 2),
+        "unique_dates": int(valid.nunique()),
+        "duplicate_date_pct": round(
+            max(0.0, (len(valid) - int(valid.nunique())) / len(valid) * 100.0),
+            2,
+        ),
+        "in_order_pct": (
+            round(float(np.mean(differences >= 0)) * 100.0, 2)
+            if len(differences)
+            else 100.0
+        ),
+    }
+
+
+def _insight(
+    category: str,
+    severity: str,
+    title: str,
+    detail: str,
+    recommendation: str,
+    evidence: list[str] | None = None,
+) -> dict[str, Any]:
+    return {
+        "category": category,
+        "severity": severity,
+        "title": title,
+        "detail": detail,
+        "evidence": evidence or [],
+        "recommendation": recommendation,
+    }
+
+
+def _build_dataset_insights(
+    frame: pd.DataFrame,
+    columns: list[dict[str, Any]],
+    numeric_columns: list[Any],
+    categorical_columns: list[Any],
+    row_count: int,
+    analysis_sample: pd.DataFrame,
+) -> list[dict[str, Any]]:
+    """Generate fast descriptive and business-readable findings, not model predictions."""
+    findings: list[dict[str, Any]] = []
+    by_name = {str(item["name"]): item for item in columns}
+
+    high_missing = sorted(
+        (
+            item
+            for item in columns
+            if item["missing_pct"] >= 10
+            and not item["sensitive"]
+            and not item["identifier_like"]
+        ),
+        key=lambda item: item["missing_pct"],
+        reverse=True,
+    )
+    for item in high_missing[:2]:
+        findings.append(
+            _insight(
+                "Data quality",
+                "warning" if item["missing_pct"] >= 25 else "info",
+                f"Missing values are concentrated in {item['name']}",
+                (
+                    f"{item['missing']:,} of {row_count:,} rows "
+                    f"({item['missing_pct']:.1f}%) have no value for this field."
+                ),
+                (
+                    "Check whether missingness reflects an optional workflow, a collection "
+                    "problem, or a meaningful business state before choosing an imputation rule."
+                ),
+                [f"Field: {item['name']}", f"Missing: {item['missing_pct']:.1f}%"],
+            )
+        )
+
+    for item in columns:
+        if item["sensitive"] or item["identifier_like"]:
+            continue
+        name = str(item["name"])
+        semantic = item.get("semantic_type", "generic_numeric")
+        summary = item.get("summary")
+        if item["dtype"] in {"int64", "int32", "float64", "float32"} or (
+            name in {str(value) for value in numeric_columns}
+        ):
+            if not isinstance(summary, dict):
+                continue
+            skewness = summary.get("skewness")
+            outlier_pct = float(summary.get("iqr_outlier_pct") or 0.0)
+            zero_pct = float(summary.get("zero_pct") or 0.0)
+            negative_pct = float(summary.get("negative_pct") or 0.0)
+            if skewness is not None and abs(float(skewness)) >= 1.5 and outlier_pct >= 2.0:
+                direction = "right" if float(skewness) > 0 else "left"
+                findings.append(
+                    _insight(
+                        "Distribution",
+                        "info",
+                        f"{name} has a long-tailed distribution",
+                        (
+                            f"The sampled values are strongly {direction}-skewed "
+                            f"(skewness {float(skewness):.2f}); {outlier_pct:.1f}% fall "
+                            "outside the 1.5×IQR reference bounds."
+                        ),
+                        (
+                            "Use medians and percentiles alongside averages. Review extreme "
+                            "records before applying transformations or outlier treatment."
+                        ),
+                        [
+                            f"Median: {summary.get('median')}",
+                            f"95th percentile: {summary.get('p95')}",
+                            f"IQR outlier share: {outlier_pct:.1f}%",
+                        ],
+                    )
+                )
+            if semantic == "amount_or_value" and negative_pct >= 1.0:
+                findings.append(
+                    _insight(
+                        "Business metric",
+                        "warning",
+                        f"Negative values appear in {name}",
+                        (
+                            f"{negative_pct:.1f}% of finite values are below zero. "
+                            "Negative balances, credits, reversals or refunds may be valid, "
+                            "so this is a reconciliation check rather than an error verdict."
+                        ),
+                        (
+                            "Confirm the sign convention and whether negative entries represent "
+                            "refunds, reversals, liabilities or invalid records."
+                        ),
+                        [f"Negative values: {negative_pct:.1f}%"],
+                    )
+                )
+            if semantic in {"amount_or_value", "count_or_volume"} and zero_pct >= 20.0:
+                findings.append(
+                    _insight(
+                        "Business metric",
+                        "info",
+                        f"{name} contains many zero values",
+                        (
+                            f"{zero_pct:.1f}% of finite values are exactly zero. "
+                            "This may represent genuine inactivity, a valid zero outcome, "
+                            "or a missing-event convention."
+                        ),
+                        (
+                            "Check whether zero means 'none', 'not measured' or 'not applicable'; "
+                            "do not replace zeros with missing values without domain evidence."
+                        ),
+                        [f"Zero values: {zero_pct:.1f}%"],
+                    )
+                )
+            if semantic == "rate_or_score":
+                minimum = summary.get("min")
+                maximum = summary.get("max")
+                if minimum is not None and maximum is not None and (
+                    float(minimum) < 0.0 or float(maximum) > 100.0
+                ):
+                    findings.append(
+                        _insight(
+                            "Business metric",
+                            "warning",
+                            f"Check the scale of {name}",
+                            (
+                                f"Values range from {float(minimum):.3g} to "
+                                f"{float(maximum):.3g}, outside the common 0–100 percentage "
+                                "range. Scores and ratios can use other valid scales."
+                            ),
+                            (
+                                "Confirm whether this field is a fraction, percentage, "
+                                "standardized score or another measure before interpreting it."
+                            ),
+                            [f"Observed range: {minimum} to {maximum}"],
+                        )
+                    )
+
+        elif item["dtype"] not in {"boolean", "date"} and item.get("category_summary"):
+            category = item["category_summary"]
+            dominant_share = category.get("dominant_share_pct")
+            if (
+                category.get("category_count", 0) >= 2
+                and dominant_share is not None
+                and float(dominant_share) >= 85.0
+            ):
+                findings.append(
+                    _insight(
+                        "Category mix",
+                        "info",
+                        f"{name} is concentrated in one category",
+                        (
+                            f"The most common category accounts for {float(dominant_share):.1f}% "
+                            "of non-missing records. Category labels are withheld from the "
+                            "profile summary."
+                        ),
+                        (
+                            "Check whether this reflects the true population mix, a narrow "
+                            "sampling frame or a coding/default-value issue."
+                        ),
+                        [f"Dominant category share: {float(dominant_share):.1f}%"],
+                    )
+                )
+            if (
+                category.get("rare_category_count", 0) > 0
+                and float(category.get("rare_record_pct") or 0.0) >= 5.0
+            ):
+                findings.append(
+                    _insight(
+                        "Category mix",
+                        "info",
+                        f"{name} has a long tail of rare categories",
+                        (
+                            f"{category['rare_category_count']} categories each have fewer "
+                            "than 1% (or five) records and together account for "
+                            f"{category['rare_record_pct']:.1f}% of non-missing values."
+                        ),
+                        (
+                            "Review spelling variants and rare groups. Combine categories only "
+                            "when they are semantically equivalent."
+                        ),
+                        [
+                            f"Distinct categories: {category['category_count']}",
+                            f"Records in rare categories: {category['rare_record_pct']:.1f}%",
+                        ],
+                    )
+                )
+
+    for item in columns:
+        if item["sensitive"] or item["identifier_like"] or not item.get("date_summary"):
+            continue
+        temporal = item["date_summary"]
+        if temporal.get("span_days", 0) >= 30:
+            findings.append(
+                _insight(
+                    "Time coverage",
+                    "info",
+                    f"{item['name']} spans multiple time periods",
+                    (
+                        f"Valid values run from {temporal['start']} to {temporal['end']} "
+                        f"({temporal['span_days']:.0f} days across "
+                        f"{temporal['unique_dates']:,} distinct date/time values)."
+                    ),
+                    (
+                        "For trend or forecasting work, choose the business reporting cadence "
+                        "and inspect missing periods before interpreting changes over time."
+                    ),
+                    [
+                        f"Coverage: {temporal['start']} to {temporal['end']}",
+                        f"Distinct values: {temporal['unique_dates']:,}",
+                    ],
+                )
+            )
+        if temporal.get("in_order_pct", 100.0) < 90.0:
+            findings.append(
+                _insight(
+                    "Time coverage",
+                    "warning",
+                    f"Rows are not ordered by {item['name']}",
+                    (
+                        f"Only {temporal['in_order_pct']:.1f}% of adjacent valid date values "
+                        "are non-decreasing in the file's current row order."
+                    ),
+                    (
+                        "Sort by the date field before sequence-based analysis. "
+                        "The profiler does not reorder or alter the uploaded data."
+                    ),
+                    [f"Non-decreasing adjacent pairs: {temporal['in_order_pct']:.1f}%"],
+                )
+            )
+        if temporal.get("duplicate_date_pct", 0.0) >= 10.0:
+            findings.append(
+                _insight(
+                    "Time coverage",
+                    "info",
+                    f"{item['name']} repeats across records",
+                    (
+                        f"{temporal['duplicate_date_pct']:.1f}% of valid date/time entries "
+                        "repeat. Multiple transactions or events per period may be expected."
+                    ),
+                    (
+                        "Aggregate by day, week or month only after deciding whether the "
+                        "business measure should be summed, averaged or sampled as the last value."
+                    ),
+                    [f"Repeated timestamp share: {temporal['duplicate_date_pct']:.1f}%"],
+                )
+            )
+
+    # Numeric values stored as text are common in exported operational systems.
+    for column in categorical_columns:
+        name = str(column)
+        item = by_name.get(name, {})
+        if item.get("sensitive") or item.get("identifier_like") or item.get("date_like"):
+            continue
+        raw = analysis_sample[column].dropna()
+        if len(raw) < 20:
+            continue
+        converted = pd.to_numeric(raw, errors="coerce")
+        numeric_share = float(converted.notna().mean() * 100.0)
+        if numeric_share >= 95.0 and int(converted.nunique(dropna=True)) >= 3:
+            findings.append(
+                _insight(
+                    "Schema interpretation",
+                    "warning",
+                    f"{name} appears numeric but is stored as text",
+                    (
+                        f"{numeric_share:.1f}% of sampled non-empty values can be interpreted "
+                        "as numbers. The current schema treats this field as categorical."
+                    ),
+                    (
+                        "Check thousands separators, decimal conventions and mixed labels; "
+                        "convert to a numeric field only after confirming the units."
+                    ),
+                    [f"Numeric-looking sample: {numeric_share:.1f}%"],
+                )
+            )
+
+    # Pairwise associations are bounded to a small, privacy-screened feature set.
+    safe_numeric = [
+        str(column)
+        for column in numeric_columns
+        if str(column) in by_name
+        and not by_name[str(column)]["sensitive"]
+        and not by_name[str(column)]["identifier_like"]
+        and not by_name[str(column)]["date_like"]
+        and by_name[str(column)]["unique"] >= 3
+    ]
+    safe_numeric = safe_numeric[:16]
+    if len(safe_numeric) >= 2 and len(analysis_sample) >= 30:
+        sample_values = analysis_sample[safe_numeric].apply(pd.to_numeric, errors="coerce")
+        sample_values = sample_values.replace([np.inf, -np.inf], np.nan)
+        correlations = sample_values.corr(min_periods=30)
+        pairs: list[tuple[float, str, str, float]] = []
+        for left_index, left in enumerate(safe_numeric):
+            for right in safe_numeric[left_index + 1 :]:
+                correlation = correlations.loc[left, right]
+                if pd.notna(correlation) and abs(float(correlation)) >= 0.85:
+                    pairs.append((abs(float(correlation)), left, right, float(correlation)))
+        pairs.sort(reverse=True)
+        for _, left, right, correlation in pairs[:3]:
+            direction = "positive" if correlation > 0 else "negative"
+            findings.append(
+                _insight(
+                    "Relationships",
+                    "info",
+                    f"{left} and {right} move closely together",
+                    (
+                        f"The sampled Pearson correlation is {correlation:.2f}, a strong "
+                        f"{direction} linear association across up to "
+                        f"{len(analysis_sample):,} rows."
+                    ),
+                    (
+                        "Check whether the fields measure overlapping concepts or one is "
+                        "derived from the other. Association does not establish causation."
+                    ),
+                    [f"Pearson r: {correlation:.2f}", f"Fields: {left}, {right}"],
+                )
+            )
+
+    # Compare numeric medians across a few low-cardinality groups. No category labels
+    # are stored in the finding, and tiny groups are excluded.
+    candidate_groups = [
+        str(column)
+        for column in categorical_columns
+        if str(column) in by_name
+        and not by_name[str(column)]["sensitive"]
+        and not by_name[str(column)]["identifier_like"]
+        and 2 <= by_name[str(column)]["unique"] <= 8
+    ][:6]
+    metric_columns = [
+        name
+        for name in safe_numeric
+        if by_name[name].get("semantic_type") != "generic_numeric"
+    ]
+    metric_columns = metric_columns[:6] or safe_numeric[:4]
+    segment_findings = 0
+    for group_column in candidate_groups:
+        for metric_column in metric_columns:
+            grouped = analysis_sample.groupby(
+                group_column,
+                dropna=True,
+                observed=True,
+            )[metric_column].agg(["median", "count"])
+            eligible = grouped[grouped["count"] >= MIN_SEGMENT_ROWS]["median"].dropna()
+            if len(eligible) < 2:
+                continue
+            low = float(eligible.min())
+            high = float(eligible.max())
+            midpoint = float(eligible.abs().median())
+            spread_pct = (
+                (high - low) / max(midpoint, 1e-9) * 100.0
+            )
+            ratio = (
+                high / low
+                if low > 0 and high > 0
+                else None
+            )
+            if spread_pct < 75.0 and (ratio is None or ratio < 1.8):
+                continue
+            detail = (
+                f"Median {metric_column} spans {low:.3g} to {high:.3g} across "
+                f"{len(eligible)} groups defined by {group_column}; each included group "
+                f"has at least {MIN_SEGMENT_ROWS} sampled records."
+            )
+            findings.append(
+                _insight(
+                    "Segment comparison",
+                    "info",
+                    f"{metric_column} varies across {group_column} groups",
+                    detail,
+                    (
+                        "Investigate whether this difference reflects customer or operational "
+                        "mix. This is descriptive segmentation, not evidence that the group "
+                        "attribute causes the metric difference."
+                    ),
+                    [
+                        f"Median spread: {spread_pct:.1f}% of the median absolute level",
+                        f"Groups compared: {len(eligible)}",
+                    ],
+                )
+            )
+            segment_findings += 1
+            if segment_findings >= 3:
+                break
+        if segment_findings >= 3:
+            break
+
+    severity_order = {"critical": 0, "warning": 1, "info": 2}
+    findings.sort(
+        key=lambda item: (
+            severity_order.get(str(item["severity"]), 3),
+            item["category"],
+            item["title"],
+        )
+    )
+    return findings[:10]
 
 
 def _binary_target_candidates(
