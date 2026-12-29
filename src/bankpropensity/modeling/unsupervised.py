@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from io import BytesIO
 from math import ceil, isfinite
+import re
 from typing import Any, Callable
 
 import numpy as np
@@ -277,8 +278,11 @@ def _safe_excel_value(value: Any) -> Any:
         return None
     if isinstance(value, (float, np.floating)) and not isfinite(float(value)):
         return None
-    if isinstance(value, str) and value.startswith(("=", "+", "-", "@", "\t", "\r")):
-        return "'" + value
+    if isinstance(value, str):
+        # Remove XML 1.0 control characters before openpyxl serializes the cell.
+        value = re.sub(r"[\\x00-\\x08\\x0B\\x0C\\x0E-\\x1F]", "", value)
+        if value.lstrip(" \\t\\r\\n").startswith(("=", "+", "-", "@")):
+            return "'" + value
     if hasattr(value, "to_pydatetime"):
         return value.to_pydatetime()
     return value
