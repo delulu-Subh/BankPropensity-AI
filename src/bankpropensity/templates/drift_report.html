@@ -1,0 +1,71 @@
+{% extends 'base.html' %}
+{% block title %}Model drift report · BankPropensity AI{% endblock %}
+{% block content %}
+<div class="breadcrumb">
+  <a href="{{ url_for('main.index') }}">Overview</a><span>/</span>
+  <a href="{{ url_for('main.list_models_page') }}">Models</a><span>/</span>
+  <a href="{{ url_for('main.model_detail', run_id=run_id) }}">Model evaluation</a><span>/</span>
+  <span>Drift report</span>
+</div>
+<div class="page-heading compact">
+  <p class="eyebrow">MODEL MONITORING / 07</p>
+  <h1>Drift comparison</h1>
+  <p>{{ report.comparison_dataset.filename }} · {{ report.comparison_dataset.rows }} comparison rows · {{ metadata.target_column }} is {% if report.performance.labels_available %}present{% else %}not present{% endif %}.</p>
+</div>
+<section class="panel">
+  <div class="panel-heading"><div><p class="eyebrow">FEATURE DISTRIBUTION</p><h2>{{ report.drift.status|replace('_', ' ')|title }}</h2></div></div>
+  <div class="metric-pair"><span>Features compared</span><b>{{ report.drift.summary.features_compared }}</b></div>
+  <div class="metric-pair"><span>High PSI signals</span><b>{{ report.drift.summary.high_psi_features }}</b></div>
+  <div class="metric-pair"><span>Moderate PSI signals</span><b>{{ report.drift.summary.moderate_psi_features }}</b></div>
+  <div class="metric-pair"><span>Missing expected columns</span><b>{{ report.drift.summary.missing_columns|length }}</b></div>
+  <div class="metric-pair"><span>Unexpected columns</span><b>{{ report.drift.summary.unexpected_columns|length }}</b></div>
+  <p class="footnote">{{ report.drift.interpretation }}</p>
+  {% if report.drift.summary.missing_columns %}<p><b>Missing:</b> {{ report.drift.summary.missing_columns|join(', ') }}</p>{% endif %}
+  {% if report.drift.summary.unexpected_columns %}<p><b>Unexpected:</b> {{ report.drift.summary.unexpected_columns|join(', ') }}</p>{% endif %}
+</section>
+<section class="panel">
+  <div class="panel-heading"><div><p class="eyebrow">FEATURE-LEVEL DIAGNOSTICS</p><h2>Population stability by feature</h2></div></div>
+  <div class="table-wrap">
+    <table class="metrics-table">
+      <thead><tr><th>Feature</th><th>Type</th><th>Training missing</th><th>Current missing</th><th>PSI</th><th>Signal</th><th>Unseen categories</th></tr></thead>
+      <tbody>
+      {% for item in report.drift.features %}
+        <tr>
+          <td>{{ item.feature }}</td><td>{{ item.kind }}</td>
+          <td>{{ item.training_missing_pct }}%</td><td>{{ item.current_missing_pct }}%</td>
+          <td>{{ '%.4f'|format(item.psi) if item.psi is not none else 'N/A' }}</td>
+          <td>{{ item.drift_band|replace('_', ' ')|title }}</td>
+          <td>{% if item.unseen_category_pct is defined %}{{ item.unseen_category_pct }}%{% else %}N/A{% endif %}</td>
+        </tr>
+      {% else %}
+        <tr><td colspan="7">No feature-level reference statistics were available.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+<section class="panel">
+  <div class="panel-heading"><div><p class="eyebrow">PREDICTIVE PERFORMANCE</p><h2>{% if report.performance.labels_available and report.performance.evaluation_available %}Labelled comparison metrics{% else %}Performance not measurable{% endif %}</h2></div></div>
+  {% if report.performance.labels_available and report.performance.evaluation_available %}
+    <p>Evaluated {{ report.performance.rows_used }} labelled rows; {{ report.performance.rows_dropped }} were excluded.</p>
+    {% if report.performance.current_target_positive_rate is defined %}
+      <div class="metric-pair"><span>Current positive rate</span><b>{{ '%.2f'|format(report.performance.current_target_positive_rate * 100) }}%</b></div>
+      <div class="metric-pair"><span>Training positive rate</span><b>{{ '%.2f'|format(report.performance.training_target_positive_rate * 100) }}%</b></div>
+      <div class="metric-pair"><span>Positive-rate change</span><b>{{ report.performance.target_rate_change_pp }} pp</b></div>
+    {% endif %}
+    <div class="table-wrap">
+      <table class="metrics-table"><thead><tr><th>Metric</th><th>Current</th><th>Original held-out</th><th>Delta</th></tr></thead><tbody>
+      {% for key, value in report.performance.current_metrics.items() %}
+        <tr><td>{{ key|replace('_', ' ')|title }}</td><td>{{ '%.4f'|format(value) if value is not none else 'N/A' }}</td>
+          <td>{{ '%.4f'|format(report.performance.original_held_out_metrics[key]) if report.performance.original_held_out_metrics.get(key) is not none else 'N/A' }}</td>
+          <td>{{ '%.4f'|format(report.performance.metric_deltas_vs_original_holdout[key]) if report.performance.metric_deltas_vs_original_holdout.get(key) is not none else 'N/A' }}</td></tr>
+      {% endfor %}
+      </tbody></table>
+    </div>
+  {% else %}
+    <p>{{ report.performance.note or report.performance_note }}</p>
+  {% endif %}
+  <p class="footnote">{{ report.performance_note }}</p>
+</section>
+<p><a class="button secondary" href="{{ url_for('main.model_detail', run_id=run_id) }}">Return to model</a></p>
+{% endblock %}

@@ -656,3 +656,37 @@ def test_model_card_discloses_validation_design_and_non_causal_limitations():
     assert any("causal" in item.lower() for item in card["limitations"])
     assert card["lineage"]["parent_model_run_id"] is None
 
+
+
+def test_training_bundle_contains_drift_reference_and_detects_feature_shift():
+    from bankpropensity.modeling.monitoring import analyze_model_drift
+
+    frame = make_frame(rows=360, seed=602)
+    bundle = train_models(
+        frame, "subscribed", "yes", scratch_epochs=200, rf_estimators=25
+    )
+    assert bundle["drift_reference"]["version"] == 1
+    assert bundle["drift_reference"]["reference_rows"] == bundle["split"]["train_rows"]
+
+    comparison = frame.drop(columns=["subscribed"]).copy()
+    comparison["balance"] = comparison["balance"].fillna(0.0) + 20_000.0
+    report = analyze_model_drift(bundle, comparison)
+
+    assert report["drift"]["summary"]["features_compared"] > 0
+    assert report["performance"]["labels_available"] is False
+    assert "cannot be measured" in report["performance_note"].lower()
+
+
+def test_drift_check_evaluates_performance_only_when_valid_target_labels_are_present():
+    from bankpropensity.modeling.monitoring import analyze_model_drift
+
+    frame = make_frame(rows=360, seed=603)
+    bundle = train_models(
+        frame, "subscribed", "yes", scratch_epochs=200, rf_estimators=25
+    )
+    report = analyze_model_drift(bundle, frame)
+
+    assert report["performance"]["labels_available"] is True
+    assert report["performance"]["evaluation_available"] is True
+    assert report["performance"]["rows_used"] == len(frame)
+    assert "roc_auc" in report["performance"]["current_metrics"]

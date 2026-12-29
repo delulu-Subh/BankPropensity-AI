@@ -250,6 +250,21 @@
   </div>
 </section>
 
+<section class="panel">
+  <div class="panel-heading">
+    <div><p class="eyebrow">MODEL MONITORING / 07</p><h2>Check feature and performance drift</h2>
+      <p class="panel-subtitle">Compare a recent dataset with this model's training reference. Actual labels are optional; without them only feature drift is evaluated.</p>
+    </div>
+  </div>
+  <form method="post" enctype="multipart/form-data" action="{{ url_for('main.check_model_drift', run_id=run_id) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label for="drift-file">Comparison dataset</label>
+    <input id="drift-file" type="file" name="file" accept=".csv,.tsv,.xlsx,.json,.jsonl,.ndjson,.parquet" required>
+    <p class="footnote">CSV, TSV, XLSX, JSON, JSONL/NDJSON and Parquet. Include the original target column to evaluate fresh predictive performance. Parquet requires optional PyArrow support.</p>
+    <button type="submit" class="button secondary">Run drift comparison</button>
+  </form>
+</section>
+
 {% if bundle.leakage_warning_columns %}
   <section class="notice warn-notice"><b>Potential post-outcome leakage fields retained</b><p>{{ bundle.leakage_warning_columns|join(', ') }} may only be known after interaction. Verify availability at scoring time before operational use.</p></section>
 {% endif %}

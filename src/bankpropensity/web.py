@@ -85,6 +85,7 @@ from bankpropensity.metrics_obs import metrics
 from bankpropensity.modeling.explain import explain_record
 from bankpropensity.modeling.exports import metrics_xlsx_bytes
 from bankpropensity.modeling.governance import build_model_card
+from bankpropensity.modeling.monitoring import analyze_model_drift
 from bankpropensity.modeling.forecasting import validate_time_series_history
 from bankpropensity.modeling.trainer import score_frame
 from bankpropensity.reporting import (
@@ -2595,6 +2596,63 @@ def export_model_card_json(run_id: str):
         mimetype="application/json",
         as_attachment=True,
         download_name=f"bankpropensity_model_card_{run_id[:8]}.json",
+    )
+
+
+@bp.post("/models/<run_id>/drift-check")
+@login_required
+@require_permission("score")
+@limiter.limit("5 per hour")
+def check_model_drift(run_id: str):
+    bundle, metadata, _row = _load_verified_bundle(run_id)
+    upload = request.files.get("file")
+    if upload is None or not upload.filename:
+        flash("Choose a supported tabular file to compare with this model.", "error")
+        return redirect(url_for("main.model_detail", run_id=run_id))
+    try:
+        display_name, _extension = validate_and_sanitize_filename(upload.filename)
+        comparison_frame = read_dataset(
+            upload.stream,
+            display_name,
+            sheet_name=request.form.get("sheet_name", "").strip() or None,
+        )
+        report = analyze_model_drift(bundle, comparison_frame)
+        report["comparison_dataset"] = {
+            "filename": display_name,
+            "rows": int(len(comparison_frame)),
+            "columns": int(len(comparison_frame.columns)),
+        }
+    except (DatasetReadError, ValueError, TypeError) as exc:
+        flash(str(exc), "error")
+        return redirect(url_for("main.model_detail", run_id=run_id))
+
+    with _db().transaction(
+        org_id=g.user["organization_id"], user_id=g.user["user_id"]
+    ) as session:
+        record_audit_event(
+            session,
+            organization_id=g.user["organization_id"],
+            actor_user_id=g.user["user_id"],
+            action="model.drift_checked",
+            resource_type="model_run",
+            resource_id=run_id,
+            outcome="success",
+            request_id=g.request_id,
+            source_ip=request.remote_addr,
+            details={
+                "comparison_rows": int(len(comparison_frame)),
+                "labels_available": bool(
+                    report.get("performance", {}).get("labels_available")
+                ),
+            },
+        )
+    if _wants_json():
+        return jsonify(report)
+    return render_template(
+        "drift_report.html",
+        run_id=run_id,
+        metadata=metadata,
+        report=report,
     )
 
 
