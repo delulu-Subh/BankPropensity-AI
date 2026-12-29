@@ -251,6 +251,7 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -e ".[prod,dev]" playwright
           python -m playwright install --with-deps chromium firefox webkit
+          npm install --prefix "$RUNNER_TEMP/axe-core" --no-save --ignore-scripts axe-core@4.14.1
       - name: Start isolated local application
         env:
           BANKPROPENSITY_ENV: development
@@ -271,6 +272,8 @@ jobs:
           cat "$RUNNER_TEMP/gunicorn-e2e.log"
           exit 1
       - name: Exercise upload, profile and deletion in Chromium, Firefox and WebKit
+        env:
+          AXE_CORE_JS: ${{ runner.temp }}/axe-core/node_modules/axe-core/axe.min.js
         run: |
           set -euo pipefail
           for browser in chromium firefox webkit; do
@@ -309,6 +312,7 @@ jobs:
       - name: Exercise authenticated training, scoring and report exports
         env:
           BANKPROPENSITY_INSTANCE: ${{ runner.temp }}/bankpropensity-browser-ml-e2e
+          AXE_CORE_JS: ${{ runner.temp }}/axe-core/node_modules/axe-core/axe.min.js
         run: python scripts/browser_ml_workflow_test.py http://127.0.0.1:8001
       - name: Capture authenticated ML application logs on failure
         if: failure()
