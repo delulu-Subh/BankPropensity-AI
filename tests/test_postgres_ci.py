@@ -330,6 +330,57 @@ def test_postgres_tenant_rls_and_worker_role_separation():
         # The isolated worker login can reclaim a stale job and claim it, without BYPASSRLS.
         worker_db = Database(WORKER_DSN)
         validate_postgres_runtime_role(worker_db, worker=True)
+        # Worker data queries are still tenant-scoped even though queue claims use
+        # SECURITY DEFINER functions that select the next job globally.
+        with worker_db.transaction(
+            org_id=str(org_a), user_id=str(user_a)
+        ) as session:
+            worker_visible = {
+                "datasets": [
+                    row["id"].strip()
+                    for row in session.fetchall("SELECT id FROM datasets ORDER BY id")
+                ],
+                "model_runs": [
+                    row["id"].strip()
+                    for row in session.fetchall("SELECT id FROM model_runs ORDER BY id")
+                ],
+                "jobs": [
+                    str(row["id"])
+                    for row in session.fetchall("SELECT id FROM jobs ORDER BY id")
+                ],
+                "job_outbox": [
+                    str(row["job_id"])
+                    for row in session.fetchall("SELECT job_id FROM job_outbox ORDER BY job_id")
+                ],
+                "idempotency_keys": [
+                    row["idempotency_key"]
+                    for row in session.fetchall(
+                        "SELECT idempotency_key FROM idempotency_keys ORDER BY idempotency_key"
+                    )
+                ],
+                "audit_events": [
+                    row["action"]
+                    for row in session.fetchall("SELECT action FROM audit_events ORDER BY id")
+                ],
+            }
+            cross_tenant_update = session.execute(
+                "UPDATE jobs SET status = status WHERE organization_id = ? AND id = ?",
+                (str(org_b), str(job_b_id)),
+            )
+            assert cross_tenant_update.rowcount == 0
+            cross_tenant_delete = session.execute(
+                "DELETE FROM idempotency_keys WHERE organization_id = ? AND user_id = ?",
+                (str(org_b), str(user_b)),
+            )
+            assert cross_tenant_delete.rowcount == 0
+        assert worker_visible == {
+            "datasets": [dataset_a],
+            "model_runs": [model_id],
+            "jobs": [str(job_id)],
+            "job_outbox": [str(job_id)],
+            "idempotency_keys": [f"ci-key-a-{suffix}"],
+            "audit_events": ["ci.source_ip_hash"],
+        }
         worker_db.close()
         with psycopg.connect(WORKER_DSN, autocommit=True) as worker:
             identity = worker.execute(
