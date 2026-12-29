@@ -21,7 +21,7 @@ def assert_axe_clean(page: Any, phase: str) -> None:
           const audit = await window.axe.run(document, {
             runOnly: {
               type: "tag",
-              values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]
+              values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22a", "wcag22aa"]
             }
           });
           return audit.violations.map(violation => ({
