@@ -49,7 +49,9 @@ def main() -> int:
     print(f"Restored database: {manifest['database_name']}")
     print(f"Restored artifact files: {manifest['instance_file_count']}")
     print(f"Restored artifact path: {args.target_instance}")
-    print("Keep the restored web and worker processes stopped until runtime roles and keys are verified.")
+    print(
+        "Keep web and worker stopped until runtime roles and application keys are verified."
+    )
     return 0
 
 
