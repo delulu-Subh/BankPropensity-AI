@@ -10,7 +10,7 @@ import pandas as pd
 import pytest
 
 from bankpropensity.artifacts import ArtifactIntegrityError
-from bankpropensity.storage import S3Storage, create_storage, new_id
+from bankpropensity.storage import S3Storage, Storage, create_storage, new_id
 
 
 class MissingS3Object(Exception):
@@ -222,3 +222,109 @@ def test_s3_dataset_is_readable_from_a_second_instance_cache(tmp_path):
     assert loaded.equals(frame)
     assert worker_store.dataset_metadata(dataset_id)["filename"] == "cross-instance.csv"
     assert worker_store.dataset_dir(dataset_id).is_dir()
+
+
+def test_s3_backup_snapshot_exports_complete_prefix(tmp_path):
+    client = FakeS3Client()
+    web_store = build_store(tmp_path / "web", client)
+    frame = pd.DataFrame({"customer_id": ["001", "002"], "balance": [100, 200]})
+    dataset_id = web_store.save_dataset(
+        frame,
+        {"filename": "snapshot.csv", "created_at": "2026-12-29T00:00:00Z"},
+    )
+    model_id = new_id()
+    web_store.save_model(
+        model_id,
+        {"estimator": {"weights": [0.1, 0.9]}},
+        {"model_type": "snapshot", "created_at": "2026-12-29T00:00:00Z"},
+        organization_id="s3-tenant-snapshot",
+    )
+    export_id = new_id()
+    web_store.save_export(export_id, ".csv", b"snapshot export")
+
+    snapshot = tmp_path / "backup-snapshot"
+    file_count = web_store.materialize_backup_snapshot(snapshot)
+    assert file_count == 6
+    assert (snapshot / "datasets" / dataset_id / "data.csv").is_file()
+    assert (snapshot / "models" / model_id / "manifest.json").is_file()
+    assert (snapshot / "exports" / f"{export_id}.csv").is_file()
+
+    restored_local = Storage(
+        snapshot,
+        signing_key="s3-test-signing-key-with-more-than-32-characters",
+        encryption_key="s3-test-encryption-key-with-more-than-32-characters",
+    )
+    assert restored_local.load_dataset(dataset_id).equals(frame)
+    assert restored_local.load_model(
+        model_id,
+        organization_id="s3-tenant-snapshot",
+        require_signature=True,
+    ) == {"estimator": {"weights": [0.1, 0.9]}}
+    assert restored_local.load_export(export_id, ".csv") == b"snapshot export"
+
+
+def test_s3_restore_imports_complete_snapshot_into_empty_prefix(tmp_path):
+    client = FakeS3Client()
+    source = Storage(
+        tmp_path / "local-snapshot",
+        signing_key="s3-test-signing-key-with-more-than-32-characters",
+        encryption_key="s3-test-encryption-key-with-more-than-32-characters",
+    )
+    frame = pd.DataFrame({"customer_id": ["0007", "0008"], "balance": [7, 8]})
+    dataset_id = source.save_dataset(
+        frame,
+        {"filename": "import.csv", "created_at": "2026-12-29T00:00:00Z"},
+    )
+    model_id = new_id()
+    source.save_model(
+        model_id,
+        {"estimator": {"weights": [0.3, 0.7]}},
+        {"model_type": "import", "created_at": "2026-12-29T00:00:00Z"},
+        organization_id="s3-tenant-import",
+    )
+    export_id = new_id()
+    source.save_export(export_id, ".pdf", b"restored report")
+
+    web_store = build_store(tmp_path / "web", client)
+    assert web_store.require_empty_prefix() is None
+    imported = web_store.import_backup_snapshot(source.root)
+    assert imported == 6
+
+    worker_store = build_store(tmp_path / "worker", client)
+    assert worker_store.load_dataset(dataset_id).equals(frame)
+    assert worker_store.load_model(
+        model_id,
+        organization_id="s3-tenant-import",
+        require_signature=True,
+    ) == {"estimator": {"weights": [0.3, 0.7]}}
+    assert worker_store.load_export(export_id, ".pdf") == b"restored report"
+
+
+def test_s3_restore_refuses_non_empty_prefix_without_mutating_it(tmp_path):
+    client = FakeS3Client()
+    client.objects[
+        ("bankpropensity-test", "integration-tests/bankpropensity/old/object.bin")
+    ] = b"existing"
+    store = build_store(tmp_path / "store", client)
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "artifact.enc").write_bytes(b"snapshot")
+
+    with pytest.raises(ArtifactIntegrityError, match="prefix must be empty"):
+        store.import_backup_snapshot(source)
+    assert client.objects[
+        ("bankpropensity-test", "integration-tests/bankpropensity/old/object.bin")
+    ] == b"existing"
+
+
+def test_s3_backup_materialization_rejects_unsafe_remote_keys(tmp_path):
+    client = FakeS3Client()
+    client.objects[
+        ("bankpropensity-test", "integration-tests/bankpropensity/../escape.bin")
+    ] = b"unsafe"
+    store = build_store(tmp_path / "store", client)
+    snapshot = tmp_path / "snapshot"
+
+    with pytest.raises(ArtifactIntegrityError, match="unsafe object key"):
+        store.materialize_backup_snapshot(snapshot)
+    assert not (tmp_path / "escape.bin").exists()
