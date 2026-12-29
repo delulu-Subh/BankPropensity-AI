@@ -1,4 +1,4 @@
-"""Real-browser smoke test for the local authenticated upload/profile/delete flow."""
+"""Real-browser smoke test for upload/profile/delete and uncertain network retries."""
 
 from __future__ import annotations
 
@@ -23,6 +23,69 @@ def _assert_responsive_layout(page, phase: str) -> None:
             raise AssertionError(
                 f"{phase} overflows horizontally at {width}px: {dimensions}"
             )
+
+
+def _simulate_lost_upload_response(page, base_url: str) -> None:
+    """Commit an upload server-side, drop its browser response, then retry the same form."""
+    state: dict[str, int | None] = {"attempts": 0, "upstream_status": None}
+
+    def drop_first_response(route) -> None:
+        if route.request.method != "POST":
+            route.continue_()
+            return
+        state["attempts"] = int(state["attempts"] or 0) + 1
+        if state["attempts"] == 1:
+            # route.fetch reaches the real application and follows its redirect. Aborting
+            # the original browser fetch simulates a lost response after the DB commit.
+            response = route.fetch()
+            state["upstream_status"] = response.status
+            route.abort("internetdisconnected")
+            return
+        route.continue_()
+
+    route_pattern = f"{base_url}/datasets/upload"
+    page.route(route_pattern, drop_first_response)
+    try:
+        request_result = page.evaluate(
+            """async () => {
+              const form = document.querySelector("form.upload-panel");
+              if (!form) throw new Error("Upload form is missing.");
+              try {
+                const response = await fetch(form.action || window.location.href, {
+                  method: "POST",
+                  body: new FormData(form),
+                  credentials: "same-origin"
+                });
+                return {networkError: false, status: response.status};
+              } catch (error) {
+                return {networkError: true, name: error?.name || "Error"};
+              }
+            }"""
+        )
+        if not request_result.get("networkError"):
+            raise AssertionError(
+                "The simulated first upload response was not lost in the browser."
+            )
+        if state["attempts"] != 1:
+            raise AssertionError(f"Expected one intercepted upload, got {state}.")
+        upstream_status = state["upstream_status"]
+        if upstream_status not in {200, 201, 302, 303}:
+            raise AssertionError(
+                f"The application did not accept the first upload before response loss: {state}."
+            )
+
+        # A lost response must not force the user to obtain a new idempotency key.
+        token = page.locator('input[name="upload_request_key"]').input_value()
+        if not token or len(token) != 32:
+            raise AssertionError("Upload request token is missing or malformed after response loss.")
+        page.get_by_role("button", name=re.compile("Upload and profile")).click()
+        if state["attempts"] != 2:
+            raise AssertionError(f"Expected the browser retry to reuse the intercepted route: {state}.")
+        page.wait_for_url(re.compile(r"/datasets/[a-f0-9]{32}$"), timeout=15_000)
+        if page.locator("body").inner_text().count("browser-smoke.csv") < 1:
+            raise AssertionError("The idempotent retry did not reach the saved dataset page.")
+    finally:
+        page.unroute(route_pattern, drop_first_response)
 
 
 def main() -> int:
@@ -71,16 +134,12 @@ def main() -> int:
                 "buffer": csv_data,
             }
         )
-        page.get_by_role("button", name=re.compile("Upload and profile")).click()
-        try:
-            page.wait_for_url(re.compile(r"/datasets/[a-f0-9]{32}$"), timeout=15_000)
-        except Exception:
-            print(f"Upload ended at: {page.url}")
-            print("Upload page content:", page.locator("body").inner_text()[:5_000])
-            log_path = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / "gunicorn-e2e.log"
-            if log_path.exists():
-                print("Gunicorn server log:", log_path.read_text(errors="replace")[-15_000:])
-            raise
+
+        # Exercise uncertain-commit recovery in every supported browser engine: the
+        # server accepts the first upload, the response is dropped, and the same form
+        # token is submitted again. Exactly one dataset should be created.
+        _simulate_lost_upload_response(page, base_url)
+
         page.get_by_role("heading", name="browser-smoke.csv").wait_for()
         page.get_by_text("Column profile").wait_for()
         _assert_responsive_layout(page, "Dataset profile")
@@ -110,7 +169,10 @@ def main() -> int:
         page.get_by_text("No matching datasets found").wait_for()
         browser.close()
 
-    print(f"Browser smoke test passed ({browser_name}): upload, profile, and delete.")
+    print(
+        f"Browser smoke test passed ({browser_name}): lost-response retry, "
+        "upload, profile, responsive layout and delete."
+    )
     return 0
 
 
