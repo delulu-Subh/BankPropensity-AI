@@ -1,4 +1,4 @@
-# BankPropensity AI — Setup and Deployment (2.3.27)
+# BankPropensity AI — Setup and Deployment (2.3.29)
 
 ## Local development (Windows PowerShell)
 
