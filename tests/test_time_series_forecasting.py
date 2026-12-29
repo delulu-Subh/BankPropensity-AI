@@ -130,8 +130,9 @@ def test_forecast_aggregates_duplicate_dates_using_the_selected_operation():
         aggregation="sum",
     )
 
-    assert mean_history.iloc[0] == pytest.approx((120.0 + 100.0) / 2.0)
-    assert sum_history.iloc[0] == pytest.approx(220.0)
+    original_first_value = float(frame.iloc[0]["sales"])
+    assert mean_history.iloc[0] == pytest.approx((original_first_value + 100.0) / 2.0)
+    assert sum_history.iloc[0] == pytest.approx(original_first_value + 100.0)
 
 
 def test_forecast_rejects_long_internal_gaps_instead_of_fabricating_history():
