@@ -15,6 +15,7 @@ from playwright.sync_api import sync_playwright
 
 from bankpropensity.auth import create_organization, provision_user
 from bankpropensity.db import Database
+from browser_accessibility import assert_axe_clean
 
 PASSWORD = "Browser-ML-E2E-Only-2026!"
 EMAIL = f"browser-ml-{uuid.uuid4().hex[:12]}@example.test"
@@ -234,6 +235,7 @@ def main() -> int:
         page = browser.new_page()
         page.set_default_timeout(20_000)
         page.goto(f"{base_url}/login", wait_until="networkidle")
+        assert_axe_clean(page, "Login page")
         page.locator("#login-email").fill(EMAIL)
         page.locator("#login-password").fill(PASSWORD)
         with page.expect_response(
@@ -268,6 +270,7 @@ def main() -> int:
         page.wait_for_url(re.compile(r"/datasets/[a-f0-9]{32}$"), timeout=60_000)
         dataset_id = page.url.rstrip("/").split("/")[-1]
         page.get_by_role("heading", name="browser-ml-training.csv").wait_for()
+        assert_axe_clean(page, "Dataset detail and training form")
         _assert_form_accessibility(page, "#training-form", "Training form")
         page.locator("#training-form").wait_for()
 
@@ -292,6 +295,7 @@ def main() -> int:
         page.wait_for_url(re.compile(r"/jobs/[a-f0-9-]+$"), timeout=20_000)
         train_job_id = page.url.rstrip("/").split("/")[-1]
         _exercise_offline_job_poll_recovery(page)
+        assert_axe_clean(page, "Completed training job page")
 
         model_link = page.get_by_role("link", name=re.compile("View trained model"))
         model_link.wait_for()
@@ -302,7 +306,10 @@ def main() -> int:
         model_id = model_url.rstrip("/").split("/")[-1]
 
         # Single-record prediction runs through the authenticated browser form.
+        page.goto(f"{base_url}/models/{model_id}", wait_until="networkidle")
+        assert_axe_clean(page, "Model evaluation page")
         page.goto(f"{base_url}/models/{model_id}/predict", wait_until="networkidle")
+        assert_axe_clean(page, "Single-record prediction page")
         _assert_form_accessibility(page, "#predict-form", "Single-record prediction form")
         _assert_no_horizontal_overflow(page, "Single-record prediction page")
         with page.expect_response(
@@ -336,6 +343,7 @@ def main() -> int:
 
         # Batch scoring is queued and executed by the real worker process.
         page.goto(f"{base_url}/models/{model_id}/batch-score", wait_until="networkidle")
+        assert_axe_clean(page, "Batch scoring page")
         _assert_form_accessibility(
             page, "form[enctype='multipart/form-data']", "Batch scoring form"
         )
@@ -459,6 +467,7 @@ def main() -> int:
                 f"Tenant B owner login failed: HTTP {second_login.status}."
             )
         page.wait_for_load_state("networkidle")
+        assert_axe_clean(page, "Tenant B authenticated workspace")
 
         protected_resources = (
             f"/datasets/{dataset_id}",
