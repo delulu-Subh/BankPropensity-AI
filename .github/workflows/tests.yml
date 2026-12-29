@@ -32,7 +32,7 @@ jobs:
         run: python -m compileall -q src tests scripts migrations run.py wsgi.py
 
       - name: Validate k6 JavaScript syntax
-        run: node --check performance/k6_readiness_gate.js && node --check performance/k6_authenticated_baseline.js && node --check performance/k6_authenticated_ml_flow.js
+        run: node --input-type=module --check < performance/k6_readiness_gate.js && node --input-type=module --check < performance/k6_authenticated_baseline.js && node --input-type=module --check < performance/k6_authenticated_ml_flow.js
       - name: Verify SQL migrations parse/apply on SQLite
         run: python -m bankpropensity.cli migrate --dry-run
       - name: Verify wheel includes SQL migrations
