@@ -167,3 +167,58 @@ def test_mixed_customer_data_handles_missing_values_dates_and_month_codes():
     scored = score_frame(bundle, frame.drop(columns=["subscribed"]).tail(20))
     assert len(scored) == 20
     assert scored["propensity_probability"].between(0, 1).all()
+
+
+def test_public_iris_multiclass_benchmark_trains_and_scores():
+    from sklearn.datasets import load_iris
+
+    dataset = load_iris()
+    frame = pd.DataFrame(dataset.data, columns=dataset.feature_names)
+    frame["species"] = pd.Series(dataset.target).map(
+        {0: "setosa", 1: "versicolor", 2: "virginica"}
+    )
+
+    bundle = train_models(
+        frame,
+        "species",
+        None,
+        task_type="multiclass_classification",
+        test_size=0.2,
+        rf_estimators=25,
+        random_state=31,
+    )
+
+    assert bundle["task_type"] == "multiclass_classification"
+    assert set(bundle["target_classes"]) == {"setosa", "versicolor", "virginica"}
+    assert np.isfinite(bundle["champion_test_metrics"]["macro_f1"])
+    scored = score_frame(bundle, frame.drop(columns=["species"]).head(12))
+    assert len(scored) == 12
+    assert scored["predicted_class"].isin(
+        {"setosa", "versicolor", "virginica"}
+    ).all()
+
+
+def test_public_diabetes_regression_benchmark_trains_and_scores():
+    from sklearn.datasets import load_diabetes
+
+    dataset = load_diabetes()
+    frame = pd.DataFrame(dataset.data, columns=dataset.feature_names)
+    frame["disease_progression"] = dataset.target
+
+    bundle = train_models(
+        frame,
+        "disease_progression",
+        None,
+        task_type="regression",
+        test_size=0.2,
+        rf_estimators=25,
+        random_state=37,
+    )
+
+    assert bundle["task_type"] == "regression"
+    assert np.isfinite(bundle["champion_test_metrics"]["rmse"])
+    scored = score_frame(
+        bundle, frame.drop(columns=["disease_progression"]).head(12)
+    )
+    assert len(scored) == 12
+    assert np.isfinite(scored["predicted_value"]).all()
