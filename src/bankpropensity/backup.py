@@ -247,7 +247,7 @@ def create_encrypted_backup(
 ) -> Path:
     """Create an encrypted, checksummed archive; optionally upload it to an S3 bucket."""
     key = derive_backup_key(encryption_secret)
-    root = instance.expanduser().resolve()
+    root = instance.expanduser()
     output_dir = output_dir.expanduser().resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
