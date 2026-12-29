@@ -466,10 +466,18 @@ def train_models(
     )
     if excluded_time_columns:
         X = X.drop(columns=excluded_time_columns)
-        numeric_columns = [column for column in numeric_columns if column not in excluded_time_columns]
-        categorical_columns = [column for column in categorical_columns if column not in excluded_time_columns]
-        boolean_columns = [column for column in boolean_columns if column not in excluded_time_columns]
-        date_columns = [column for column in date_columns if column not in excluded_time_columns]
+        numeric_columns = [
+            column for column in numeric_columns if column not in excluded_time_columns
+        ]
+        categorical_columns = [
+            column for column in categorical_columns if column not in excluded_time_columns
+        ]
+        boolean_columns = [
+            column for column in boolean_columns if column not in excluded_time_columns
+        ]
+        date_columns = [
+            column for column in date_columns if column not in excluded_time_columns
+        ]
     X_train, X_val, X_test = X.iloc[train_idx], X.iloc[validation_idx], X.iloc[test_idx]
     y_train, y_val, y_test = y.iloc[train_idx], y.iloc[validation_idx], y.iloc[test_idx]
     _report(15)
