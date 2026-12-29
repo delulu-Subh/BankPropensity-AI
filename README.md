@@ -37,8 +37,8 @@ BankPropensity AI works with **structured, tabular data** from many domains. Ban
 
 | Requirement | Current application behaviour |
 | --- | --- |
-| Accepted formats | CSV (\`.csv\`) and Excel Open XML (\`.xlsx\`) |
-| Not currently accepted | Legacy Excel (\`.xls\`), TSV, Parquet, JSON/NDJSON, and direct database imports |
+| Accepted formats | CSV (`.csv`) and Excel Open XML (`.xlsx`) |
+| Not currently accepted | Legacy Excel (`.xls`), TSV, Parquet, JSON/NDJSON, and direct database imports |
 | Header | A header row is required |
 | Column names | Must be non-empty and unique after trimming whitespace |
 | Maximum rows | 50,000 |
