@@ -357,7 +357,6 @@ def test_restore_rejects_symlinked_parent_without_creating_directories_through_i
 
 
 def test_restore_assigns_private_artifacts_to_runtime_uid_and_gid(tmp_path, monkeypatch):
-    import os
     import stat
 
     from bankpropensity import backup as backup_module
@@ -384,7 +383,8 @@ def test_restore_assigns_private_artifacts_to_runtime_uid_and_gid(tmp_path, monk
     )
 
     assert target.is_dir()
-    assert (target / "datasets" / "tenant" / "dataset.enc").read_bytes() == b"encrypted-data"
+    restored_artifact = target / "datasets" / "tenant" / "dataset.enc"
+    assert restored_artifact.read_bytes() == b"encrypted-data"
     staging_root = chown_calls[0][0]
     owned_paths = {path for path, uid, gid, follow in chown_calls}
     assert staging_root.name.startswith(".restore-target.restore-")
@@ -392,7 +392,10 @@ def test_restore_assigns_private_artifacts_to_runtime_uid_and_gid(tmp_path, monk
     assert staging_root / "datasets" in owned_paths
     assert staging_root / "datasets" / "tenant" in owned_paths
     assert staging_root / "datasets" / "tenant" / "dataset.enc" in owned_paths
-    assert all(uid == 10001 and gid == 10001 and not follow for _, uid, gid, follow in chown_calls)
+    assert all(
+        uid == 10001 and gid == 10001 and not follow
+        for _, uid, gid, follow in chown_calls
+    )
     assert stat.S_IMODE((target / "datasets").stat().st_mode) == 0o700
     assert stat.S_IMODE((target / "datasets" / "tenant").stat().st_mode) == 0o700
     assert stat.S_IMODE((target / "datasets" / "tenant" / "dataset.enc").stat().st_mode) == 0o600
