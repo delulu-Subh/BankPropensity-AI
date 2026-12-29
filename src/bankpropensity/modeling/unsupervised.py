@@ -20,7 +20,12 @@ from sklearn.metrics import silhouette_score
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
-from bankpropensity.data.column_detection import infer_date_columns, infer_identifier_columns
+from bankpropensity.data.column_detection import (
+    infer_boolean_columns,
+    infer_date_columns,
+    infer_identifier_columns,
+    infer_numeric_columns,
+)
 from bankpropensity.data.dates import date_value_to_epoch_days
 from bankpropensity.data.profiling import POST_OUTCOME_TERMS, profile_dataset
 from bankpropensity.modeling.preprocessing import normalize_input_features
@@ -94,8 +99,8 @@ def _feature_schema(
         if name in identifier_names or bool(column_profile.get("identifier_like")):
             excluded[name] = "identifier-like field"
             continue
-        if name in target_names or lowered in _OUTCOME_FIELD_NAMES:
-            excluded[name] = "potential outcome or target field"
+        if name in target_names:
+            excluded[name] = "selected target for the supported supervised task"
             continue
         if any(term in lowered for term in POST_OUTCOME_TERMS):
             excluded[name] = "post-outcome or campaign-interaction field"
@@ -111,11 +116,15 @@ def _feature_schema(
             if not bool(parsed.any()):
                 excluded[name] = "no interpretable date values"
                 continue
-        elif (
-            pd.api.types.is_numeric_dtype(series.dtype)
-            and not pd.api.types.is_bool_dtype(series.dtype)
-        ):
-            numeric = pd.to_numeric(series, errors="coerce").replace(
+        elif name in set(infer_numeric_columns(frame)) or pd.api.types.is_numeric_dtype(series.dtype):
+            numeric_source = (
+                series.astype("string")
+                .str.strip()
+                .str.replace(r"^[£$€₹]\s*", "", regex=True)
+                .str.replace(",", "", regex=False)
+                .str.replace("%", "", regex=False)
+            )
+            numeric = pd.to_numeric(numeric_source, errors="coerce").replace(
                 [np.inf, -np.inf], np.nan
             )
             if numeric.notna().sum() == 0:
@@ -138,19 +147,13 @@ def _feature_schema(
             "identifier-like, target, constant and unusable columns."
         )
 
-    boolean_columns = [
-        name
-        for name in selected
-        if pd.api.types.is_bool_dtype(frame[name].dtype)
-    ]
+    detected_boolean = set(infer_boolean_columns(frame[selected]))
+    detected_numeric = set(infer_numeric_columns(frame[selected]))
+    boolean_columns = [name for name in selected if name in detected_boolean]
     numeric_columns = [
         name
         for name in selected
-        if (
-            pd.api.types.is_numeric_dtype(frame[name].dtype)
-            or name in date_names
-            or name in boolean_columns
-        )
+        if name in detected_numeric or name in date_names or name in boolean_columns
     ]
     categorical_columns = [
         name
