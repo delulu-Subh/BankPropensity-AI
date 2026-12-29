@@ -1,0 +1,28 @@
+-- Permit target-free analysis jobs while retaining tenant/resource integrity.
+ALTER TABLE jobs
+    DROP CONSTRAINT IF EXISTS jobs_kind_check;
+
+ALTER TABLE jobs
+    ADD CONSTRAINT jobs_kind_check
+    CHECK (
+        kind IN (
+            'train',
+            'batch_score',
+            'report_pdf',
+            'metrics_xlsx',
+            'unsupervised_analysis'
+        )
+    );
+
+ALTER TABLE jobs
+    DROP CONSTRAINT IF EXISTS jobs_check;
+
+ALTER TABLE jobs
+    DROP CONSTRAINT IF EXISTS jobs_target_resource_check;
+
+ALTER TABLE jobs
+    ADD CONSTRAINT jobs_target_resource_check
+    CHECK (
+        (kind IN ('train', 'unsupervised_analysis') AND dataset_id IS NOT NULL)
+        OR (kind IN ('batch_score', 'report_pdf', 'metrics_xlsx') AND model_run_id IS NOT NULL)
+    );
