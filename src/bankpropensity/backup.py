@@ -404,6 +404,26 @@ def _extract_artifacts(archive_path: Path, destination: Path) -> None:
         raise BackupError("Backup archive does not contain an instance artifact directory.")
 
 
+def _validate_restore_target(target_instance: Path) -> Path:
+    """Validate a new restore path without creating or following parent symlinks."""
+    target = target_instance.expanduser().absolute()
+    if target.exists() or target.is_symlink():
+        raise BackupError("Restore target instance path must not already exist.")
+
+    current = Path(target.anchor)
+    for part in target.parts[1:-1]:
+        current = current / part
+        try:
+            mode = current.lstat().st_mode
+        except FileNotFoundError:
+            continue
+        if current.is_symlink():
+            raise BackupError("Restore target path cannot contain symlinked parent directories.")
+        if not current.is_dir():
+            raise BackupError("Restore target parent components must be directories.")
+    return target
+
+
 def _restore_artifacts_and_database(
     *,
     source_instance: Path,
@@ -411,16 +431,13 @@ def _restore_artifacts_and_database(
     restore_database: Callable[[], None],
 ) -> None:
     """Stage artifacts beside the target and publish only after the DB commits."""
-    target = target_instance.absolute()
-    if target.exists() or target.is_symlink():
-        raise BackupError("Restore target instance path must not already exist.")
-
-    current = Path(target.anchor)
-    for part in target.parts[1:-1]:
-        current = current / part
-        if current.is_symlink():
-            raise BackupError("Restore target path cannot contain symlinked parent directories.")
+    target = _validate_restore_target(target_instance)
+    # Validate again immediately before directory creation. The restore parent must
+    # be operator-controlled; this second check also catches a symlink introduced
+    # during archive verification.
+    target = _validate_restore_target(target)
     target.parent.mkdir(parents=True, exist_ok=True)
+    target = _validate_restore_target(target)
 
     staging = Path(
         tempfile.mkdtemp(prefix=f".{target.name}.restore-", dir=target.parent)
@@ -455,9 +472,7 @@ def restore_encrypted_backup(
 ) -> dict[str, Any]:
     """Verify/decrypt a backup and restore into a new instance directory and named DB."""
     key = derive_backup_key(encryption_secret)
-    target = target_instance.expanduser().absolute()
-    if target.exists() or target.is_symlink():
-        raise BackupError("Restore target instance path must not already exist.")
+    target = _validate_restore_target(target_instance)
     if not confirmed_database:
         raise BackupError("Pass the exact target database name to confirm the destructive restore.")
     _env, target_database = postgres_environment(dsn)
@@ -498,7 +513,8 @@ def restore_encrypted_backup(
 
         staging = workspace / "extracted"
         _extract_artifacts(extracted["artifacts.tar.gz"], staging)
-        target.parent.mkdir(parents=True, exist_ok=True)
+        # Do not create target parents here: parent validation and directory creation
+        # are centralized in _restore_artifacts_and_database.
         _restore_artifacts_and_database(
             source_instance=staging / "instance",
             target_instance=target,
