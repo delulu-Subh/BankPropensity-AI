@@ -144,6 +144,44 @@
 </section>
 {% endif %}
 
+{% set analysis_plan = metadata.profile.get('analysis_plan', {}) %}
+{% if analysis_plan.get('workflows') and can('train') %}
+<section class="panel">
+  <div class="panel-heading">
+    <div>
+      <p class="eyebrow">ANALYSIS ROUTER / 01</p>
+      <h2>Recommended analysis paths</h2>
+      <p class="panel-subtitle">The planner uses schema, target, date, and feature-quality evidence to suggest suitable workflows. It does not queue jobs or silently choose a business objective.</p>
+    </div>
+    {% if analysis_plan.get('recommended_workflow') %}
+      <span class="pill status-succeeded">Best-supported starting point</span>
+    {% else %}
+      <span class="pill">Manual review required</span>
+    {% endif %}
+  </div>
+  {% if analysis_plan.get('recommended_workflow') %}
+    <p class="notice compact-notice">Recommended starting point: <b>{{ analysis_plan.recommended_workflow|replace('_', ' ')|title }}</b>. Review the evidence and confirm the objective before running it.</p>
+  {% endif %}
+  <ul class="warning-list">
+    {% for workflow in analysis_plan.get('workflows', []) %}
+      <li>
+        <b>{{ workflow.title }}</b>
+        <span class="pill {% if workflow.status == 'recommended' %}status-succeeded{% endif %}">{{ workflow.status|replace('_', ' ')|title }}</span>
+        <p>{{ workflow.reason }}</p>
+        {% if workflow.key == 'supervised' %}
+          <a href="#supervised-analysis">Review supervised setup</a>
+        {% elif workflow.key == 'clustering' or workflow.key == 'anomaly' %}
+          <a href="#unsupervised-analysis">Review segmentation and anomaly options</a>
+        {% elif workflow.key == 'forecast' %}
+          <a href="#forecast-analysis">Review forecasting setup</a>
+        {% endif %}
+      </li>
+    {% endfor %}
+  </ul>
+  <p class="footnote">Recommendations are heuristic. The selected workflow performs its own validation and may reject insufficient history, unusable features, ambiguous dates, or other unsupported data conditions.</p>
+</section>
+{% endif %}
+
 <section class="panel">
   <div class="panel-heading"><div><p class="eyebrow">DATA QUALITY</p><h2>Review flags</h2></div><span class="pill">{{ metadata.profile.warnings|length }} notes</span></div>
   <ul class="warning-list">{% for warning in metadata.profile.warnings %}<li>{{ warning }}</li>{% endfor %}</ul>
@@ -218,7 +256,7 @@
 <section class="panel">
   <div class="panel-heading">
     <div>
-      <p class="eyebrow">UNSUPERVISED INTELLIGENCE / 03</p>
+      <p class="eyebrow" id="unsupervised-analysis">UNSUPERVISED INTELLIGENCE / 03</p>
       <h2>Discover customer segments and anomalies</h2>
       <p class="panel-subtitle">No target column is required. The engine excludes detected sensitive, identifier-like and outcome fields, then builds an XLSX report with segment or anomaly labels for every record.</p>
     </div>
@@ -261,7 +299,7 @@
 <section class="panel">
   <div class="panel-heading">
     <div>
-      <p class="eyebrow">TIME-SERIES INTELLIGENCE / 04</p>
+      <p class="eyebrow" id="forecast-analysis">TIME-SERIES INTELLIGENCE / 04</p>
       <h2>Forecast a metric over time</h2>
       <p class="panel-subtitle">Select a date field and numeric measure. The worker aggregates the series, compares chronological baselines and autoregression with expanding-window backtests, then forecasts the next periods.</p>
     </div>
@@ -330,7 +368,7 @@
 <section class="panel">
   <div class="panel-heading">
     <div>
-      <p class="eyebrow">MODEL LABORATORY / 05</p>
+      <p class="eyebrow" id="supervised-analysis">MODEL LABORATORY / 05</p>
       <h2>Train and compare models (async job)</h2>
       <p class="panel-subtitle">Select a binary outcome, a multi-class label, or a numeric value to predict. Training runs in a background worker and uses metrics specific to that task.</p>
     </div>
