@@ -199,7 +199,7 @@ def test_upload_automatically_detects_and_queues_time_series_forecasts(tmp_path)
         revenue = 1200 + (index * 17) % 230 + index * 3
         region = ("north", "south", "west")[index % 3]
         rows.append(f"{date_value},{revenue},{region}")
-    upload_bytes = BytesIO("\\n".join(rows).encode("utf-8"))
+    upload_bytes = BytesIO("\n".join(rows).encode("utf-8"))
 
     uploaded = client.post(
         "/datasets/upload",
