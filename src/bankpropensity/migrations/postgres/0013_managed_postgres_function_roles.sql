@@ -34,7 +34,7 @@ GRANT USAGE ON SCHEMA public TO bankpropensity_definer;
 GRANT SELECT ON users TO bankpropensity_definer;
 GRANT SELECT, UPDATE ON jobs, job_outbox TO bankpropensity_definer;
 GRANT SELECT, DELETE ON idempotency_keys TO bankpropensity_definer;
-GRANT SELECT (id, source_ip) ON audit_events TO bankpropensity_definer;
+GRANT SELECT (id, source_ip, source_ip_hash) ON audit_events TO bankpropensity_definer;
 GRANT UPDATE (source_ip, source_ip_hash) ON audit_events TO bankpropensity_definer;
 REVOKE SELECT ON organizations, memberships FROM bankpropensity_definer;
 
@@ -136,7 +136,7 @@ GRANT UPDATE (last_login_at, session_version) ON users TO bankpropensity_web_run
 GRANT EXECUTE ON FUNCTION lookup_user_for_login(citext) TO bankpropensity_web_runtime;
 
 -- The worker can perform queue maintenance only through these SECURITY DEFINER
--- functions. The function owner has table-specific RLS policies, not BYPASSRLS.
+-- functions. The function owner has table-specific RLS policies and no global RLS bypass.
 REVOKE ALL ON FUNCTION claim_next_queued_job(text)
     FROM PUBLIC, bankpropensity_runtime, bankpropensity_web_runtime;
 REVOKE ALL ON FUNCTION reclaim_stale_jobs(integer)
