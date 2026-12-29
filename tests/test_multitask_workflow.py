@@ -295,3 +295,22 @@ def test_regression_training_coerces_numeric_text_and_omits_invalid_targets():
         == 355
     )
     assert np.isfinite(bundle["champion_test_metrics"]["mae"])
+
+
+def test_multiclass_training_excludes_secondary_binary_outcomes_by_default():
+    frame = make_multiclass_frame()
+    frame["churn"] = np.where(np.arange(len(frame)) % 3 == 0, "yes", "no")
+
+    bundle = train_models(
+        frame,
+        "risk_grade",
+        None,
+        task_type="multiclass_classification",
+        test_size=0.2,
+        rf_estimators=25,
+        random_state=17,
+    )
+
+    assert "churn" not in bundle["input_columns"]
+    assert "churn" in bundle["excluded_secondary_outcome_columns"]
+    assert "risk_grade_copy" in bundle["excluded_target_proxy_columns"]
