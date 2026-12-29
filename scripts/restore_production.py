@@ -5,9 +5,12 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+import tempfile
 from pathlib import Path
 
+from bankpropensity.artifacts import is_placeholder_secret
 from bankpropensity.backup import BackupError, restore_encrypted_backup
+from bankpropensity.storage import S3Storage, create_storage
 
 
 def main() -> int:
@@ -45,6 +48,39 @@ def main() -> int:
     if not secret:
         parser.error("Set BANKPROPENSITY_BACKUP_ENCRYPTION_KEY from your secret manager.")
 
+    storage_backend = os.environ.get(
+        "BANKPROPENSITY_STORAGE_BACKEND", "filesystem"
+    ).strip().lower()
+    storage_key = os.environ.get("BANKPROPENSITY_STORAGE_ENCRYPTION_KEY", "")
+    if storage_backend == "s3":
+        if len(storage_key) < 32 or is_placeholder_secret(storage_key):
+            parser.error(
+                "S3 restore requires BANKPROPENSITY_STORAGE_ENCRYPTION_KEY."
+            )
+        # Check the destination prefix before restoring PostgreSQL. An existing
+        # object set is never overwritten by an operator restore.
+        try:
+            with tempfile.TemporaryDirectory(
+                prefix="bankpropensity-s3-restore-preflight-"
+            ) as temporary:
+                preflight_store = create_storage(
+                    Path(temporary) / "cache",
+                    signing_key=os.environ.get("BANKPROPENSITY_ARTIFACT_SIGNING_KEY"),
+                    encryption_key=storage_key,
+                )
+                if not isinstance(preflight_store, S3Storage):
+                    raise BackupError("S3 restore backend initialization failed.")
+                preflight_store.require_empty_prefix()
+        except Exception as exc:
+            print(
+                "S3 restore preflight failed before database changes: "
+                f"{exc.__class__.__name__}: {exc}",
+                file=sys.stderr,
+            )
+            return 1
+    elif storage_backend != "filesystem":
+        parser.error("BANKPROPENSITY_STORAGE_BACKEND must be filesystem or s3.")
+
     try:
         manifest = restore_encrypted_backup(
             backup_file=args.backup_file,
@@ -59,10 +95,35 @@ def main() -> int:
         print(f"Restore failed: {exc}", file=sys.stderr)
         return 1
 
+    imported_s3_files = None
+    if storage_backend == "s3":
+        try:
+            object_store = create_storage(
+                args.target_instance,
+                signing_key=os.environ.get("BANKPROPENSITY_ARTIFACT_SIGNING_KEY"),
+                encryption_key=storage_key,
+            )
+            if not isinstance(object_store, S3Storage):
+                raise BackupError("S3 restore backend initialization failed.")
+            imported_s3_files = object_store.import_backup_snapshot(
+                args.target_instance
+            )
+        except Exception as exc:
+            print(
+                "PostgreSQL and local artifact restore completed, but S3 publication "
+                "failed. Keep services stopped; local restored files were preserved. "
+                "Retry with scripts/publish_s3_restore_snapshot.py. Failure type: "
+                f"{exc.__class__.__name__}.",
+                file=sys.stderr,
+            )
+            return 1
+
     print(f"Restored backup ID: {manifest['backup_id']}")
     print(f"Restored database: {manifest['database_name']}")
     print(f"Restored artifact files: {manifest['instance_file_count']}")
     print(f"Restored artifact path: {args.target_instance}")
+    if imported_s3_files is not None:
+        print(f"Objects imported into the S3 artifact prefix: {imported_s3_files}")
     print(
         "Keep web and worker stopped until runtime roles and application keys are verified."
     )
