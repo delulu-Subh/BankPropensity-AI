@@ -169,8 +169,6 @@ def _run_pg_dump(dsn: str, output: Path) -> str:
     command = [
         binary,
         "--format=custom",
-        "--no-owner",
-        "--no-acl",
         "--no-password",
         "--file",
         str(output),
