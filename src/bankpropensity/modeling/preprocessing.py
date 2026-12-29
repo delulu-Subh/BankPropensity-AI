@@ -11,6 +11,8 @@ from sklearn.impute import SimpleImputer
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
+from bankpropensity.data.dates import date_value_to_epoch_days, epoch_days_to_iso
+
 
 def build_preprocessor(frame: pd.DataFrame) -> tuple[ColumnTransformer, list[str], list[str]]:
     numeric = frame.select_dtypes(include=[np.number, "bool"]).columns.astype(str).tolist()
@@ -74,102 +76,21 @@ def _coerce_bool_to_float(value: Any) -> float:
 
 
 def _date_to_days(series: pd.Series) -> pd.Series:
-    """Convert textual dates, Excel serials, and mixed-unit Unix timestamps to UTC epoch days.
+    """Convert dates and supported timestamp representations to UTC epoch days.
 
-    Timestamp units are detected per value so a column containing seconds and
-    milliseconds does not silently interpret one unit as the other. Ambiguous small
-    numbers outside the Excel serial range are treated as missing.
+    Values are parsed independently with Python datetime rather than assigned to a
+    Pandas datetime64[ns] array, so one old or malformed date cannot overflow the
+    nanosecond timestamp range or abort the entire training job.
     """
-    values = series.copy()
-    parsed = pd.Series(pd.NaT, index=series.index, dtype="datetime64[ns, UTC]")
-
-    def _from_epoch(raw: pd.Series) -> pd.Series | None:
-        numeric = pd.to_numeric(raw, errors="coerce")
-        magnitude = numeric.abs()
-        parsed_numeric = pd.Series(
-            pd.NaT, index=raw.index, dtype="datetime64[ns, UTC]"
-        )
-        masks = [
-            (magnitude >= 1e17, "ns"),
-            ((magnitude >= 1e14) & (magnitude < 1e17), "us"),
-            ((magnitude >= 1e11) & (magnitude < 1e14), "ms"),
-            ((magnitude >= 1e8) & (magnitude < 1e11), "s"),
-        ]
-        recognized = False
-        for mask, unit in masks:
-            if bool(mask.any()):
-                parsed_numeric.loc[mask] = pd.to_datetime(
-                    numeric.loc[mask], unit=unit, errors="coerce", utc=True
-                )
-                recognized = True
-        excel_mask = (numeric >= 20_000) & (numeric <= 80_000)
-        if bool(excel_mask.any()):
-            parsed_numeric.loc[excel_mask] = pd.to_datetime(
-                numeric.loc[excel_mask],
-                unit="D",
-                origin="1899-12-30",
-                errors="coerce",
-                utc=True,
-            )
-            recognized = True
-        return parsed_numeric if recognized else None
-
-    if pd.api.types.is_numeric_dtype(values.dtype):
-        numeric = pd.to_numeric(values, errors="coerce")
-        if pd.api.types.is_integer_dtype(values.dtype) or (
-            numeric.dropna().map(lambda value: float(value).is_integer()).all()
-            and not numeric.dropna().empty
-        ):
-            as_text = numeric.round().astype("Int64").astype("string")
-            ymd_mask = as_text.str.fullmatch(r"\d{8}", na=False)
-            if bool(ymd_mask.any()):
-                parsed.loc[ymd_mask] = pd.to_datetime(
-                    as_text.loc[ymd_mask], format="%Y%m%d", errors="coerce", utc=True
-                )
-            remaining = ~ymd_mask
-            if bool(remaining.any()):
-                epoch = _from_epoch(numeric.loc[remaining])
-                if epoch is not None:
-                    parsed.loc[remaining] = epoch
-        else:
-            epoch = _from_epoch(numeric)
-            if epoch is not None:
-                parsed = epoch
-    else:
-        text = values.astype("string").str.strip()
-        text = text.mask(text == "", pd.NA)
-        ymd_mask = text.str.fullmatch(r"\d{8}", na=False)
-        if bool(ymd_mask.any()):
-            parsed.loc[ymd_mask] = pd.to_datetime(
-                text.loc[ymd_mask], format="%Y%m%d", errors="coerce", utc=True
-            )
-
-        remaining = text.notna() & ~ymd_mask
-        if bool(remaining.any()):
-            remaining_values = text.loc[remaining]
-            numeric_values = pd.to_numeric(remaining_values, errors="coerce")
-            epoch = _from_epoch(numeric_values)
-            if epoch is not None:
-                parsed.loc[remaining] = epoch
-                textual_mask = numeric_values.isna()
-                if bool(textual_mask.any()):
-                    parsed.loc[textual_mask.index[textual_mask]] = pd.to_datetime(
-                        remaining_values.loc[textual_mask],
-                        format="mixed",
-                        errors="coerce",
-                        utc=True,
-                    )
-            else:
-                parsed.loc[remaining] = pd.to_datetime(
-                    remaining_values, format="mixed", errors="coerce", utc=True
-                )
-
-    nanoseconds = parsed.astype("int64").to_numpy(dtype=np.float64)
-    missing = parsed.isna().to_numpy()
-    nanoseconds[missing] = np.nan
-    return pd.Series(
-        nanoseconds / 86_400_000_000_000.0, index=series.index, dtype=float
-    )
+    values = np.full(len(series), np.nan, dtype=float)
+    for position, value in enumerate(series.array):
+        try:
+            if pd.isna(value):
+                continue
+        except (TypeError, ValueError):
+            continue
+        values[position] = date_value_to_epoch_days(value)
+    return pd.Series(values, index=series.index, dtype=float)
 
 
 def _canonicalize_category(value: Any) -> Any:
@@ -223,9 +144,7 @@ def reference_values(
         if pd.api.types.is_numeric_dtype(series):
             value = series.median()
             if str(column) in date_set and pd.notna(value):
-                value = pd.to_datetime(float(value), unit="D", origin="unix", utc=True).strftime(
-                    "%Y-%m-%d"
-                )
+                value = epoch_days_to_iso(float(value))
         else:
             modes = series.mode(dropna=True)
             value = modes.iloc[0] if not modes.empty else None
