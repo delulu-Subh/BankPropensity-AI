@@ -475,7 +475,7 @@ def test_training_keeps_bank_campaign_month_as_categorical():
         frame,
         "subscribed",
         "yes",
-        scratch_epochs=100,
+        scratch_epochs=200,
         rf_estimators=10,
     )
 
