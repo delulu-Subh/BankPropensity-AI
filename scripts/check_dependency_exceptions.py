@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+# isort: skip_file
+
 import ast
 import pathlib
 import sys
@@ -107,7 +109,7 @@ def _source_uses_pillow_imagemath(source: str, filename: str = "<source>") -> bo
     return False
 
 
-def _uses_pillow_imagemath(path: Path) -> bool:
+def _uses_pillow_imagemath(path: pathlib.Path) -> bool:
     """Detect direct or dynamic Pillow imports/references in application source."""
     return _source_uses_pillow_imagemath(
         path.read_text(encoding="utf-8"), filename=str(path)
