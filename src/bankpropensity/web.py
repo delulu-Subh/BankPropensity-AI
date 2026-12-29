@@ -1047,6 +1047,12 @@ def train_dataset(dataset_id: str):
     confirm_alt = request.form.get("confirm_alternative_target") == "yes"
     idempotency_key = request.form.get("idempotency_key") or request.headers.get("Idempotency-Key")
     exclude_columns = [c.strip() for c in request.form.getlist("exclude_columns") if c.strip()]
+    feature_selection_submitted = request.form.get("include_columns_present") == "yes"
+    include_columns = (
+        [c.strip() for c in request.form.getlist("include_columns") if c.strip()]
+        if feature_selection_submitted
+        else None
+    )
     automl_assessment = profile.get("automl") or {}
     selected_target_assessment = next(
         (
@@ -1090,6 +1096,7 @@ def train_dataset(dataset_id: str):
         "false_negative_cost": false_negative_cost_raw,
         "subgroup_column": subgroup_column or "",
         "confirm_alternative_target": confirm_alt,
+        "include_columns": include_columns,
     }
 
     try:
@@ -1160,6 +1167,21 @@ def train_dataset(dataset_id: str):
     profile_by_name = {
         str(item.get("name")): item for item in profile_columns if isinstance(item, dict)
     }
+    if include_columns is not None:
+        unknown_features = set(include_columns) - set(profile_by_name)
+        if unknown_features:
+            flash(
+                "Some selected features are not present in the uploaded dataset.",
+                "error",
+            )
+            return _render_dataset_detail(
+                dataset_row, form_values=form_values, status_code=400
+            )
+        if not (set(include_columns) - {target_column}):
+            flash("Select at least one predictor feature in addition to the target.", "error")
+            return _render_dataset_detail(
+                dataset_row, form_values=form_values, status_code=400
+            )
     if split_strategy == "time" and (
         not time_column or time_column not in set(profile.get("date_columns") or [])
     ):
@@ -1198,6 +1220,7 @@ def train_dataset(dataset_id: str):
                 "scratch_epochs": epochs,
                 "rf_estimators": rf_estimators,
                 "exclude_columns": exclude_columns,
+                "include_columns": include_columns,
                 "split_strategy": split_strategy,
                 "time_column": time_column,
                 "group_column": group_column,
