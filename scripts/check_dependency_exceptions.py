@@ -39,26 +39,57 @@ def _allowed_upload_extensions(source: str) -> set[str]:
     raise ValueError("Could not verify the literal ALLOWED_EXTENSIONS declaration.")
 
 
-def _uses_pillow_imagemath(path: Path) -> bool:
-    """Detect direct imports or references to Pillow's vulnerable ImageMath API."""
-    source = path.read_text(encoding="utf-8")
-    tree = ast.parse(source, filename=str(path))
+def _source_uses_pillow_imagemath(source: str, filename: str = "<source>") -> bool:
+    """Fail closed on direct or dynamic Pillow imports and ImageMath references."""
+    tree = ast.parse(source, filename=filename)
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom):
-            if node.module == "PIL" and any(
-                alias.name == "ImageMath" for alias in node.names
+            if node.module == "PIL" or (
+                node.module is not None and node.module.startswith("PIL.")
             ):
                 return True
-            if node.module == "PIL.ImageMath":
+            if any(alias.name == "ImageMath" for alias in node.names):
                 return True
         elif isinstance(node, ast.Import):
-            if any(alias.name == "PIL.ImageMath" for alias in node.names):
+            if any(
+                alias.name == "PIL" or alias.name.startswith("PIL.")
+                for alias in node.names
+            ):
                 return True
         elif isinstance(node, ast.Name) and node.id == "ImageMath":
             return True
         elif isinstance(node, ast.Attribute) and node.attr == "ImageMath":
             return True
+        elif isinstance(node, ast.Call):
+            function_name = (
+                node.func.id
+                if isinstance(node.func, ast.Name)
+                else node.func.attr
+                if isinstance(node.func, ast.Attribute)
+                else ""
+            )
+            if function_name in {"__import__", "import_module"}:
+                for argument in node.args[:1]:
+                    if isinstance(argument, ast.Constant) and isinstance(
+                        argument.value, str
+                    ):
+                        if argument.value == "PIL" or argument.value.startswith("PIL."):
+                            return True
+            if (
+                function_name == "getattr"
+                and len(node.args) >= 2
+                and isinstance(node.args[1], ast.Constant)
+                and node.args[1].value == "ImageMath"
+            ):
+                return True
     return False
+
+
+def _uses_pillow_imagemath(path: Path) -> bool:
+    """Detect direct or dynamic Pillow imports/references in application source."""
+    return _source_uses_pillow_imagemath(
+        path.read_text(encoding="utf-8"), filename=str(path)
+    )
 
 
 def main() -> int:
