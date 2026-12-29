@@ -576,6 +576,17 @@ def _execute_job_inner(
             artifact_sha = manifest["sha256"] if manifest else None
             try:
                 with db.transaction(org_id=org_id, user_id=requested_by, immediate=True) as s:
+                    owned = _owned_job_row(
+                        s,
+                        db,
+                        organization_id=org_id,
+                        job_id=job_id,
+                        worker_id=worker_id,
+                    )
+                    if owned is None:
+                        raise JobLeaseLostError("This worker no longer owns the job lease.")
+                    if owned.get("cancel_requested"):
+                        raise JobCancelledError("Job cancellation was requested by the user.")
                     s.execute(
                         "INSERT INTO model_runs "
                         "(id, organization_id, dataset_id, created_by, "
@@ -612,6 +623,14 @@ def _execute_job_inner(
                             "champion_name": bundle["champion_name"],
                         },
                     )
+                    linked = s.execute(
+                        "UPDATE jobs SET model_run_id = ?, heartbeat_at = ? "
+                        "WHERE organization_id = ? AND id = ? "
+                        "AND worker_id = ? AND status = 'running'",
+                        (run_id, utcnow_iso(), org_id, job_id, worker_id),
+                    )
+                    if linked.rowcount != 1:
+                        raise JobLeaseLostError("This worker no longer owns the job lease.")
             except Exception:
                 # A lost connection may obscure whether COMMIT reached PostgreSQL.
                 # Remove files only after a successful query proves no DB row exists.
@@ -635,11 +654,6 @@ def _execute_job_inner(
                 "target_rows_used": bundle.get("target_rows_used", bundle["row_count"]),
                 "target_rows_dropped": bundle.get("target_rows_dropped", 0),
             }
-            with db.transaction(org_id=org_id, immediate=True) as s:
-                s.execute(
-                    "UPDATE jobs SET model_run_id = ? WHERE organization_id = ? AND id = ?",
-                    (run_id, org_id, job_id),
-                )
             metrics.observe(
                 "bankpropensity_training_duration_seconds", time.perf_counter() - started
             )
