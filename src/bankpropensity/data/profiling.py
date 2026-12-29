@@ -545,7 +545,7 @@ def _build_dataset_insights(
                         "for numeric analysis without rewriting the upload."
                     ),
                     (
-                        "Confirm thousands separators, decimal conventions and units before interpreting "
+                        "Confirm separators, decimal conventions, and units before interpreting "
                         "the field as a business measure."
                     ),
                     [f"Numeric-looking sample: {numeric_share:.1f}%"],
