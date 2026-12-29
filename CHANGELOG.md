@@ -1,15 +1,16 @@
 # Changelog
 
-## 2.3.24 — 2026-12-29 · Chronological time-series forecasting
+## 2.3.25 — 2026-12-29 · Faster statistical and business-oriented dataset intelligence
 
-- Add daily, weekly, and monthly time-series aggregation using sum, mean, or last-value period semantics.
-- Compare last-value and Ridge autoregressive forecasts with a seasonal-naive baseline when sufficient history exists.
-- Use three expanding-window chronological backtests; do not shuffle time-series observations.
-- Reject long and edge gaps; interpolate only up to two missing interior periods and report each interpolated period.
-- Export an XLSX workbook with historical series, fold-level backtests, method comparison, future forecasts, and empirical residual-based ranges.
-- Run forecasting through the tenant-scoped worker queue with idempotency, progress, audit, and tenant-owned downloads.
-- Add unit and authenticated workflow tests for dates, aggregation, gaps, monthly/daily frequencies, backtesting, workbook content, idempotency, and tenant isolation.
-- Document the limitations of empirical forecast ranges; they are not guaranteed prediction intervals.
+- Expand upload-time profiling with numeric percentiles, robust IQR outlier share, skewness, coefficient of variation, zero and negative value rates.
+- Add categorical concentration, normalized entropy, rare-category tail and numeric-as-text diagnostics without persisting category labels.
+- Add safe date coverage, unique date, duplicate timestamp and row-order summaries.
+- Add bounded numeric association and low-cardinality segment comparisons using a fixed-seed sample capped at 5,000 rows; row counts, missingness and core quality checks continue to use the full dataset.
+- Generate structured findings with category, severity, supporting evidence and recommended review steps; render them in the dataset detail page.
+- Suppress sensitive and identifier aggregates and clarify that findings are descriptive associations, not causal claims or predictions.
+- Add regression tests for statistical findings, business metric checks, time coverage, privacy, deterministic sampling and low-variance edge cases.
+
+## 2.3.24 — 2026-12-29 · Chronological time-series forecasting
 
 ## 2.3.23 — 2026-12-29 · Target-free customer segmentation and anomaly detection
 
