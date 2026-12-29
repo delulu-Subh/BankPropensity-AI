@@ -1,0 +1,191 @@
+"""Model registry lifecycle, isolation, and immutable audit-history tests."""
+
+from __future__ import annotations
+
+import pytest
+
+from bankpropensity.auth import create_organization, provision_user
+from bankpropensity.model_registry import ModelRegistryError, registry_snapshot, transition_model_registry
+from bankpropensity.web import create_app
+
+
+def _app(tmp_path):
+    app = create_app(
+        {
+            "TESTING": True,
+            "CSRF_ENABLED": False,
+            "SECRET_KEY": "registry-test-secret-key-at-least-32-characters",
+            "ARTIFACT_SIGNING_KEY": "registry-test-signing-key-at-least-32-characters",
+            "DATA_ROOT": tmp_path,
+            "DATABASE_URL": f"sqlite:///{(tmp_path / 'registry.db').as_posix()}",
+        }
+    )
+    db = app.extensions["db"]
+    org = create_organization(db, name="Registry Org", slug="registry-org")
+    user = provision_user(
+        db,
+        organization_id=org["id"],
+        email="registry-owner@example.test",
+        password="RegistryOwner!12345",
+        display_name="Registry Owner",
+        role="owner",
+    )
+    return app, org, user
+
+
+def _seed_successful_model(db, org_id, user_id, run_id, dataset_id, *, target="outcome"):
+    from bankpropensity.db import utcnow_iso
+
+    now = utcnow_iso()
+    with db.transaction(org_id=org_id, user_id=user_id, immediate=True) as session:
+        session.execute(
+            "INSERT INTO datasets "
+            "(id, organization_id, created_by, filename, extension, object_key, metadata, "
+            "metadata_schema_version, row_count, column_count, size_bytes, sha256, status, created_at) "
+            "VALUES (?, ?, ?, ?, '.csv', ?, '{}', 2, 100, 3, 4096, ?, 'ready', ?)",
+            (
+                dataset_id, org_id, user_id, f"{dataset_id}.csv",
+                f"org/{org_id}/datasets/{dataset_id}.csv", "a" * 64, now,
+            ),
+        )
+        session.execute(
+            "INSERT INTO model_runs "
+            "(id, organization_id, dataset_id, created_by, champion_name, target_column, "
+            "positive_label, object_key, artifact_sha256, metadata, metadata_schema_version, "
+            "status, created_at, completed_at) "
+            "VALUES (?, ?, ?, ?, 'Logistic Regression', ?, 'yes', ?, ?, ?, 2, 'succeeded', ?, ?)",
+            (
+                run_id, org_id, dataset_id, user_id, target,
+                f"org/{org_id}/models/{run_id}.joblib", "b" * 64,
+                '{"task_type":"binary_classification"}', now, now,
+            ),
+        )
+
+
+def test_registry_requires_approval_and_supports_promotion_and_rollback(tmp_path):
+    app, org, user = _app(tmp_path)
+    db = app.extensions["db"]
+    run_a = "a" * 32
+    run_b = "b" * 32
+    dataset_id = "c" * 32
+    _seed_successful_model(db, org["id"], user["id"], run_a, dataset_id)
+    _seed_successful_model(db, org["id"], user["id"], run_b, dataset_id)
+
+    registered_a = transition_model_registry(
+        db,
+        organization_id=org["id"],
+        actor_user_id=user["id"],
+        model_run_id=run_a,
+        action="register",
+        note="Initial candidate registration",
+    )
+    assert registered_a["entry"]["lifecycle_state"] == "registered"
+    assert registered_a["entry"]["version"] == 1
+
+    with pytest.raises(ModelRegistryError, match="Only an approved"):
+        transition_model_registry(
+            db,
+            organization_id=org["id"],
+            actor_user_id=user["id"],
+            model_run_id=run_a,
+            action="promote",
+            note="Attempted early promotion",
+        )
+
+    approved_a = transition_model_registry(
+        db,
+        organization_id=org["id"],
+        actor_user_id=user["id"],
+        model_run_id=run_a,
+        action="approve",
+        note="Reviewed metrics and limitations",
+    )
+    assert approved_a["entry"]["lifecycle_state"] == "approved"
+
+    production_a = transition_model_registry(
+        db,
+        organization_id=org["id"],
+        actor_user_id=user["id"],
+        model_run_id=run_a,
+        action="promote",
+        note="Approved for limited production use",
+    )
+    assert production_a["entry"]["lifecycle_state"] == "production"
+
+    transition_model_registry(
+        db,
+        organization_id=org["id"],
+        actor_user_id=user["id"],
+        model_run_id=run_b,
+        action="register",
+        note="Register challenger candidate",
+    )
+    transition_model_registry(
+        db,
+        organization_id=org["id"],
+        actor_user_id=user["id"],
+        model_run_id=run_b,
+        action="approve",
+        note="Reviewed challenger validation evidence",
+    )
+    promoted_b = transition_model_registry(
+        db,
+        organization_id=org["id"],
+        actor_user_id=user["id"],
+        model_run_id=run_b,
+        action="promote",
+        note="Promote challenger after approval",
+    )
+    assert promoted_b["entry"]["lifecycle_state"] == "production"
+    assert next(v for v in promoted_b["versions"] if v["model_run_id"] == run_a)["lifecycle_state"] == "approved"
+
+    rolled_back = transition_model_registry(
+        db,
+        organization_id=org["id"],
+        actor_user_id=user["id"],
+        model_run_id=run_b,
+        action="rollback",
+        target_model_run_id=run_a,
+        note="Rollback after verified operational regression",
+    )
+    assert rolled_back["entry"]["model_run_id"] == run_a
+    assert rolled_back["entry"]["lifecycle_state"] == "production"
+    assert any(event["action"] == "rollback" for event in rolled_back["events"])
+    assert len(rolled_back["events"]) >= 7
+
+
+def test_registry_is_tenant_scoped_and_events_are_append_only(tmp_path):
+    app, org_a, user_a = _app(tmp_path)
+    db = app.extensions["db"]
+    org_b = create_organization(db, name="Other Registry Org", slug="other-registry-org")
+    user_b = provision_user(
+        db,
+        organization_id=org_b["id"],
+        email="other-owner@example.test",
+        password="OtherRegistryOwner!123",
+        display_name="Other Owner",
+        role="owner",
+    )
+    run_id = "d" * 32
+    _seed_successful_model(db, org_a["id"], user_a["id"], run_id, "e" * 32)
+
+    state_a = transition_model_registry(
+        db,
+        organization_id=org_a["id"],
+        actor_user_id=user_a["id"],
+        model_run_id=run_id,
+        action="register",
+        note="Tenant A registration note",
+    )
+    assert state_a["entry"] is not None
+    assert registry_snapshot(
+        db, organization_id=org_b["id"], model_run_id=run_id
+    ) == {"entry": None, "versions": [], "events": []}
+
+    event_id = state_a["events"][0]["id"]
+    with pytest.raises(Exception, match="append-only"):
+        with db.transaction(org_id=org_a["id"], user_id=user_a["id"], immediate=True) as session:
+            session.execute(
+                "UPDATE model_registry_events SET note = ? WHERE organization_id = ? AND id = ?",
+                ("tampered audit note", org_a["id"], event_id),
+            )
