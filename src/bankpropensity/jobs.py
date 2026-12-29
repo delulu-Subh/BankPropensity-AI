@@ -56,6 +56,7 @@ def enqueue_job(
     model_run_id: str | None = None,
     idempotency_key: str | None = None,
     fingerprint_payload: dict[str, Any] | None = None,
+    idempotency_ttl_hours: int | None = None,
     request_id: str | None = None,
     source_ip: str | None = None,
 ) -> dict[str, Any]:
@@ -79,9 +80,21 @@ def enqueue_job(
             "payload": payload if fingerprint_payload is None else fingerprint_payload,
         }
     )
+    ttl_hours = (
+        IDEMPOTENCY_TTL_HOURS
+        if idempotency_ttl_hours is None
+        else idempotency_ttl_hours
+    )
+    if (
+        isinstance(ttl_hours, bool)
+        or not isinstance(ttl_hours, int)
+        or not 1 <= ttl_hours <= 24 * 365 * 10
+    ):
+        raise ValueError("Idempotency retention must be between 1 hour and 10 years.")
+
     now = datetime.now(timezone.utc)
     now_iso = now.isoformat()
-    expires_iso = (now + timedelta(hours=IDEMPOTENCY_TTL_HOURS)).isoformat()
+    expires_iso = (now + timedelta(hours=ttl_hours)).isoformat()
 
     with db.transaction(org_id=organization_id, user_id=requested_by, immediate=True) as s:
         if clean_key:
