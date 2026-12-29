@@ -9,6 +9,7 @@ import os
 import secrets
 import time
 from datetime import datetime, timedelta, timezone
+import math
 from io import BytesIO
 from pathlib import Path
 from typing import Any
@@ -62,6 +63,7 @@ from bankpropensity.data.io import (
     validate_and_sanitize_filename,
 )
 from bankpropensity.data.profiling import profile_dataset
+from bankpropensity.data.dates import date_value_to_epoch_days
 from bankpropensity.data.request_validation import parse_prediction_record
 from bankpropensity.db import (
     Database,
@@ -764,6 +766,338 @@ def list_datasets_page():
 @limiter.limit("10 per hour", methods=["POST"])
 @limiter.limit("30 per hour", methods=["POST"], key_func=_client_ip_rate_limit_key)
 @limiter.limit("150 per day", methods=["POST"], key_func=_service_rate_limit_key)
+
+def _automatic_binary_positive_label(candidate: dict[str, Any]) -> str | None:
+    """Choose a positive label only when its meaning is recognisable from the label itself."""
+    classes = [str(value) for value in candidate.get("classes") or []]
+    normalized = {value.strip().casefold(): value for value in classes}
+    positive_tokens = (
+        "yes", "true", "1", "positive", "success", "successful", "converted",
+        "conversion", "accepted", "purchased", "passed", "completed", "graduated",
+        "approved", "defaulted", "churned", "fraud", "survived", "active",
+    )
+    for token in positive_tokens:
+        if token in normalized:
+            return normalized[token]
+    return None
+
+
+def _automatic_forecast_date(
+    frame: pd.DataFrame,
+    profile: dict[str, Any],
+) -> tuple[str | None, str | None]:
+    """Choose one defensible event-time axis and infer its sampling cadence."""
+    columns = {
+        str(item.get("name")): item
+        for item in profile.get("columns") or []
+        if isinstance(item, dict) and item.get("name")
+    }
+    candidates: list[tuple[int, str, list[float]]] = []
+    for name in profile.get("date_columns") or []:
+        item = columns.get(str(name), {})
+        summary = item.get("date_summary") or item.get("date_summary", {})
+        if int(summary.get("unique_dates") or item.get("unique") or 0) < 20:
+            continue
+        lowered = str(name).casefold()
+        if any(token in lowered for token in ("birth", "dob", "birthday")):
+            continue
+        values: list[float] = []
+        for value in frame[str(name)].dropna().head(100_000):
+            try:
+                parsed = float(date_value_to_epoch_days(value))
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if math.isfinite(parsed):
+                values.append(parsed)
+        unique_values = sorted(set(values))
+        if len(unique_values) < 20:
+            continue
+        semantic_score = sum(
+            2 for token in (
+                "date", "time", "timestamp", "created", "updated", "transaction",
+                "order", "event", "recorded", "admission", "enrollment", "visit",
+                "attendance", "period", "month",
+            )
+            if token in lowered
+        )
+        candidates.append((semantic_score, str(name), unique_values))
+    if not candidates:
+        return None, None
+    candidates.sort(key=lambda item: (item[0], len(item[2])), reverse=True)
+    if len(candidates) > 1:
+        first, second = candidates[0], candidates[1]
+        if first[0] == second[0] and first[0] == 0:
+            return None, None
+        if first[0] == second[0] and len(first[2]) == len(second[2]):
+            return None, None
+    gaps = [
+        right - left
+        for left, right in zip(candidates[0][2], candidates[0][2][1:])
+        if right > left
+    ]
+    median_gap = sorted(gaps)[len(gaps) // 2] if gaps else 30.0
+    frequency = "D" if median_gap <= 2 else "W" if median_gap <= 10 else "M"
+    return candidates[0][1], frequency
+
+
+def _automatic_forecast_measures(
+    frame: pd.DataFrame,
+    profile: dict[str, Any],
+    *,
+    limit: int = 5,
+) -> list[tuple[str, str]]:
+    """Return a bounded set of numeric measures with enough finite history."""
+    columns = {
+        str(item.get("name")): item
+        for item in profile.get("columns") or []
+        if isinstance(item, dict) and item.get("name")
+    }
+    identifiers = set(profile.get("identifier_columns") or [])
+    candidates: list[tuple[int, str, str]] = []
+    for name in profile.get("numeric_columns") or []:
+        name = str(name)
+        item = columns.get(name, {})
+        if (
+            name in identifiers
+            or item.get("identifier_like")
+            or item.get("sensitive")
+            or item.get("date_like")
+        ):
+            continue
+        source = (
+            frame[name].astype("string").str.strip()
+            .str.replace(r"^[£$€₹]\\s*", "", regex=True)
+            .str.replace(",", "", regex=False)
+            .str.replace("%", "", regex=False)
+        )
+        numeric = pd.to_numeric(source, errors="coerce").replace(
+            [float("inf"), float("-inf")], float("nan")
+        ).dropna()
+        if len(numeric) < 20 or int(numeric.nunique()) < 10:
+            continue
+        lowered = name.casefold()
+        sum_score = sum(
+            2 for token in ("revenue", "sales", "amount", "volume", "count", "quantity", "enrollment", "admission")
+            if token in lowered
+        )
+        mean_score = sum(
+            1 for token in ("score", "rate", "average", "price", "balance", "temperature", "duration")
+            if token in lowered
+        )
+        aggregation = "sum" if sum_score > mean_score else "mean"
+        semantic_score = max(sum_score, mean_score)
+        candidates.append((semantic_score, name, aggregation))
+    candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    return [(name, aggregation) for _score, name, aggregation in candidates[:limit]]
+
+
+def _queue_automatic_dataset_analyses(
+    dataset_id: str,
+    frame: pd.DataFrame,
+    profile: dict[str, Any],
+) -> dict[str, Any]:
+    """Queue supported analyses after upload; record unresolved decisions instead of guessing."""
+    org_id = str(g.user["organization_id"])
+    user_id = str(g.user["user_id"])
+    state: dict[str, Any] = {
+        "version": 1,
+        "state": "queued",
+        "profile_analysis": "completed",
+        "jobs": [],
+        "pending_decisions": [],
+        "not_applicable": [],
+        "errors": [],
+    }
+
+    def queue(kind: str, label: str, payload: dict[str, Any]) -> None:
+        try:
+            job = enqueue_job(
+                _db(),
+                organization_id=org_id,
+                requested_by=user_id,
+                kind=kind,
+                dataset_id=dataset_id,
+                payload={**payload, "auto_triggered": True},
+                idempotency_key=secrets.token_hex(16),
+                request_id=getattr(g, "request_id", None),
+                source_ip=request.remote_addr,
+            )
+            state["jobs"].append(
+                {
+                    "job_id": str(job["id"]),
+                    "kind": kind,
+                    "label": label,
+                    "status": str(job.get("status") or "queued"),
+                }
+            )
+        except Exception as exc:
+            current_app.logger.exception(
+                "Could not queue automatic dataset analysis dataset_id=%s kind=%s",
+                dataset_id,
+                kind,
+            )
+            state["errors"].append(
+                {"kind": kind, "label": label, "reason": str(exc)[:300]}
+            )
+
+    automl = profile.get("automl") or {}
+    candidates = automl.get("target_candidates") or []
+    target_name = automl.get("recommended_target")
+    target_candidate = next(
+        (item for item in candidates if str(item.get("name")) == str(target_name)),
+        None,
+    )
+    if (
+        automl.get("training_supported")
+        and target_candidate
+        and target_candidate.get("supported")
+        and not target_candidate.get("manual_only")
+    ):
+        task_type = str(target_candidate.get("task_type") or "")
+        positive_label = ""
+        if task_type == "binary_classification":
+            chosen_positive = _automatic_binary_positive_label(target_candidate)
+            if chosen_positive is None:
+                state["pending_decisions"].append(
+                    {
+                        "task": "supervised_training",
+                        "question": "Which class should be treated as the positive outcome?",
+                        "reason": (
+                            f"'{target_name}' is a supported binary target, but its class labels "
+                            "do not identify a positive outcome reliably."
+                        ),
+                        "candidate": target_name,
+                        "classes": target_candidate.get("classes") or [],
+                    }
+                )
+            else:
+                positive_label = chosen_positive
+        if task_type in {"multiclass_classification", "regression"} or positive_label:
+            queue(
+                "train",
+                f"Automatic {str(target_candidate.get('task_label') or task_type).lower()}",
+                {
+                    "target_column": str(target_name),
+                    "task_type": task_type,
+                    "positive_label": positive_label,
+                    "test_size": 0.2,
+                    "scratch_epochs": 200,
+                    "rf_estimators": 50,
+                    "exclude_columns": list(target_candidate.get("auto_excluded_columns") or []),
+                    "include_columns": None,
+                    "split_strategy": "random",
+                    "threshold_objective": "f1",
+                    "false_positive_cost": 1.0,
+                    "false_negative_cost": 5.0,
+                },
+            )
+    elif candidates:
+        state["pending_decisions"].append(
+            {
+                "task": "supervised_training",
+                "question": "Which column represents the outcome you want to predict?",
+                "reason": str(
+                    automl.get("rationale")
+                    or "More than one possible outcome or an ambiguous target was found."
+                ),
+                "candidates": [
+                    {
+                        "name": item.get("name"),
+                        "task_type": item.get("task_type"),
+                        "confidence": item.get("confidence"),
+                    }
+                    for item in candidates[:8]
+                ],
+            }
+        )
+    else:
+        state["not_applicable"].append(
+            {
+                "task": "supervised_training",
+                "reason": "No supported target column was detected; target-free analyses will still run.",
+            }
+        )
+
+    workflow_status = {
+        str(item.get("key")): str(item.get("status"))
+        for item in (profile.get("analysis_plan") or {}).get("workflows") or []
+        if isinstance(item, dict)
+    }
+    if workflow_status.get("clustering") == "recommended":
+        queue(
+            "unsupervised_analysis",
+            "Automatic record segmentation",
+            {"method": "kmeans", "cluster_count": None, "contamination": 0.05},
+        )
+    else:
+        state["not_applicable"].append(
+            {
+                "task": "clustering",
+                "reason": "The dataset did not meet the current minimum feature/row requirements.",
+            }
+        )
+    if workflow_status.get("anomaly") == "recommended":
+        queue(
+            "unsupervised_analysis",
+            "Automatic anomaly detection",
+            {"method": "isolation_forest", "cluster_count": None, "contamination": 0.05},
+        )
+    else:
+        state["not_applicable"].append(
+            {
+                "task": "anomaly_detection",
+                "reason": "The dataset did not meet the current minimum feature/row requirements.",
+            }
+        )
+
+    date_column, frequency = _automatic_forecast_date(frame, profile)
+    if date_column and frequency:
+        measures = _automatic_forecast_measures(frame, profile, limit=5)
+        if measures:
+            for target_column, aggregation in measures:
+                queue(
+                    "time_series_forecast",
+                    f"Automatic forecast: {target_column}",
+                    {
+                        "date_column": date_column,
+                        "target_column": target_column,
+                        "frequency": frequency,
+                        "aggregation": aggregation,
+                        "horizon": 12,
+                    },
+                )
+        else:
+            state["not_applicable"].append(
+                {
+                    "task": "forecasting",
+                    "reason": "No numeric measure had enough finite, varying observations to forecast.",
+                }
+            )
+    elif profile.get("date_columns") and profile.get("numeric_columns"):
+        state["pending_decisions"].append(
+            {
+                "task": "forecasting",
+                "question": "Which date column should be used as the time axis?",
+                "reason": (
+                    "Multiple date columns were equally plausible, or none had sufficient "
+                    "valid, distinct dates for a safe forecast."
+                ),
+                "date_candidates": profile.get("date_columns") or [],
+                "measure_candidates": profile.get("numeric_columns") or [],
+            }
+        )
+    else:
+        state["not_applicable"].append(
+            {
+                "task": "forecasting",
+                "reason": "A valid date axis and numeric measure with sufficient history were not both present.",
+            }
+        )
+
+    state["state"] = "queued" if state["jobs"] else "needs_input" if state["pending_decisions"] else "profiled"
+    return state
+
+
 def upload_dataset():
     if request.method == "POST":
         upload = request.files.get("file")
