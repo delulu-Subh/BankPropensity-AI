@@ -125,7 +125,15 @@ def normalize_input_features(
         elif column in bool_set:
             normalized[column] = normalized[column].map(_coerce_bool_to_float).astype(float)
         else:
-            normalized[column] = pd.to_numeric(normalized[column], errors="coerce")
+            numeric_source = (
+                normalized[column]
+                .astype("string")
+                .str.strip()
+                .str.replace(r"^[£$€₹]\\s*", "", regex=True)
+                .str.replace(",", "", regex=False)
+                .str.replace("%", "", regex=False)
+            )
+            normalized[column] = pd.to_numeric(numeric_source, errors="coerce")
             normalized[column] = normalized[column].replace([np.inf, -np.inf], np.nan)
     for column in categorical:
         normalized[column] = normalized[column].map(_canonicalize_category).astype(object)
