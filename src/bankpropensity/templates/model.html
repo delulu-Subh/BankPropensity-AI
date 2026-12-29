@@ -79,7 +79,7 @@
 <section class="panel">
   <div class="panel-heading"><div><p class="eyebrow">GLOBAL INTERPRETABILITY</p><h2>Important features</h2><p class="panel-subtitle">Importance is normalized across all grouped predictors. Categorical predictors combine one-hot levels and therefore have no single positive or negative direction; numeric linear coefficients are on the standardized scale.</p></div></div>
   <div class="importance-list">
-    {% for item in bundle.importance_by_model[bundle.champion_name][:15] %}
+    {% for item in bundle.importance_by_model[bundle.champion_name] %}
       {% set categorical_feature = item.feature_kind == 'categorical' if item.feature_kind is defined else item.feature in bundle.get('categorical_columns', []) %}
       <div class="importance-row">
         <span>{{ item.feature }}{% if categorical_feature %} <small>(categorical aggregate)</small>{% endif %}</span>
@@ -208,7 +208,7 @@
 <section class="panel">
   <div class="panel-heading"><div><p class="eyebrow">GLOBAL INTERPRETABILITY</p><h2>Important features</h2><p class="panel-subtitle">Importance is grouped by original predictor. It describes model reliance and is not a causal effect.</p></div></div>
   <div class="importance-list">
-    {% for item in bundle.importance_by_model[bundle.champion_name][:15] %}
+    {% for item in bundle.importance_by_model[bundle.champion_name] %}
       <div class="importance-row">
         <span>{{ item.feature }}{% if item.feature_kind == 'categorical' %} <small>(categorical aggregate)</small>{% endif %}</span>
         <progress class="importance-progress" max="100" value="{{ item.relative_pct }}" aria-label="{{ item.feature }} share of total importance">{{ '%.1f'|format(item.relative_pct) }}%</progress>
