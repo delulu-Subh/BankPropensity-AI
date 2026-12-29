@@ -801,6 +801,7 @@ def _execute_job_inner(
                 "anomaly_count": analysis_summary.get("anomaly_count"),
                 "anomaly_pct": analysis_summary.get("anomaly_pct"),
                 "baseline_comparison": analysis_summary.get("baseline_comparison"),
+                "lof_comparison": analysis_summary.get("lof_comparison"),
             }
 
         elif kind == "time_series_forecast":

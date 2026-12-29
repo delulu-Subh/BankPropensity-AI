@@ -197,3 +197,29 @@ def test_anomaly_summary_compares_isolation_forest_with_robust_numeric_baseline(
     assert 0.0 <= summary["baseline_comparison"]["top_k_overlap_pct"] <= 100.0
     assert workbook.startswith(b"PK")
 
+
+
+def test_anomaly_summary_compares_isolation_forest_with_local_outlier_factor():
+    import numpy as np
+    import pandas as pd
+
+    from bankpropensity.modeling.unsupervised import run_unsupervised_analysis
+
+    rng = np.random.default_rng(2026)
+    frame = pd.DataFrame({
+        "amount": rng.normal(100.0, 5.0, 180),
+        "frequency": rng.normal(7.0, 1.5, 180),
+        "region": np.where(np.arange(180) % 2, "north", "south"),
+    })
+    frame.loc[[5, 33, 121], "amount"] = [500.0, -250.0, 650.0]
+    summary, workbook = run_unsupervised_analysis(
+        frame, method="isolation_forest", contamination=0.05
+    )
+
+    comparison = summary["lof_comparison"]
+    assert comparison["available"] is True
+    assert comparison["comparison_sample_rows"] == len(frame)
+    assert comparison["n_neighbors"] <= 35
+    assert 0.0 <= comparison["top_k_overlap_pct"] <= 100.0
+    assert workbook.startswith(b"PK")
+

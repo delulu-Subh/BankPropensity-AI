@@ -18,6 +18,7 @@ from sklearn.compose import ColumnTransformer
 from sklearn.ensemble import IsolationForest
 from sklearn.impute import SimpleImputer
 from sklearn.metrics import adjusted_rand_score, silhouette_score
+from sklearn.neighbors import LocalOutlierFactor
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
@@ -40,6 +41,7 @@ MIN_CLUSTER_ROWS = 10
 MIN_ANOMALY_ROWS = 20
 MAX_AUTO_CLUSTER_SAMPLE = 4_000
 MAX_SILHOUETTE_SAMPLE = 1_200
+MAX_ANOMALY_COMPARISON_SAMPLE = 2_000
 MAX_CATEGORICAL_VALUES = 20
 RANDOM_STATE = 42
 
@@ -405,6 +407,80 @@ def _robust_numeric_anomaly_baseline(
     }
 
 
+
+def _compare_isolation_forest_with_lof(
+    matrix: sparse.csr_matrix,
+    isolation_scores: np.ndarray,
+    contamination: float,
+) -> dict[str, Any]:
+    """Compare Isolation Forest and LOF rankings on one deterministic bounded sample."""
+    sample_indices = _sample_indices(
+        matrix.shape[0], MAX_ANOMALY_COMPARISON_SAMPLE
+    )
+    sample_matrix = matrix[sample_indices]
+    if sample_matrix.shape[0] < 5:
+        return {
+            "available": False,
+            "reason": "At least five sampled records are required for the LOF comparison.",
+        }
+    neighbors = min(35, sample_matrix.shape[0] - 1)
+    try:
+        model = LocalOutlierFactor(
+            n_neighbors=neighbors,
+            contamination=float(contamination),
+            novelty=False,
+            n_jobs=-1,
+        )
+        labels = model.fit_predict(sample_matrix)
+        lof_scores = -np.asarray(model.negative_outlier_factor_, dtype=float)
+        forest_scores = np.asarray(isolation_scores, dtype=float)[sample_indices]
+        valid = np.isfinite(lof_scores) & np.isfinite(forest_scores)
+        if int(valid.sum()) < 3:
+            return {
+                "available": False,
+                "reason": "Insufficient finite scores were produced for the LOF comparison.",
+            }
+        forest_valid = forest_scores[valid]
+        lof_valid = lof_scores[valid]
+        top_count = max(1, int(np.ceil(float(contamination) * int(valid.sum()))))
+        valid_positions = np.flatnonzero(valid)
+        forest_top = set(
+            valid_positions[np.argsort(forest_valid)[-top_count:]].tolist()
+        )
+        lof_top = set(
+            valid_positions[np.argsort(lof_valid)[-top_count:]].tolist()
+        )
+        correlation = pd.Series(forest_valid).corr(
+            pd.Series(lof_valid), method="spearman"
+        )
+        return {
+            "available": True,
+            "comparison_sample_rows": int(len(sample_indices)),
+            "valid_score_rows": int(valid.sum()),
+            "n_neighbors": int(neighbors),
+            "top_k_count": int(top_count),
+            "spearman_rank_correlation": (
+                round(float(correlation), 4) if pd.notna(correlation) else None
+            ),
+            "top_k_overlap_pct": round(
+                100.0 * len(forest_top & lof_top) / top_count, 2
+            ),
+            "lof_flagged_pct": round(100.0 * float(np.mean(labels == -1)), 2),
+            "note": (
+                "LOF and Isolation Forest are unsupervised rankings, not fraud labels. "
+                "The comparison uses a deterministic sample capped at 2,000 rows; "
+                "agreement is not ground truth."
+            ),
+        }
+    except (ValueError, MemoryError) as exc:
+        return {
+            "available": False,
+            "reason": (
+                f"LOF comparison could not be computed safely: {type(exc).__name__}."
+            ),
+        }
+
+
 def _safe_excel_value(value: Any) -> Any:
     if value is None:
         return None
@@ -683,6 +759,9 @@ def run_unsupervised_analysis(
         baseline_comparison = _robust_numeric_anomaly_baseline(
             frame, numeric_columns, anomaly_scores, float(contamination)
         )
+        lof_comparison = _compare_isolation_forest_with_lof(
+            matrix, anomaly_scores, float(contamination)
+        )
         anomaly_percentile = (
             pd.Series(anomaly_scores).rank(method="average", pct=True).to_numpy() * 100.0
         )
@@ -720,6 +799,7 @@ def run_unsupervised_analysis(
                 "anomaly_score_median": round(float(np.median(anomaly_scores)), 6),
                 "anomaly_score_p95": round(float(np.quantile(anomaly_scores, 0.95)), 6),
                 "baseline_comparison": baseline_comparison,
+                "lof_comparison": lof_comparison,
                 "anomaly_flag_column": anomaly_column,
                 "anomaly_score_column": score_column,
                 "anomaly_percentile_column": percentile_column,
