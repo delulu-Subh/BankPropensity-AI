@@ -1,0 +1,407 @@
+"""Encrypted PostgreSQL + artifact-volume backup and restore primitives."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import tarfile
+import tempfile
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path, PurePosixPath
+from typing import Any
+from urllib.parse import parse_qsl, unquote, urlsplit
+
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
+_MAGIC = b"BPBACKUP1:"
+_AAD = b"BankPropensity-AI production backup envelope v1"
+_NONCE_BYTES = 12
+_TAG_BYTES = 16
+_CHUNK_BYTES = 1024 * 1024
+_OMIT_NAMES = {".worker-heartbeat"}
+
+
+class BackupError(RuntimeError):
+    """Raised when a production backup cannot be safely created or restored."""
+
+
+def derive_backup_key(secret: str) -> bytes:
+    """Derive an AES-256 key from a separately managed backup secret."""
+    if not isinstance(secret, str) or len(secret) < 32:
+        raise BackupError("BANKPROPENSITY_BACKUP_ENCRYPTION_KEY must contain at least 32 characters.")
+    return hashlib.sha256(b"BankPropensity-AI backup key v1:" + secret.encode("utf-8")).digest()
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while chunk := handle.read(_CHUNK_BYTES):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _atomic_encrypt_file(source: Path, destination: Path, key: bytes) -> None:
+    nonce = os.urandom(_NONCE_BYTES)
+    encryptor = Cipher(algorithms.AES(key), modes.GCM(nonce)).encryptor()
+    encryptor.authenticate_additional_data(_AAD)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporary: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            dir=destination.parent, prefix=".backup-", suffix=".tmp", delete=False
+        ) as output:
+            temporary = Path(output.name)
+            output.write(_MAGIC)
+            output.write(nonce)
+            with source.open("rb") as input_file:
+                while chunk := input_file.read(_CHUNK_BYTES):
+                    output.write(encryptor.update(chunk))
+            output.write(encryptor.finalize())
+            output.write(encryptor.tag)
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(temporary, destination)
+        temporary = None
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+def _atomic_decrypt_file(source: Path, destination: Path, key: bytes) -> None:
+    size = source.stat().st_size
+    header_size = len(_MAGIC) + _NONCE_BYTES
+    if size < header_size + _TAG_BYTES + 1:
+        raise BackupError("Backup envelope is truncated.")
+    with source.open("rb") as input_file:
+        if input_file.read(len(_MAGIC)) != _MAGIC:
+            raise BackupError("File is not a BankPropensity encrypted backup.")
+        nonce = input_file.read(_NONCE_BYTES)
+        input_file.seek(-_TAG_BYTES, os.SEEK_END)
+        tag = input_file.read(_TAG_BYTES)
+        input_file.seek(header_size)
+        remaining = size - header_size - _TAG_BYTES
+        decryptor = Cipher(algorithms.AES(key), modes.GCM(nonce, tag)).decryptor()
+        decryptor.authenticate_additional_data(_AAD)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        temporary: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                dir=destination.parent, prefix=".restore-", suffix=".tmp", delete=False
+            ) as output:
+                temporary = Path(output.name)
+                while remaining:
+                    chunk = input_file.read(min(_CHUNK_BYTES, remaining))
+                    if not chunk:
+                        raise BackupError("Backup envelope ended before the encrypted payload.")
+                    remaining -= len(chunk)
+                    output.write(decryptor.update(chunk))
+                output.write(decryptor.finalize())
+                output.flush()
+                os.fsync(output.fileno())
+            os.replace(temporary, destination)
+            temporary = None
+        except InvalidTag as exc:
+            raise BackupError("Backup authentication failed; the file or key is incorrect.") from exc
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+
+
+def postgres_environment(dsn: str) -> tuple[dict[str, str], str]:
+    """Build libpq environment settings without putting credentials in process arguments."""
+    try:
+        parsed = urlsplit(dsn)
+        port = parsed.port or 5432
+    except ValueError as exc:
+        raise BackupError("PostgreSQL backup DSN is malformed.") from exc
+    if parsed.scheme.lower() not in {"postgres", "postgresql"} or not parsed.hostname:
+        raise BackupError("Production backup requires a PostgreSQL URI DSN.")
+    username = parsed.username
+    database_name = unquote(parsed.path.lstrip("/"))
+    if not username or not database_name:
+        raise BackupError("PostgreSQL backup DSN must include a login role and database name.")
+    query = dict(parse_qsl(parsed.query, keep_blank_values=True))
+    if query.get("sslmode", "").lower() != "verify-full":
+        raise BackupError("Production backups require PostgreSQL sslmode=verify-full.")
+    ca_file = query.get("sslrootcert") or os.environ.get("BANKPROPENSITY_POSTGRES_CA_FILE", "")
+    ca_path = Path(unquote(ca_file)).expanduser()
+    if not ca_file or not ca_path.is_file() or not os.access(ca_path, os.R_OK):
+        raise BackupError("Production backups require a readable PostgreSQL trusted CA file.")
+
+    env = os.environ.copy()
+    env["PGHOST"] = parsed.hostname
+    env["PGPORT"] = str(port)
+    env["PGUSER"] = unquote(username)
+    env["PGDATABASE"] = database_name
+    env["PGSSLMODE"] = "verify-full"
+    env["PGSSLROOTCERT"] = str(ca_path.resolve())
+    env["PGCONNECT_TIMEOUT"] = "10"
+    if parsed.password is not None:
+        env["PGPASSWORD"] = unquote(parsed.password)
+    if "sslcert" in query:
+        env["PGSSLCERT"] = unquote(query["sslcert"])
+    if "sslkey" in query:
+        env["PGSSLKEY"] = unquote(query["sslkey"])
+    return env, database_name
+
+
+def _run_pg_dump(dsn: str, output: Path) -> str:
+    binary = shutil.which("pg_dump")
+    if not binary:
+        raise BackupError("pg_dump is required; install the PostgreSQL client tools.")
+    env, database_name = postgres_environment(dsn)
+    command = [
+        binary,
+        "--format=custom",
+        "--no-owner",
+        "--no-acl",
+        "--no-password",
+        "--file",
+        str(output),
+        "--host",
+        env["PGHOST"],
+        "--port",
+        env["PGPORT"],
+        "--username",
+        env["PGUSER"],
+        "--dbname",
+        database_name,
+    ]
+    result = subprocess.run(command, env=env, capture_output=True, text=True, check=False)
+    if result.returncode != 0:
+        raise BackupError("pg_dump failed. Review PostgreSQL connectivity and backup-role privileges.")
+    return database_name
+
+
+def _run_pg_restore(dsn: str, dump_path: Path, confirmed_database: str) -> None:
+    binary = shutil.which("pg_restore")
+    if not binary:
+        raise BackupError("pg_restore is required; install the PostgreSQL client tools.")
+    env, database_name = postgres_environment(dsn)
+    if database_name != confirmed_database:
+        raise BackupError("The confirmation database name does not match the restore DSN.")
+    command = [
+        binary,
+        "--clean",
+        "--if-exists",
+        "--no-owner",
+        "--no-acl",
+        "--single-transaction",
+        "--exit-on-error",
+        "--no-password",
+        "--host",
+        env["PGHOST"],
+        "--port",
+        env["PGPORT"],
+        "--username",
+        env["PGUSER"],
+        "--dbname",
+        database_name,
+        str(dump_path),
+    ]
+    result = subprocess.run(command, env=env, capture_output=True, text=True, check=False)
+    if result.returncode != 0:
+        raise BackupError(
+            "pg_restore failed and the database transaction was rolled back. "
+            "Review extension availability and restore-role privileges."
+        )
+
+
+def _archive_instance(instance: Path, destination: Path) -> int:
+    root = instance.expanduser().resolve()
+    if not root.is_dir() or root.is_symlink():
+        raise BackupError("The configured artifact instance must be an existing regular directory.")
+    count = 0
+    with tarfile.open(destination, mode="w:gz") as archive:
+        archive.add(root, arcname="instance", recursive=False)
+        for candidate in sorted(root.rglob("*")):
+            if candidate.is_symlink():
+                raise BackupError("Artifact storage contains a symlink; refusing an unsafe backup.")
+            if candidate.name in _OMIT_NAMES or candidate.name.endswith(".tmp"):
+                continue
+            relative = PurePosixPath("instance") / PurePosixPath(candidate.relative_to(root).as_posix())
+            if candidate.is_dir():
+                archive.add(candidate, arcname=str(relative), recursive=False)
+            elif candidate.is_file():
+                archive.add(candidate, arcname=str(relative), recursive=False)
+                count += 1
+            else:
+                raise BackupError("Artifact storage contains an unsupported filesystem object.")
+    return count
+
+
+def create_encrypted_backup(
+    *,
+    dsn: str,
+    instance: Path,
+    output_dir: Path,
+    encryption_secret: str,
+    upload_uri: str | None = None,
+) -> Path:
+    """Create an encrypted, checksummed archive; optionally upload it to an S3 bucket."""
+    key = derive_backup_key(encryption_secret)
+    root = instance.expanduser().resolve()
+    output_dir = output_dir.expanduser().resolve()
+    output_dir.mkdir(parents=True, exist_ok=True)
+    timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    backup_id = uuid.uuid4().hex
+    filename = f"bankpropensity-{timestamp}-{backup_id[:8]}.bpbackup"
+    destination = output_dir / filename
+
+    with tempfile.TemporaryDirectory(prefix="bankpropensity-backup-") as temp:
+        workspace = Path(temp)
+        dump_path = workspace / "database.dump"
+        artifacts_path = workspace / "artifacts.tar.gz"
+        manifest_path = workspace / "manifest.json"
+        archive_path = workspace / "backup.tar"
+
+        database_name = _run_pg_dump(dsn, dump_path)
+        file_count = _archive_instance(root, artifacts_path)
+        manifest = {
+            "format_version": 1,
+            "backup_id": backup_id,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+            "database_name": database_name,
+            "instance_file_count": file_count,
+            "database_dump_sha256": _sha256_file(dump_path),
+            "artifacts_sha256": _sha256_file(artifacts_path),
+        }
+        manifest_path.write_text(
+            json.dumps(manifest, sort_keys=True, separators=(",", ":")), encoding="utf-8"
+        )
+        with tarfile.open(archive_path, mode="w") as archive:
+            archive.add(manifest_path, arcname="manifest.json")
+            archive.add(dump_path, arcname="database.dump")
+            archive.add(artifacts_path, arcname="artifacts.tar.gz")
+        _atomic_encrypt_file(archive_path, destination, key)
+
+    if upload_uri:
+        if not upload_uri.startswith("s3://") or upload_uri.endswith("/"):
+            destination.unlink(missing_ok=True)
+            raise BackupError("Off-site upload destination must be a full s3:// bucket object prefix.")
+        aws = shutil.which("aws")
+        if not aws:
+            destination.unlink(missing_ok=True)
+            raise BackupError("AWS CLI is required for S3 upload; install it or omit the S3 option.")
+        remote = f"{upload_uri.rstrip('/')}/{filename}"
+        result = subprocess.run(
+            [aws, "s3", "cp", str(destination), remote, "--sse", "aws:kms", "--only-show-errors"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if result.returncode != 0:
+            raise BackupError("Encrypted backup creation succeeded, but S3 upload failed.")
+    return destination
+
+
+def _safe_member_path(name: str) -> PurePosixPath:
+    path = PurePosixPath(name)
+    if path.is_absolute() or not path.parts or any(part in {"", ".", ".."} for part in path.parts):
+        raise BackupError("Backup archive contains an unsafe path.")
+    return path
+
+
+def _copy_tar_member(archive: tarfile.TarFile, member: tarfile.TarInfo, destination: Path) -> None:
+    path = _safe_member_path(member.name)
+    if member.issym() or member.islnk() or not (member.isdir() or member.isfile()):
+        raise BackupError("Backup archive contains a link or unsupported filesystem object.")
+    target = destination.joinpath(*path.parts)
+    if member.isdir():
+        target.mkdir(mode=0o700, parents=True, exist_ok=True)
+        return
+    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    source = archive.extractfile(member)
+    if source is None:
+        raise BackupError("Backup archive contains an unreadable file.")
+    with source, target.open("xb") as output:
+        shutil.copyfileobj(source, output, length=_CHUNK_BYTES)
+    target.chmod(0o600)
+
+
+def _extract_artifacts(archive_path: Path, destination: Path) -> None:
+    destination.mkdir(mode=0o700, parents=True, exist_ok=False)
+    seen: set[str] = set()
+    try:
+        with tarfile.open(archive_path, mode="r:gz") as archive:
+            for member in archive.getmembers():
+                _safe_member_path(member.name)
+                if member.name in seen:
+                    raise BackupError("Backup archive contains duplicate filesystem paths.")
+                seen.add(member.name)
+                _copy_tar_member(archive, member, destination)
+    except (tarfile.TarError, OSError) as exc:
+        if isinstance(exc, BackupError):
+            raise
+        raise BackupError("Artifact archive is corrupt or could not be extracted.") from exc
+    instance = destination / "instance"
+    if not instance.is_dir():
+        raise BackupError("Backup archive does not contain an instance artifact directory.")
+
+
+def restore_encrypted_backup(
+    *,
+    backup_file: Path,
+    dsn: str,
+    target_instance: Path,
+    confirmed_database: str,
+    encryption_secret: str,
+) -> dict[str, Any]:
+    """Verify/decrypt a backup and restore into a new instance directory and named DB."""
+    key = derive_backup_key(encryption_secret)
+    target = target_instance.expanduser().absolute()
+    if target.exists() or target.is_symlink():
+        raise BackupError("Restore target instance path must not already exist.")
+    if not confirmed_database:
+        raise BackupError("Pass the exact target database name to confirm the destructive restore.")
+    _env, target_database = postgres_environment(dsn)
+    if target_database != confirmed_database:
+        raise BackupError("The confirmation database name does not match the restore DSN.")
+
+    with tempfile.TemporaryDirectory(prefix="bankpropensity-restore-") as temp:
+        workspace = Path(temp)
+        archive_path = workspace / "backup.tar"
+        _atomic_decrypt_file(backup_file.expanduser().resolve(), archive_path, key)
+        with tarfile.open(archive_path, mode="r") as archive:
+            expected = {"manifest.json", "database.dump", "artifacts.tar.gz"}
+            members = archive.getmembers()
+            if {member.name for member in members} != expected or len(members) != 3:
+                raise BackupError("Backup container contents do not match the supported format.")
+            if any(not member.isfile() for member in members):
+                raise BackupError("Backup container contains a non-regular file.")
+            extracted: dict[str, Path] = {}
+            for member in members:
+                path = workspace / member.name
+                source = archive.extractfile(member)
+                if source is None:
+                    raise BackupError("Backup container contains an unreadable entry.")
+                with source, path.open("xb") as output:
+                    shutil.copyfileobj(source, output, length=_CHUNK_BYTES)
+                extracted[member.name] = path
+
+        try:
+            manifest = json.loads(extracted["manifest.json"].read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise BackupError("Backup manifest is corrupt.") from exc
+        if manifest.get("format_version") != 1 or manifest.get("database_name") != target_database:
+            raise BackupError("Backup format or database name does not match the restore target.")
+        if _sha256_file(extracted["database.dump"]) != manifest.get("database_dump_sha256"):
+            raise BackupError("PostgreSQL dump checksum mismatch.")
+        if _sha256_file(extracted["artifacts.tar.gz"]) != manifest.get("artifacts_sha256"):
+            raise BackupError("Artifact archive checksum mismatch.")
+
+        staging = workspace / "extracted"
+        _extract_artifacts(extracted["artifacts.tar.gz"], staging)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            shutil.copytree(staging / "instance", target)
+            _run_pg_restore(dsn, extracted["database.dump"], confirmed_database)
+        except Exception:
+            shutil.rmtree(target, ignore_errors=True)
+            raise
+    return manifest
