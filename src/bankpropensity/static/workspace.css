@@ -1231,6 +1231,9 @@ body.app-shell {
 .app-content .form-note span {
   color: var(--bp-muted);
 }
+.app-content .form-grid .form-note.full {
+  grid-column: 1 / -1;
+}
 
 .app-content .feature-selection-list {
   display: grid;
