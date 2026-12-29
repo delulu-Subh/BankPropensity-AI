@@ -101,7 +101,10 @@ def _source_uses_pillow_imagemath(source: str, filename: str = "<source>") -> bo
             isinstance(node.func, ast.Attribute)
             and node.func.attr == "import_module"
             and isinstance(node.func.value, ast.Name)
-            and node.func.value.id in importlib_aliases
+            and (
+                node.func.value.id == "importlib"
+                or node.func.value.id in importlib_aliases
+            )
         ):
             is_dynamic_import = True
 
