@@ -559,7 +559,12 @@ def _execute_job_inner(
                 false_negative_cost=float(payload.get("false_negative_cost", 5.0)),
                 subgroup_column=payload.get("subgroup_column"),
                 progress_callback=lambda pct: _update_job_progress(
-                    db, organization_id=org_id, job_id=job_id, worker_id=worker_id, attempt_count=attempt_count, progress=pct
+                    db,
+                    organization_id=org_id,
+                    job_id=job_id,
+                    worker_id=worker_id,
+                    attempt_count=attempt_count,
+                    progress=pct,
                 ),
             )
             run_id = new_id()
@@ -897,7 +902,15 @@ def _execute_job_inner(
                 "UPDATE jobs SET status = 'succeeded', progress = 100, result = ?, "
                 "completed_at = ?, heartbeat_at = ? WHERE organization_id = ? AND id = ? "
                 "AND worker_id = ? AND attempt_count = ? AND status = 'running'",
-                (json_dumps(result), completed_at, completed_at, org_id, job_id, worker_id, attempt_count),
+                (
+                    json_dumps(result),
+                    completed_at,
+                    completed_at,
+                    org_id,
+                    job_id,
+                    worker_id,
+                    attempt_count,
+                ),
             )
             if finished.rowcount != 1:
                 raise JobLeaseLostError("This worker no longer owns the job lease.")
@@ -950,7 +963,8 @@ def _execute_job_inner(
             cancelled = s.execute(
                 "UPDATE jobs SET status = 'cancelled', completed_at = ?, error_code = 'cancelled', "
                 "error_message = 'Cancelled by user request.' "
-                "WHERE organization_id = ? AND id = ? AND worker_id = ? AND attempt_count = ? AND status = 'running'",
+                "WHERE organization_id = ? AND id = ? AND worker_id = ? "
+                "AND attempt_count = ? AND status = 'running'",
                 (utcnow_iso(), org_id, job_id, worker_id, attempt_count),
             )
             if cancelled.rowcount != 1:
@@ -1246,7 +1260,8 @@ def _heartbeat_loop(
             with db.transaction(org_id=organization_id, immediate=True) as s:
                 s.execute(
                     "UPDATE jobs SET heartbeat_at = ? "
-                    "WHERE organization_id = ? AND id = ? AND worker_id = ? AND attempt_count = ? AND status = 'running'",
+                    "WHERE organization_id = ? AND id = ? AND worker_id = ? "
+                    "AND attempt_count = ? AND status = 'running'",
                     (utcnow_iso(), organization_id, job_id, worker_id, attempt_count),
                 )
             write_worker_heartbeat()
