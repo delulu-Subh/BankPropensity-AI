@@ -139,11 +139,31 @@ def postgres_environment(dsn: str) -> tuple[dict[str, str], str]:
 
     # libpq applies URI query parameters after authority/path fields. Honor the
     # effective connection target so dump/restore cannot silently hit a different DB.
-    host = query_values.get("host") or unquote(parsed.hostname or "")
-    port_text = query_values.get("port") or (str(uri_port) if uri_port else "5432")
-    username = query_values.get("user") or unquote(parsed.username or "")
-    database_name = query_values.get("dbname") or unquote(parsed.path.lstrip("/"))
-    password = query_values.get("password") or unquote(parsed.password or "")
+    host = (
+        query_values["host"]
+        if "host" in query_values
+        else unquote(parsed.hostname or "")
+    )
+    port_text = (
+        query_values["port"]
+        if "port" in query_values
+        else (str(uri_port) if uri_port else "5432")
+    )
+    username = (
+        query_values["user"]
+        if "user" in query_values
+        else unquote(parsed.username or "")
+    )
+    database_name = (
+        query_values["dbname"]
+        if "dbname" in query_values
+        else unquote(parsed.path.lstrip("/"))
+    )
+    password = (
+        query_values["password"]
+        if "password" in query_values
+        else unquote(parsed.password or "")
+    )
     hostaddr = query_values.get("hostaddr", "")
 
     if not host or not username or not database_name:
