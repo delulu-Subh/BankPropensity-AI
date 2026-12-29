@@ -445,6 +445,7 @@ body.app-shell {
 .app-content.container {
   width: min(100%, var(--bp-content-width));
   max-width: var(--bp-content-width);
+  min-width: 0;
   flex: 1 0 auto;
   margin: 0 auto;
   padding: clamp(28px, 3.2vw, 46px) clamp(22px, 3.2vw, 48px) 58px;
@@ -1710,11 +1711,15 @@ body.app-shell {
 }
 
 .app-content .dropzone b {
+  max-width: 100%;
+  overflow-wrap: anywhere;
   color: #e5eef7;
   font-size: 13px;
 }
 
 .app-content .dropzone small {
+  max-width: 100%;
+  overflow-wrap: anywhere;
   color: var(--bp-dim);
   font-size: 10px;
 }
