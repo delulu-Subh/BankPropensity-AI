@@ -108,10 +108,18 @@ def test_postgres_tenant_rls_and_worker_role_separation():
             "VALUES (%s, %s, %s, 'privacy_backfill_test', 'success', %s)",
             (org_b, user_b, legacy_ip_action, legacy_source_ip),
         )
+        # Mirror the migration-owner transaction used by migration 0013: disable
+        # FORCE RLS only on this table, scrub the legacy values, then restore FORCE
+        # before commit. The production web/worker roles never receive this ability.
+        admin.execute("ALTER TABLE public.audit_events NO FORCE ROW LEVEL SECURITY")
         updated_ip_rows = admin.execute(
-            "SELECT bankpropensity_backfill_legacy_audit_source_ip_hashes()"
-        ).fetchone()[0]
-        assert updated_ip_rows == 1
+            "UPDATE public.audit_events "
+            "SET source_ip_hash = encode(public.digest("
+            "convert_to(source_ip::text, 'UTF8'), 'sha256'), 'hex'), source_ip = NULL "
+            "WHERE source_ip IS NOT NULL RETURNING id"
+        ).fetchall()
+        admin.execute("ALTER TABLE public.audit_events FORCE ROW LEVEL SECURITY")
+        assert len(updated_ip_rows) == 1
         legacy_ip_record = admin.execute(
             "SELECT source_ip::text, source_ip_hash FROM audit_events "
             "WHERE organization_id = %s AND action = %s",
@@ -269,42 +277,30 @@ def test_postgres_tenant_rls_and_worker_role_separation():
             ).fetchone()
             assert definer_security == (False, False, False, False)
 
-            definer_audit_privileges = admin.execute(
-                "SELECT has_column_privilege("
-                "'bankpropensity_definer', 'public.audit_events', 'source_ip_hash', 'SELECT'), "
-                "has_column_privilege("
-                "'bankpropensity_definer', 'public.audit_events', 'source_ip_hash', 'UPDATE')"
-            ).fetchone()
-            assert definer_audit_privileges == (True, True)
-
             definer_audit_write_boundary = admin.execute(
                 "SELECT has_table_privilege("
                 "'bankpropensity_runtime', 'public.audit_events', 'UPDATE'), "
                 "has_column_privilege("
                 "'bankpropensity_definer', 'public.audit_events', 'source_ip', 'UPDATE'), "
                 "has_column_privilege("
-                "'bankpropensity_definer', 'public.audit_events', 'source_ip_hash', 'UPDATE'), "
+                "'bankpropensity_definer', 'public.audit_events', 'source_ip_hash', 'SELECT'), "
                 "has_column_privilege("
-                "'bankpropensity_definer', 'public.audit_events', 'organization_id', 'UPDATE')"
+                "'bankpropensity_definer', 'public.audit_events', 'source_ip_hash', 'UPDATE')"
             ).fetchone()
-            assert definer_audit_write_boundary == (False, True, True, False)
+            assert definer_audit_write_boundary == (False, False, False, False)
 
             scoped_policies = admin.execute(
                 "SELECT tablename, policyname FROM pg_policies "
                 "WHERE schemaname = 'public' AND policyname IN ("
                 "'users_definer_login_lookup', 'jobs_definer_queue_maintenance', "
                 "'job_outbox_definer_queue_maintenance', "
-                "'idempotency_definer_expiry_cleanup', "
-                "'audit_events_definer_privacy_backfill', "
-                "'audit_events_definer_privacy_backfill_select')"
+                "'idempotency_definer_expiry_cleanup')"
             ).fetchall()
             assert {tuple(row) for row in scoped_policies} == {
                 ("users", "users_definer_login_lookup"),
                 ("jobs", "jobs_definer_queue_maintenance"),
                 ("job_outbox", "job_outbox_definer_queue_maintenance"),
                 ("idempotency_keys", "idempotency_definer_expiry_cleanup"),
-                ("audit_events", "audit_events_definer_privacy_backfill"),
-                ("audit_events", "audit_events_definer_privacy_backfill_select"),
             }
 
             policies = admin.execute(
