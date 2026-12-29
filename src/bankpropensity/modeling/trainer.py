@@ -24,6 +24,7 @@ from bankpropensity.data.column_detection import (
     is_sensitive_column_name,
 )
 from bankpropensity.data.validation import validate_binary_target
+from bankpropensity.modeling.governance import attach_reproducibility_metadata
 from bankpropensity.modeling.metrics import (
     classification_metrics,
     select_cost_threshold,
@@ -290,7 +291,7 @@ def train_models(
     if task_type in {"multiclass_classification", "regression"}:
         from bankpropensity.modeling.multitask import train_multitask_models
 
-        return train_multitask_models(
+        bundle = train_multitask_models(
             frame,
             target_column,
             task_type=task_type,
@@ -304,6 +305,17 @@ def train_models(
             split_strategy=split_strategy,
             time_column=time_column,
             group_column=group_column,
+        )
+        return attach_reproducibility_metadata(
+            bundle, frame,
+            {
+                "task_type": task_type, "target_column": target_column,
+                "test_size": test_size, "random_state": random_state,
+                "rf_estimators": rf_estimators, "max_fit_rows": max_fit_rows,
+                "exclude_columns": exclude_columns or [],
+                "include_columns": include_columns, "split_strategy": split_strategy,
+                "time_column": time_column, "group_column": group_column,
+            },
         )
     if task_type != "binary_classification":
         raise ValueError("Choose binary classification, multiclass classification, or regression.")
@@ -782,7 +794,8 @@ def train_models(
             "may remain unless records are independently and identically distributed."
         )
 
-    return {
+    bundle = {
+        "task_type": "binary_classification",
         "created_at": datetime.now(timezone.utc).isoformat(),
         "preprocessor": preprocessor,
         "estimators": estimators,
@@ -860,6 +873,21 @@ def train_models(
         "champion_test_metrics": test_results[champion_name],
         "importance_by_model": importance_by_model,
     }
+    return attach_reproducibility_metadata(
+        bundle, frame,
+        {
+            "task_type": "binary_classification", "target_column": target_column,
+            "positive_label": str(positive_label), "test_size": test_size,
+            "random_state": random_state, "scratch_epochs": scratch_epochs,
+            "scratch_learning_rate": scratch_learning_rate, "scratch_l2": scratch_l2,
+            "rf_estimators": rf_estimators, "max_fit_rows": max_fit_rows,
+            "exclude_columns": exclude_columns or [], "include_columns": include_columns,
+            "split_strategy": split_strategy, "time_column": time_column,
+            "group_column": group_column, "threshold_objective": threshold_objective,
+            "false_positive_cost": false_positive_cost,
+            "false_negative_cost": false_negative_cost, "subgroup_column": subgroup_column,
+        },
+    )
 
 
 def score_frame(

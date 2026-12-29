@@ -125,6 +125,12 @@ def test_train_compare_and_score_full_workflow():
     assert len(bundle["estimators"]) == 3
     assert bundle["champion_name"] in bundle["estimators"]
     assert bundle["champion_test_metrics"]["roc_auc"] is not None
+    assert len(bundle["dataset_fingerprint"]["sha256"]) == 64
+    assert len(bundle["dataset_fingerprint"]["schema_sha256"]) == 64
+    assert len(bundle["reproducibility"]["run_fingerprint_sha256"]) == 64
+    assert bundle["model_card"]["model"]["task_type"] == "binary_classification"
+    assert bundle["model_card"]["data"]["labelled_rows_used"] == len(frame)
+    assert bundle["model_card"]["review_status"] == "not_independently_reviewed"
 
     assert bundle["split"]["train_rows"] + bundle["split"]["validation_rows"] + bundle["split"][
         "test_rows"
@@ -623,3 +629,30 @@ def test_binary_training_omits_missing_or_blank_target_rows_and_reports_coverage
         == 509
     )
     assert bundle["target_counts"]["yes"] + bundle["target_counts"]["no"] == 509
+
+
+def test_dataset_fingerprint_is_stable_and_changes_when_data_changes():
+    from bankpropensity.modeling.governance import dataset_fingerprint
+
+    frame = make_frame(rows=120, seed=113)
+    first = dataset_fingerprint(frame)
+    second = dataset_fingerprint(frame.copy(deep=True))
+    changed = frame.copy(deep=True)
+    changed.loc[0, "balance"] = 123456.0
+    third = dataset_fingerprint(changed)
+
+    assert first["sha256"] == second["sha256"]
+    assert first["schema_sha256"] == second["schema_sha256"]
+    assert first["sha256"] != third["sha256"]
+
+
+def test_model_card_discloses_validation_design_and_non_causal_limitations():
+    frame = make_frame(rows=180, seed=211)
+    bundle = train_models(frame, "subscribed", "yes", scratch_epochs=200, rf_estimators=25)
+    card = bundle["model_card"]
+    assert card["methodology"]["validation_strategy"] == "random"
+    assert card["methodology"]["test_rows"] == bundle["split"]["test_rows"]
+    assert card["reproducibility"]["dataset_fingerprint_sha256"] == bundle["dataset_fingerprint"]["sha256"]
+    assert any("causal" in item.lower() for item in card["limitations"])
+    assert card["lineage"]["parent_model_run_id"] is None
+
