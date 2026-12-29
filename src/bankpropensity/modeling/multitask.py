@@ -34,47 +34,19 @@ from sklearn.metrics import (
 )
 from sklearn.model_selection import GroupShuffleSplit, train_test_split
 
-from bankpropensity.data.column_detection import infer_date_columns, infer_identifier_columns
+from bankpropensity.data.column_detection import (
+    infer_boolean_columns,
+    infer_date_columns,
+    infer_identifier_columns,
+    infer_numeric_columns,
+)
 from bankpropensity.modeling.preprocessing import (
     build_preprocessor,
     normalize_input_features,
     reference_values,
 )
 
-POTENTIAL_OUTCOME_FIELDS = {
-    "subscribed",
-    "subscription_status",
-    "churn",
-    "churned",
-    "is_churned",
-    "churn_status",
-    "churn_flag",
-    "attrition",
-    "attrited",
-    "converted",
-    "conversion",
-    "response",
-    "response_status",
-    "campaign_outcome",
-    "outcome",
-    "target",
-    "deposit",
-    "y",
-    "revenue",
-    "sales",
-    "profit",
-    "loss",
-    "price",
-    "demand",
-    "amount",
-}
-POST_OUTCOME_LEAKAGE_FIELDS = {
-    "duration",
-    "call_duration",
-    "result_after_call",
-    "subscription_status",
-}
-MIN_CLASS_ROWS = 10
+# Column names alone are not sufficient evidence to discard a predictor.\nMIN_CLASS_ROWS = 10
 MIN_REGRESSION_ROWS = 30
 
 
@@ -472,7 +444,7 @@ def _importance(
             grouped[field] = grouped.get(field, 0.0) + float(value)
         total = float(sum(grouped.values())) or 1.0
         result[name] = []
-        for feature, value in sorted(grouped.items(), key=lambda item: item[1], reverse=True)[:25]:
+        for feature, value in sorted(grouped.items(), key=lambda item: item[1], reverse=True):
             kind = (
                 "numeric"
                 if feature in numeric
@@ -565,31 +537,28 @@ def train_multitask_models(
         if str(column).strip()
     }
     excluded_outcome_columns = [
-        str(column)
-        for column in X.columns
-        if str(column).strip().lower() in POTENTIAL_OUTCOME_FIELDS
-        or str(column).strip() in explicit_excluded
+        str(column) for column in X.columns if str(column) in explicit_excluded
     ]
     excluded_target_proxy_columns = _target_copy_columns(frame, target_column)
     excluded_identifier_columns = infer_identifier_columns(X)
+    excluded_constant_columns = [
+        str(column) for column in X.columns if int(X[column].nunique(dropna=True)) <= 1
+    ]
     excluded_group_columns = (
         [str(group_column)]
         if split_strategy == "group" and group_column
         else []
     )
-    excluded_post_outcome_columns = [
-        str(column)
-        for column in X.columns
-        if str(column).strip().lower() in POST_OUTCOME_LEAKAGE_FIELDS
-        and str(column) not in excluded_outcome_columns
-    ]
+    # Generic labels such as "duration" or "status" are not excluded by name alone.
+    # Selected-target leakage checks and explicit user exclusions handle that risk.
+    excluded_post_outcome_columns: list[str] = []
     columns_to_drop = list(
         dict.fromkeys(
             excluded_outcome_columns
             + excluded_target_proxy_columns
             + excluded_identifier_columns
+            + excluded_constant_columns
             + excluded_group_columns
-            + excluded_post_outcome_columns
         )
     )
     X = X.drop(columns=[column for column in columns_to_drop if column in X.columns])
@@ -599,9 +568,9 @@ def train_multitask_models(
     date_columns = infer_date_columns(X)
     if split_strategy == "time" and time_column not in date_columns:
         date_columns.append(str(time_column))
-    boolean_columns = X.select_dtypes(include=["bool"]).columns.astype(str).tolist()
-    raw_numeric = X.select_dtypes(include=[np.number, "bool"]).columns.astype(str).tolist()
-    numeric_columns = list(dict.fromkeys(raw_numeric + date_columns))
+    boolean_columns = infer_boolean_columns(X)
+    raw_numeric = infer_numeric_columns(X)
+    numeric_columns = list(dict.fromkeys(raw_numeric + boolean_columns + date_columns))
     categorical_columns = [
         str(column) for column in X.columns if str(column) not in numeric_columns
     ]
@@ -834,6 +803,7 @@ def train_multitask_models(
         "excluded_outcome_columns": excluded_outcome_columns,
         "excluded_target_proxy_columns": excluded_target_proxy_columns,
         "excluded_identifier_columns": excluded_identifier_columns,
+        "excluded_constant_columns": excluded_constant_columns,
         "excluded_post_outcome_columns": excluded_post_outcome_columns,
         "leakage_warning_columns": [],
         "numeric_columns": fitted_numeric,
