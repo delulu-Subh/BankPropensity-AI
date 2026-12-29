@@ -572,3 +572,96 @@ def test_postgres_tenant_rls_and_worker_role_separation():
             )
             admin.execute("DELETE FROM users WHERE id IN (%s, %s)", (user_a, user_b))
             admin.execute("DELETE FROM organizations WHERE id IN (%s, %s)", (org_a, org_b))
+
+def test_postgres_security_definer_function_privileges_are_least_privilege():
+    """Pin the exact web/worker function grant matrix and definer-role boundary."""
+    expected = {
+        "lookup_user_for_login(citext)": (True, False, True, False, False, True),
+        "purge_expired_idempotency_keys(integer)": (False, False, False, False, False, True),
+        "claim_next_queued_job(text)": (False, True, False, True, False, True),
+        "reclaim_stale_jobs(integer)": (False, True, False, True, False, True),
+    }
+
+    with psycopg.connect(ADMIN_DSN) as admin:
+        rows = admin.execute(
+            """
+            SELECT
+                p.oid::regprocedure::text,
+                owner.rolname,
+                p.prosecdef,
+                COALESCE(p.proconfig, ARRAY[]::text[]),
+                has_function_privilege('bankpropensity_web_login', p.oid, 'EXECUTE'),
+                has_function_privilege('bankpropensity_worker_login', p.oid, 'EXECUTE'),
+                has_function_privilege('bankpropensity_web_runtime', p.oid, 'EXECUTE'),
+                has_function_privilege('bankpropensity_worker_runtime', p.oid, 'EXECUTE'),
+                has_function_privilege('bankpropensity_runtime', p.oid, 'EXECUTE'),
+                has_function_privilege('bankpropensity_definer', p.oid, 'EXECUTE'),
+                EXISTS (
+                    SELECT 1
+                    FROM aclexplode(
+                        COALESCE(p.proacl, acldefault('f', p.proowner))
+                    ) AS privilege
+                    WHERE privilege.grantee = 0
+                      AND privilege.privilege_type = 'EXECUTE'
+                )
+            FROM pg_proc AS p
+            JOIN pg_namespace AS namespace ON namespace.oid = p.pronamespace
+            JOIN pg_roles AS owner ON owner.oid = p.proowner
+            WHERE namespace.nspname = 'public'
+              AND p.oid = ANY(ARRAY[
+                  'public.lookup_user_for_login(citext)'::regprocedure,
+                  'public.purge_expired_idempotency_keys(integer)'::regprocedure,
+                  'public.claim_next_queued_job(text)'::regprocedure,
+                  'public.reclaim_stale_jobs(integer)'::regprocedure
+              ])
+            """
+        ).fetchall()
+
+        assert len(rows) == len(expected)
+        for (
+            signature,
+            owner,
+            security_definer,
+            configuration,
+            web_login,
+            worker_login,
+            web_group,
+            worker_group,
+            shared_runtime,
+            definer_owner,
+            public_execute,
+        ) in rows:
+            function_name = signature.split(".", 1)[-1]
+            assert function_name in expected
+            assert owner == "bankpropensity_definer"
+            assert security_definer is True
+            assert "search_path=pg_catalog, public, pg_temp" in configuration
+            assert (
+                web_login,
+                worker_login,
+                web_group,
+                worker_group,
+                shared_runtime,
+                definer_owner,
+            ) == expected[function_name]
+            assert public_execute is False, (
+                f"PUBLIC must not execute SECURITY DEFINER function {signature}"
+            )
+
+        definer_attributes = admin.execute(
+            "SELECT rolcanlogin, rolsuper, rolcreatedb, rolcreaterole, "
+            "rolinherit, rolbypassrls "
+            "FROM pg_roles WHERE rolname = 'bankpropensity_definer'"
+        ).fetchone()
+        assert definer_attributes == (False, False, False, False, False, False)
+
+        forbidden_memberships = admin.execute(
+            """
+            SELECT
+                pg_has_role('bankpropensity_web_login', 'bankpropensity_definer', 'MEMBER'),
+                pg_has_role('bankpropensity_worker_login', 'bankpropensity_definer', 'MEMBER'),
+                pg_has_role('bankpropensity_web_runtime', 'bankpropensity_definer', 'MEMBER'),
+                pg_has_role('bankpropensity_worker_runtime', 'bankpropensity_definer', 'MEMBER')
+            """
+        ).fetchone()
+        assert forbidden_memberships == (False, False, False, False)
