@@ -399,11 +399,8 @@ def _robust_numeric_anomaly_baseline(
         ),
         "top_k_count": int(top_count),
         "note": (
-            (
-                "A univariate numeric baseline cannot detect all multivariate or categorical "
-                "anomalies. "
-            )
-            "Agreement is descriptive, not ground truth or a fraud finding."
+            "A univariate numeric baseline cannot detect all multivariate or categorical "
+            "anomalies. Agreement is descriptive, not ground truth or a fraud finding."
         ),
     }
 
