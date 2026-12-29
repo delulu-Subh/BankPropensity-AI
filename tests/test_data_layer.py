@@ -39,7 +39,7 @@ def test_profile_reports_missing_duplicates_sensitive_and_id_warnings():
         }
     )
     profile = profile_dataset(frame)
-    assert profile["schema_version"] == 6
+    assert profile["schema_version"] == 7
     assert profile["rows"] == 4
     assert profile["missing_cells"] == 2
     assert profile["duplicate_rows"] == 1
@@ -172,7 +172,7 @@ def test_automl_recommends_binary_target_and_excludes_high_confidence_leakage():
     assert assessment["training_supported"] is True
     assert assessment["recommended_target"] == "subscribed"
     assert "target_copy" in assessment["auto_excluded_columns"]
-    assert "duration" in assessment["auto_excluded_columns"]
+    assert "duration" not in assessment["auto_excluded_columns"]  # no contact/campaign evidence
     assert any(
         item["column"] == "target_copy" and item["severity"] == "critical"
         for item in assessment["leakage_suspects"]
