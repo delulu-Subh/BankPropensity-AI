@@ -693,10 +693,16 @@ class S3Storage(Storage):
                 ) from exc
         self.client = s3_client
         try:
-            self.client.head_bucket(Bucket=self.bucket)
+            # Probe only the application prefix. This keeps the app role compatible
+            # with an IAM policy that scopes s3:ListBucket to the configured prefix.
+            self.client.list_objects_v2(
+                Bucket=self.bucket,
+                Prefix=self.prefix + "/",
+                MaxKeys=1,
+            )
         except Exception as exc:
             raise ArtifactIntegrityError(
-                "S3 storage bucket is unavailable or the configured role lacks access."
+                "S3 application prefix is unavailable or the configured role lacks access."
             ) from exc
 
     def _relative_path(self, path: str | Path) -> PurePosixPath:
