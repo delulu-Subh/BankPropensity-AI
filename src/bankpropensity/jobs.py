@@ -559,6 +559,7 @@ def _execute_job_inner(
                 "rows_analyzed": int(analysis_summary["rows_analyzed"]),
                 "feature_count": int(analysis_summary["feature_count"]),
                 "features_excluded": int(analysis_summary["excluded_feature_count"]),
+                "excluded_features": list(analysis_summary.get("features_excluded") or []),
                 "features_used": list(analysis_summary["features_used"]),
                 "cluster_count": analysis_summary.get("cluster_count"),
                 "silhouette_score": analysis_summary.get("silhouette_score"),
