@@ -1,4 +1,4 @@
-"""Structured JSON logging with sensitive-field redaction."""
+"""Structured JSON logging with recursive sensitive-data redaction."""
 
 from __future__ import annotations
 
@@ -19,25 +19,54 @@ SENSITIVE_KEYS = {
     "token",
     "csrf_token",
     "cookie",
-    "set-cookie",
+    "set_cookie",
     "authorization",
     "signature",
     "signing_key",
+    "private_key",
+    "api_key",
+    "access_key",
+    "client_secret",
+    "database_url",
+    "connection_string",
+    "dsn",
+    "credential",
+    "credentials",
     "record_json",
     "rows",
     "raw_data",
     "file_content",
 }
-_SECRET_VALUE_RE = re.compile(r"(password|secret|token|authorization)=([^&\s]+)", re.I)
+_SECRET_VALUE_RE = re.compile(
+    r"(?i)(password|passwd|secret|token|api[_-]?key|access[_-]?key|"
+    r"client[_-]?secret|authorization)(\\s*[=:]\\s*)([^&\\s,;\\\"']+)"
+)
+_BEARER_RE = re.compile(r"(?i)(\\bBearer\\s+)[A-Za-z0-9._~+/=-]+")
+_URI_CREDENTIAL_RE = re.compile(
+    r"(?i)(\\b(?:postgres(?:ql)?|rediss?|mysql)://[^:/\\s@]+:)([^@\\s/]+)(@)"
+)
+
+
+def redact_text(value: str) -> str:
+    """Redact common secret assignments, bearer tokens, and database/cache URI passwords."""
+    redacted = _SECRET_VALUE_RE.sub(r"\\1\\2[REDACTED]", value)
+    redacted = _BEARER_RE.sub(r"\\1[REDACTED]", redacted)
+    return _URI_CREDENTIAL_RE.sub(r"\\1[REDACTED]\\3", redacted)
 
 
 def redact_value(key: str, value: Any) -> Any:
-    if key.lower() in SENSITIVE_KEYS:
+    """Recursively redact sensitive mapping keys, including keys nested in lists/tuples."""
+    normalized_key = str(key).strip().lower().replace("-", "_")
+    if normalized_key in SENSITIVE_KEYS:
         return REDACTED
     if isinstance(value, dict):
         return {str(k): redact_value(str(k), v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [redact_value("", item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(redact_value("", item) for item in value)
     if isinstance(value, str):
-        return _SECRET_VALUE_RE.sub(r"\1=[REDACTED]", value)
+        return redact_text(value)
     return value
 
 
@@ -49,9 +78,17 @@ class JsonLogFormatter(logging.Formatter):
             "timestamp": datetime.fromtimestamp(record.created, tz=timezone.utc).isoformat(),
             "level": record.levelname,
             "logger": record.name,
-            "message": _SECRET_VALUE_RE.sub(r"\1=[REDACTED]", record.getMessage()),
+            "message": redact_text(record.getMessage()),
         }
-        for attr in ("request_id", "org_id", "user_id", "job_id", "method", "path", "status_code"):
+        for attr in (
+            "request_id",
+            "org_id",
+            "user_id",
+            "job_id",
+            "method",
+            "path",
+            "status_code",
+        ):
             value = getattr(record, attr, None)
             if value is not None:
                 payload[attr] = value
@@ -60,10 +97,12 @@ class JsonLogFormatter(logging.Formatter):
             payload["duration_ms"] = round(float(duration_ms), 2)
         extra_data = getattr(record, "data", None)
         if isinstance(extra_data, dict):
-            payload["data"] = {str(k): redact_value(str(k), v) for k, v in extra_data.items()}
+            payload["data"] = redact_value("data", extra_data)
         if record.exc_info:
-            payload["exc_type"] = record.exc_info[0].__name__ if record.exc_info[0] else "Exception"
-            payload["exception"] = self.formatException(record.exc_info)
+            payload["exc_type"] = (
+                record.exc_info[0].__name__ if record.exc_info[0] else "Exception"
+            )
+            payload["exception"] = redact_text(self.formatException(record.exc_info))
         return json.dumps(payload, ensure_ascii=False, default=str)
 
 
