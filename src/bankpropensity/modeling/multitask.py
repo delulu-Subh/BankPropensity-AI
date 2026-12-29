@@ -899,6 +899,8 @@ def train_multitask_models(
         "excluded_user_columns": excluded_user_columns,
         "excluded_time_columns": excluded_time_columns,
         "included_identifier_columns": included_identifier_columns,
+        "included_sensitive_columns": included_sensitive_columns,
+        "excluded_sensitive_columns": excluded_sensitive_columns,
         "excluded_target_proxy_columns": excluded_target_proxy_columns,
         "excluded_identifier_columns": excluded_identifier_columns,
         "excluded_constant_columns": excluded_constant_columns,
