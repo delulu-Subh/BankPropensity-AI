@@ -143,6 +143,13 @@ def postgres_environment(dsn: str) -> tuple[dict[str, str], str]:
         "BANKPROPENSITY_ADMIN_DATABASE_URL",
         "BANKPROPENSITY_DATABASE_URL",
         "BANKPROPENSITY_WORKER_DATABASE_URL",
+        "BANKPROPENSITY_BACKUP_ENCRYPTION_KEY",
+        "BANKPROPENSITY_SECRET_KEY",
+        "BANKPROPENSITY_ARTIFACT_SIGNING_KEY",
+        "BANKPROPENSITY_STORAGE_ENCRYPTION_KEY",
+        "AWS_ACCESS_KEY_ID",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_SESSION_TOKEN",
     ):
         env.pop(credentialed_dsn, None)
     env["PGHOST"] = parsed.hostname
@@ -320,6 +327,15 @@ def create_encrypted_backup(
             "BANKPROPENSITY_SECRET_KEY",
             "BANKPROPENSITY_ARTIFACT_SIGNING_KEY",
             "BANKPROPENSITY_STORAGE_ENCRYPTION_KEY",
+            "PGPASSWORD",
+            "PGUSER",
+            "PGHOST",
+            "PGPORT",
+            "PGDATABASE",
+            "PGSSLMODE",
+            "PGSSLROOTCERT",
+            "PGSSLCERT",
+            "PGSSLKEY",
         ):
             aws_environment.pop(sensitive_name, None)
         result = subprocess.run(
