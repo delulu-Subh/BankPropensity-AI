@@ -141,14 +141,34 @@ def test_restore_never_deletes_a_preexisting_path_when_copytree_fails(
         raise FileExistsError(str(destination))
 
     monkeypatch.setattr(backup_module.shutil, "copytree", fail_copytree)
-    # Assert the rollback cleanup guard itself preserves a path that this invocation
-    # did not create; the full restore flow tests the same ownership flag.
-    target_created_by_restore = False
-    try:
-        backup_module.shutil.copytree(tmp_path / "source", target)
-        target_created_by_restore = True
-    except Exception:
-        if target_created_by_restore:
-            backup_module.shutil.rmtree(target, ignore_errors=True)
+    with pytest.raises(FileExistsError):
+        backup_module._restore_artifacts_and_database(
+            source_instance=tmp_path / "source",
+            target_instance=target,
+            restore_database=lambda: None,
+        )
 
     assert marker.read_text(encoding="utf-8") == "must survive"
+
+
+def test_restore_removes_only_its_own_partial_artifacts_when_database_restore_fails(
+    tmp_path, monkeypatch
+):
+    from bankpropensity import backup as backup_module
+
+    source = tmp_path / "source-instance"
+    source.mkdir()
+    (source / "dataset.dat").write_bytes(b"test")
+    target = tmp_path / "restore-target"
+
+    def fail_database_restore():
+        raise RuntimeError("database restore failed")
+
+    with pytest.raises(RuntimeError, match="database restore failed"):
+        backup_module._restore_artifacts_and_database(
+            source_instance=source,
+            target_instance=target,
+            restore_database=fail_database_restore,
+        )
+
+    assert not target.exists()
