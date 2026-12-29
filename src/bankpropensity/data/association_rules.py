@@ -15,7 +15,6 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-
 MAX_ASSOCIATION_FEATURES = 8
 MAX_CATEGORY_LEVELS = 6
 MAX_SAMPLE_ROWS = 2_500
