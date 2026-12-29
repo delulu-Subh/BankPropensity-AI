@@ -1,5 +1,6 @@
 """Shared worker heartbeat used by application readiness and container health checks."""
 
+# isort: skip_file
 from __future__ import annotations
 
 import os
