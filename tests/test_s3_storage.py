@@ -1,0 +1,181 @@
+"""S3-compatible artifact storage contract tests using a deterministic fake client."""
+
+from __future__ import annotations
+
+# isort: skip_file
+import json
+import shutil
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+from bankpropensity.artifacts import ArtifactIntegrityError
+from bankpropensity.storage import S3Storage, create_storage, new_id
+
+
+class MissingS3Object(Exception):
+    def __init__(self):
+        self.response = {"Error": {"Code": "NoSuchKey"}}
+
+
+class FakeS3Client:
+    def __init__(self):
+        self.objects: dict[tuple[str, str], bytes] = {}
+        self.upload_options: dict[tuple[str, str], dict[str, str]] = {}
+
+    def head_bucket(self, *, Bucket):
+        if not Bucket:
+            raise ValueError("bucket required")
+
+    def upload_file(self, filename, bucket, key, *, ExtraArgs):
+        self.objects[(bucket, key)] = Path(filename).read_bytes()
+        self.upload_options[(bucket, key)] = dict(ExtraArgs)
+
+    def download_file(self, bucket, key, filename):
+        try:
+            payload = self.objects[(bucket, key)]
+        except KeyError as exc:
+            raise MissingS3Object() from exc
+        Path(filename).write_bytes(payload)
+
+    def list_objects_v2(self, *, Bucket, Prefix, ContinuationToken=None):
+        keys = sorted(
+            key for bucket, key in self.objects if bucket == Bucket and key.startswith(Prefix)
+        )
+        if ContinuationToken:
+            keys = [key for key in keys if key > ContinuationToken]
+        page = keys[:1000]
+        truncated = len(keys) > len(page)
+        return {
+            "Contents": [{"Key": key} for key in page],
+            "IsTruncated": truncated,
+            "NextContinuationToken": page[-1] if truncated else None,
+        }
+
+    def delete_objects(self, *, Bucket, Delete):
+        errors = []
+        for item in Delete["Objects"]:
+            key = item["Key"]
+            self.objects.pop((Bucket, key), None)
+        return {"Deleted": Delete["Objects"], "Errors": errors}
+
+
+def build_store(tmp_path, client=None):
+    return S3Storage(
+        tmp_path / "cache",
+        bucket="bankpropensity-test",
+        region="ap-southeast-1",
+        prefix="integration-tests/bankpropensity",
+        signing_key="s3-test-signing-key-with-more-than-32-characters",
+        encryption_key="s3-test-encryption-key-with-more-than-32-characters",
+        s3_client=client or FakeS3Client(),
+    )
+
+
+def test_s3_dataset_round_trip_listing_and_remote_delete(tmp_path):
+    client = FakeS3Client()
+    store = build_store(tmp_path, client)
+    frame = pd.DataFrame(
+        {
+            "customer_id": ["00123", "00456"],
+            "age": [21, 35],
+            "subscribed": ["yes", "no"],
+        }
+    )
+
+    dataset_id = store.save_dataset(
+        frame,
+        {"filename": "customers.csv", "created_at": "2026-12-29T00:00:00Z"},
+    )
+    prefix = "integration-tests/bankpropensity/datasets/" + dataset_id + "/"
+    remote = {
+        key: value
+        for (bucket, key), value in client.objects.items()
+        if bucket == "bankpropensity-test" and key.startswith(prefix)
+    }
+    assert set(remote) == {prefix + "data.csv", prefix + "metadata.json"}
+    assert all(value.startswith(b"BPSTOR1:") for value in remote.values())
+    assert all(
+        options.get("ServerSideEncryption") == "AES256"
+        for options in client.upload_options.values()
+    )
+
+    shutil.rmtree(store.dataset_dir(dataset_id))
+    assert store.load_dataset(dataset_id).equals(frame)
+    assert store.list_datasets()[0]["id"] == dataset_id
+
+    store.delete_dataset_files(dataset_id)
+    assert not any(key.startswith(prefix) for _, key in client.objects)
+
+
+def test_s3_model_manifest_is_published_and_model_can_be_loaded(tmp_path):
+    client = FakeS3Client()
+    store = build_store(tmp_path, client)
+    run_id = new_id()
+    organization_id = "s3-tenant-001"
+    manifest = store.save_model(
+        run_id,
+        {"estimator": {"kind": "test", "weights": [0.25, 0.75]}},
+        {"model_type": "test", "created_at": "2026-12-29T00:00:00Z"},
+        organization_id=organization_id,
+    )
+    assert manifest is not None
+    prefix = "integration-tests/bankpropensity/models/" + run_id + "/"
+    keys = [
+        key
+        for bucket, key in client.objects
+        if bucket == "bankpropensity-test" and key.startswith(prefix)
+    ]
+    assert set(keys) == {
+        prefix + "model.joblib",
+        prefix + "metadata.json",
+        prefix + "manifest.json",
+    }
+
+    shutil.rmtree(store.model_dir(run_id))
+    bundle = store.load_model(
+        run_id,
+        organization_id=organization_id,
+        require_signature=True,
+    )
+    assert bundle == {"estimator": {"kind": "test", "weights": [0.25, 0.75]}}
+
+
+def test_s3_export_round_trip_and_delete(tmp_path):
+    client = FakeS3Client()
+    store = build_store(tmp_path, client)
+    export_id = new_id()
+    payload = b"encrypted export payload"
+    store.save_export(export_id, ".csv", payload)
+
+    assert store.load_export(export_id, ".csv") == payload
+    key = "integration-tests/bankpropensity/exports/" + export_id + ".csv"
+    assert (("bankpropensity-test", key) in client.objects)
+    store.delete_export_file(export_id, ".csv")
+    assert ("bankpropensity-test", key) not in client.objects
+
+
+def test_s3_storage_requires_a_bucket_when_selected(tmp_path, monkeypatch):
+    monkeypatch.setenv("BANKPROPENSITY_STORAGE_BACKEND", "s3")
+    monkeypatch.delenv("BANKPROPENSITY_S3_BUCKET", raising=False)
+    with pytest.raises(ArtifactIntegrityError, match="BANKPROPENSITY_S3_BUCKET"):
+        create_storage(
+            tmp_path / "cache",
+            signing_key="s3-test-signing-key-with-more-than-32-characters",
+            encryption_key="s3-test-encryption-key-with-more-than-32-characters",
+        )
+
+
+def test_s3_production_rejects_plain_http_custom_endpoint(tmp_path, monkeypatch):
+    monkeypatch.setenv("BANKPROPENSITY_ENV", "production")
+    with pytest.raises(ArtifactIntegrityError, match="must use HTTPS"):
+        S3Storage(
+            tmp_path / "cache",
+            bucket="bankpropensity-test",
+            region="ap-southeast-1",
+            endpoint_url="http://object-store.internal",
+            signing_key="s3-test-signing-key-with-more-than-32-characters",
+            encryption_key="s3-test-encryption-key-with-more-than-32-characters",
+            s3_client=FakeS3Client(),
+        )
