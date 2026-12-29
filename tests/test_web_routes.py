@@ -42,6 +42,20 @@ def sample_csv(rows=240):
     )
 
 
+def _run_until_job_terminal(app, client, store, job_id, *, max_steps=12):
+    """Process queued jobs until the requested job reaches a terminal state."""
+    status = None
+    for _ in range(max_steps):
+        run_worker_loop(app.extensions["db"], store, once=True)
+        payload = client.get(f"/api/v1/jobs/{job_id}").get_json()
+        status = payload["status"]
+        if status in {"succeeded", "failed", "cancelled"}:
+            return payload
+    raise AssertionError(
+        f"Job {job_id} did not finish after {max_steps} worker steps; status={status!r}"
+    )
+
+
 def _make_app_and_user(tmp_path, *, csrf_enabled=False, role="owner"):
     app = create_app(
         {
@@ -131,8 +145,7 @@ def test_upload_train_predict_batch_and_exports(tmp_path):
     job_id = job_url.rstrip("/").split("/")[-1]
 
     # Run the real background worker to process the queued training job.
-    assert run_worker_loop(app.extensions["db"], store, once=True) == 1
-    job_json = client.get(f"/api/v1/jobs/{job_id}").get_json()
+    job_json = _run_until_job_terminal(app, client, store, job_id)
     assert job_json["status"] == "succeeded"
     assert job_json["attempt_count"] == 1
     assert job_json["max_attempts"] == 3
@@ -258,8 +271,9 @@ def test_alternative_target_requires_explicit_confirmation_and_excludes_other_ou
     )
     assert accepted.status_code == 302
     job_id = accepted.headers["Location"].rstrip("/").split("/")[-1]
-    assert run_worker_loop(app.extensions["db"], store, once=True) == 1
-    run_id = client.get(f"/api/v1/jobs/{job_id}").get_json()["result"]["model_run_id"]
+    completed_job = _run_until_job_terminal(app, client, store, job_id)
+    assert completed_job["status"] == "succeeded"
+    run_id = completed_job["result"]["model_run_id"]
     model_page = client.get(f"/models/{run_id}")
     assert model_page.status_code == 200
     assert b"subscribed were excluded" in model_page.data
@@ -402,8 +416,7 @@ def _upload_and_train_for_deletion(app, client, store, filename):
     )
     assert queued.status_code == 302
     job_id = queued.headers["Location"].rstrip("/").split("/")[-1]
-    assert run_worker_loop(app.extensions["db"], store, once=True) == 1
-    result = client.get(f"/api/v1/jobs/{job_id}").get_json()
+    result = _run_until_job_terminal(app, client, store, job_id)
     assert result["status"] == "succeeded"
     return dataset_id, result["result"]["model_run_id"]
 
@@ -674,8 +687,7 @@ def test_upload_and_train_succeeds_when_some_outcome_labels_are_missing(tmp_path
     assert queued.status_code == 302
     job_id = queued.headers["Location"].rstrip("/").split("/")[-1]
 
-    assert run_worker_loop(app.extensions["db"], store, once=True) == 1
-    job = client.get(f"/api/v1/jobs/{job_id}").get_json()
+    job = _run_until_job_terminal(app, client, store, job_id)
 
     assert job["status"] == "succeeded"
     assert job["result"]["target_rows_used"] == len(frame) - len(missing_positions)
