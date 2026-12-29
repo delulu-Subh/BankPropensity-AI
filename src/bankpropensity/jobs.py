@@ -861,11 +861,26 @@ def _execute_job_inner(
             }
 
         with db.transaction(org_id=org_id, immediate=True) as s:
-            s.execute(
-                "UPDATE jobs SET status = 'succeeded', progress = 100, result = ?, "
-                "completed_at = ?, heartbeat_at = ? WHERE organization_id = ? AND id = ?",
-                (json_dumps(result), utcnow_iso(), utcnow_iso(), org_id, job_id),
+            owned = _owned_job_row(
+                s,
+                db,
+                organization_id=org_id,
+                job_id=job_id,
+                worker_id=worker_id,
             )
+            if owned is None:
+                raise JobLeaseLostError("This worker no longer owns the job lease.")
+            if owned.get("cancel_requested"):
+                raise JobCancelledError("Job cancellation was requested by the user.")
+            completed_at = utcnow_iso()
+            finished = s.execute(
+                "UPDATE jobs SET status = 'succeeded', progress = 100, result = ?, "
+                "completed_at = ?, heartbeat_at = ? WHERE organization_id = ? AND id = ? "
+                "AND worker_id = ? AND status = 'running'",
+                (json_dumps(result), completed_at, completed_at, org_id, job_id, worker_id),
+            )
+            if finished.rowcount != 1:
+                raise JobLeaseLostError("This worker no longer owns the job lease.")
             record_audit_event(
                 s,
                 organization_id=org_id,
@@ -888,13 +903,38 @@ def _execute_job_inner(
             _cleanup_staged_batch_input(store, payload)
         return {"status": "succeeded", "result": result}
 
+    except JobLeaseLostError:
+        logger.warning(
+            "Discarding work from a worker that lost its job lease job_id=%s org_id=%s worker_id=%s",
+            job_id,
+            org_id,
+            worker_id,
+        )
+        _discard_uncommitted_export(store, result)
+        return {"status": "lease_lost"}
+
     except JobCancelledError:
         with db.transaction(org_id=org_id, immediate=True) as s:
-            s.execute(
-                "UPDATE jobs SET status = 'cancelled', completed_at = ?, error_code = 'cancelled', "
-                "error_message = 'Cancelled by user request.' WHERE organization_id = ? AND id = ?",
-                (utcnow_iso(), org_id, job_id),
+            owned = _owned_job_row(
+                s,
+                db,
+                organization_id=org_id,
+                job_id=job_id,
+                worker_id=worker_id,
             )
+            if owned is None:
+                _discard_uncommitted_export(store, result)
+                return {"status": "lease_lost"}
+            cancelled = s.execute(
+                "UPDATE jobs SET status = 'cancelled', completed_at = ?, error_code = 'cancelled', "
+                "error_message = 'Cancelled by user request.' "
+                "WHERE organization_id = ? AND id = ? AND worker_id = ? AND status = 'running'",
+                (utcnow_iso(), org_id, job_id, worker_id),
+            )
+            if cancelled.rowcount != 1:
+                _discard_uncommitted_export(store, result)
+                return {"status": "lease_lost"}
+        _discard_uncommitted_export(store, result)
         if kind == "batch_score":
             _cleanup_staged_batch_input(store, payload)
         metrics.inc(
@@ -913,11 +953,25 @@ def _execute_job_inner(
         error_code = exc.__class__.__name__[:80]
         safe_message = _safe_job_error_message(exc)
         with db.transaction(org_id=org_id, immediate=True) as s:
-            s.execute(
-                "UPDATE jobs SET status = 'failed', completed_at = ?, error_code = ?, "
-                "error_message = ? WHERE organization_id = ? AND id = ?",
-                (utcnow_iso(), error_code, safe_message, org_id, job_id),
+            owned = _owned_job_row(
+                s,
+                db,
+                organization_id=org_id,
+                job_id=job_id,
+                worker_id=worker_id,
             )
+            if owned is None:
+                _discard_uncommitted_export(store, result)
+                return {"status": "lease_lost"}
+            failed = s.execute(
+                "UPDATE jobs SET status = 'failed', completed_at = ?, error_code = ?, "
+                "error_message = ? WHERE organization_id = ? AND id = ? "
+                "AND worker_id = ? AND status = 'running'",
+                (utcnow_iso(), error_code, safe_message, org_id, job_id, worker_id),
+            )
+            if failed.rowcount != 1:
+                _discard_uncommitted_export(store, result)
+                return {"status": "lease_lost"}
             record_audit_event(
                 s,
                 organization_id=org_id,
@@ -928,6 +982,7 @@ def _execute_job_inner(
                 outcome="failure",
                 details={"error_code": error_code},
             )
+        _discard_uncommitted_export(store, result)
         if kind == "batch_score":
             _cleanup_staged_batch_input(store, payload)
         metrics.inc(
