@@ -319,13 +319,22 @@ def test_expired_worker_cannot_overwrite_reclaimed_jobs_terminal_state(
     """A's delayed completion must not overwrite the lease now owned by B."""
     import bankpropensity.jobs as jobs_module
 
-    _app, db, org, user, _dataset_id = _workspace(tmp_path)
+    _app, db, org, user, dataset_id = _workspace(tmp_path)
+    model_run_id = uuid.uuid4().hex
+    with db.transaction(org_id=org["id"], user_id=user["id"], immediate=True) as session:
+        session.execute(
+            "INSERT INTO model_runs "
+            "(id, organization_id, dataset_id, created_by, metadata, "
+            "metadata_schema_version, status, created_at) "
+            "VALUES (?, ?, ?, ?, '{}', 2, 'succeeded', ?)",
+            (model_run_id, org["id"], dataset_id, user["id"], utcnow_iso()),
+        )
     queued = enqueue_job(
         db,
         organization_id=org["id"],
         requested_by=user["id"],
         kind="report_pdf",
-        model_run_id=uuid.uuid4().hex,
+        model_run_id=model_run_id,
         payload={},
     )
     worker_a = claim_next_job(db, worker_id="worker-A")
