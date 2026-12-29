@@ -255,6 +255,12 @@
 {% if bundle.get('excluded_target_proxy_columns') %}
   <section class="notice warn-notice"><b>Copied target fields excluded automatically</b><p>{{ bundle.excluded_target_proxy_columns|join(', ') }} matched the selected target on at least 99.5% of comparable rows and were excluded from model predictors.</p></section>
 {% endif %}
+{% if bundle.get('excluded_sensitive_columns') %}
+  <section class="notice"><b>Potentially sensitive fields excluded by default</b><p>{{ bundle.excluded_sensitive_columns|join(', ') }} were left out based on column-name screening. This is a precaution, not a definitive legal classification. Review whether these fields are necessary and appropriate before explicitly including them.</p></section>
+{% endif %}
+{% if bundle.get('included_sensitive_columns') %}
+  <section class="notice warn-notice"><b>Potentially sensitive fields explicitly included</b><p>{{ bundle.included_sensitive_columns|join(', ') }} were retained because you selected them. Review privacy, legal basis, fairness, and possible proxy discrimination.</p></section>
+{% endif %}
 {% if bundle.get('excluded_identifier_columns') %}
   <section class="notice"><b>Identifier-like fields excluded by default</b><p>{{ bundle.excluded_identifier_columns|join(', ') }} were removed to reduce memorization and potential leakage.</p></section>
 {% endif %}
