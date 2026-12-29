@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
+import io
 import json
+import pathlib
 import re
-from io import BytesIO
-from pathlib import Path
 
 import pytest
 
@@ -30,7 +30,7 @@ CSV = (
 PASSWORD = "ReleaseGate!Password2026"
 
 
-def make_app(tmp_path: Path, *, csrf_enabled: bool = False):
+def make_app(tmp_path: pathlib.Path, *, csrf_enabled: bool = False):
     return create_app(
         {
             "TESTING": True,
@@ -65,7 +65,7 @@ def login(client, email: str):
 def upload_csv(client, filename: str = "release-gate.csv") -> str:
     response = client.post(
         "/datasets/upload",
-        data={"file": (BytesIO(CSV), filename)},
+        data={"file": (io.BytesIO(CSV), filename)},
         content_type="multipart/form-data",
     )
     assert response.status_code == 302
