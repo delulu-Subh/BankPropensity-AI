@@ -24,7 +24,7 @@ _NUMERIC_DATE_PARTS = re.compile(
 _FOUR_DIGIT_YEAR = re.compile(r"\b\d{4}\b")
 _MONTH_NAME = re.compile(
     r"\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|"
-    r"jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|"
+    r"jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|"
     r"nov(?:ember)?|dec(?:ember)?)\b",
     re.IGNORECASE,
 )
