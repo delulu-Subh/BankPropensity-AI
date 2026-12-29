@@ -55,8 +55,6 @@ _REGRESSION_TARGET_NAMES = {
     "price",
     "demand",
     "amount",
-    "balance",
-    "accountbalance",
     "transactionamount",
     "salesamount",
     "value",
