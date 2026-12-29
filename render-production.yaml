@@ -1,0 +1,138 @@
+# Separate production candidate. This file does not replace the public demo render.yaml.
+# The Render Blueprint is planned with create_new and must be explicitly approved
+# before any resource is provisioned. Existing Free demo resources remain untouched.
+
+previews:
+  generation: off
+
+envVarGroups:
+  - name: bankpropensity-production-shared-secrets
+    envVars:
+      - key: BANKPROPENSITY_ENV
+        value: production
+      - key: BANKPROPENSITY_SECRET_KEY
+        generateValue: true
+      - key: BANKPROPENSITY_ARTIFACT_SIGNING_KEY
+        generateValue: true
+      - key: BANKPROPENSITY_STORAGE_ENCRYPTION_KEY
+        generateValue: true
+      - key: BANKPROPENSITY_METRICS_TOKEN
+        generateValue: true
+
+databases:
+  # Empty means deny all external clients. This is intentional until the production
+  # web/worker outbound CIDRs are copied from their Render Connect -> Outbound panels.
+  # Keep deployments disabled until those exact CIDRs and verified-TLS external DSNs
+  # have been configured. Do not replace this with 0.0.0.0/0.
+  - name: bankpropensity-production-db
+    databaseName: bankpropensity
+    user: bp_admin
+    postgresMajorVersion: "18"
+    region: singapore
+    plan: 0.5c-1g
+    diskSizeGB: 15
+    storageAutoscalingEnabled: true
+    ipAllowList: []
+
+services:
+  # Key Value requires an explicit allowlist. Empty is fail-closed; after both
+  # services exist, add only their exact outbound CIDRs before the first deploy.
+  - type: keyvalue
+    name: bankpropensity-production-redis
+    region: singapore
+    plan: 1g
+    maxmemoryPolicy: noeviction
+    persistenceMode: journal-snapshot
+    ipAllowList: []
+
+  - type: web
+    name: bankpropensity-production-web
+    runtime: docker
+    region: singapore
+    branch: main
+    plan: 1c-2g
+    numInstances: 1
+    autoDeployTrigger: off
+    healthCheckPath: /health/ready
+    maxShutdownDelaySeconds: 120
+    envVars:
+      - fromGroup: bankpropensity-production-shared-secrets
+      - key: BANKPROPENSITY_COOKIE_SECURE
+        value: "1"
+      - key: BANKPROPENSITY_GUEST_ACCESS
+        value: "0"
+      - key: BANKPROPENSITY_TRUSTED_PROXIES
+        value: "0"
+      - key: BANKPROPENSITY_INSTANCE
+        value: /var/lib/bankpropensity
+      - key: BANKPROPENSITY_POSTGRES_CA_FILE
+        value: /etc/ssl/certs/ca-certificates.crt
+      - key: BANKPROPENSITY_POSTGRES_MIGRATION_PROFILE
+        value: managed-no-superuser
+      # Use the external Postgres URL, not Render's internal URL. Include
+      # sslmode=verify-full and sslrootcert=/etc/ssl/certs/ca-certificates.crt.
+      - key: BANKPROPENSITY_DATABASE_URL
+        sync: false
+      # Use the external TLS Key Value URL (rediss://), with certificate and
+      # hostname verification. Its allowlist must include this service's egress CIDRs.
+      - key: BANKPROPENSITY_RATE_LIMIT_STORAGE_URI
+        sync: false
+      - key: BANKPROPENSITY_WORKER_HEARTBEAT_BACKEND
+        value: redis
+      - key: BANKPROPENSITY_STORAGE_BACKEND
+        value: s3
+      - key: BANKPROPENSITY_S3_BUCKET
+        sync: false
+      - key: BANKPROPENSITY_S3_REGION
+        value: ap-southeast-1
+      - key: BANKPROPENSITY_S3_PREFIX
+        value: bankpropensity-production
+      - key: BANKPROPENSITY_S3_KMS_KEY_ID
+        sync: false
+      - key: AWS_REGION
+        value: ap-southeast-1
+      # Configure AWS_ROLE_ARN for Render Pro OIDC, or add a restricted
+      # AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY pair manually on Hobby.
+
+  - type: worker
+    name: bankpropensity-production-worker
+    runtime: docker
+    region: singapore
+    branch: main
+    plan: 2c-8g
+    numInstances: 1
+    autoDeployTrigger: off
+    maxShutdownDelaySeconds: 120
+    dockerCommand: python -m bankpropensity.worker
+    envVars:
+      - fromGroup: bankpropensity-production-shared-secrets
+      - key: BANKPROPENSITY_INSTANCE
+        value: /var/lib/bankpropensity
+      - key: BANKPROPENSITY_POSTGRES_CA_FILE
+        value: /etc/ssl/certs/ca-certificates.crt
+      - key: BANKPROPENSITY_POSTGRES_MIGRATION_PROFILE
+        value: managed-no-superuser
+      # Use the external Postgres URL, not Render's internal URL. Include
+      # sslmode=verify-full and sslrootcert=/etc/ssl/certs/ca-certificates.crt.
+      - key: BANKPROPENSITY_WORKER_DATABASE_URL
+        sync: false
+      # Use the external TLS Key Value URL (rediss://), with certificate and
+      # hostname verification. Its allowlist must include this service's egress CIDRs.
+      - key: BANKPROPENSITY_RATE_LIMIT_STORAGE_URI
+        sync: false
+      - key: BANKPROPENSITY_WORKER_HEARTBEAT_BACKEND
+        value: redis
+      - key: BANKPROPENSITY_STORAGE_BACKEND
+        value: s3
+      - key: BANKPROPENSITY_S3_BUCKET
+        sync: false
+      - key: BANKPROPENSITY_S3_REGION
+        value: ap-southeast-1
+      - key: BANKPROPENSITY_S3_PREFIX
+        value: bankpropensity-production
+      - key: BANKPROPENSITY_S3_KMS_KEY_ID
+        sync: false
+      - key: AWS_REGION
+        value: ap-southeast-1
+      # Configure AWS_ROLE_ARN for Render Pro OIDC, or add a restricted
+      # AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY pair manually on Hobby.

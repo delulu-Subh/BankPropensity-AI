@@ -1,0 +1,19 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "TrustOneExactRenderService",
+      "Effect": "Allow",
+      "Principal": {
+        "Federated": "arn:aws:iam::REPLACE_WITH_ACCOUNT_ID:oidc-provider/oidc.render.com/REPLACE_WITH_WORKSPACE_ID"
+      },
+      "Action": "sts:AssumeRoleWithWebIdentity",
+      "Condition": {
+        "StringEquals": {
+          "oidc.render.com/REPLACE_WITH_WORKSPACE_ID:aud": "sts.amazonaws.com",
+          "oidc.render.com/REPLACE_WITH_WORKSPACE_ID:sub": "workspace:REPLACE_WITH_WORKSPACE_ID:environment:default:service:REPLACE_WITH_SERVICE_ID"
+        }
+      }
+    }
+  ]
+}

@@ -63,6 +63,12 @@ def hash_identifier_for_rate_limit(value: str) -> str:
     return hashlib.sha256(value.strip().lower().encode("utf-8")).hexdigest()[:16]
 
 
+def _api_error_response(code: int, message: str):
+    return jsonify(
+        {"error": message, "code": code, "request_id": getattr(g, "request_id", None)}
+    ), code
+
+
 def role_has_permission(role: str | None, permission: str) -> bool:
     if not role:
         return False
@@ -546,7 +552,7 @@ def login_required(view: Callable[..., Any]) -> Callable[..., Any]:
     def wrapped(*args: Any, **kwargs: Any) -> Any:
         if getattr(g, "user", None) is None:
             if request.path.startswith("/api/"):
-                return jsonify({"error": "authentication_required"}), 401
+                return _api_error_response(401, "Authentication is required.")
             next_target = request.full_path.rstrip("?") if request.method == "GET" else ""
             if next_target and next_target.startswith("/") and not next_target.startswith("//"):
                 return redirect(url_for("main.login", next=next_target))
@@ -563,7 +569,7 @@ def require_permission(permission: str) -> Callable[[Callable[..., Any]], Callab
             user = getattr(g, "user", None)
             if user is None:
                 if request.path.startswith("/api/"):
-                    return jsonify({"error": "authentication_required"}), 401
+                    return _api_error_response(401, "Authentication is required.")
                 return redirect(url_for("main.login"))
             if not role_has_permission(user.get("role"), permission):
                 try:

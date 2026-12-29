@@ -445,6 +445,7 @@ body.app-shell {
 .app-content.container {
   width: min(100%, var(--bp-content-width));
   max-width: var(--bp-content-width);
+  min-width: 0;
   flex: 1 0 auto;
   margin: 0 auto;
   padding: clamp(28px, 3.2vw, 46px) clamp(22px, 3.2vw, 48px) 58px;
@@ -1326,7 +1327,9 @@ body.app-shell {
 
 .app-content table caption {
   padding: 12px 14px;
-  color: var(--bp-dim);
+  border-bottom: 1px solid rgba(178, 203, 226, .12);
+  background: #0d1723;
+  color: #bdc9d6;
   font-size: 10px;
   text-align: left;
 }
@@ -1349,7 +1352,13 @@ body.app-shell {
 .app-content td {
   padding: 12px 13px;
   border-bottom: 1px solid rgba(178, 203, 226, .08);
+  background: #0c1724;
+  color: #c8d4df;
   vertical-align: top;
+}
+
+.app-content tbody tr:nth-child(even) td {
+  background: #101d2b;
 }
 
 .app-content tbody tr:last-child td {
@@ -1369,7 +1378,7 @@ body.app-shell {
 }
 
 .app-content td small {
-  color: var(--bp-dim);
+  color: #b1c0ce;
   font-size: 9px;
 }
 
@@ -1385,7 +1394,7 @@ body.app-shell {
 }
 
 .app-content .muted {
-  color: var(--bp-dim);
+  color: #bdc9d6;
 }
 
 .app-content .examples {
@@ -1397,9 +1406,10 @@ body.app-shell {
 
 .app-content .examples span {
   padding: 3px 6px;
-  border: 1px solid rgba(178, 203, 226, .11);
+  border: 1px solid rgba(178, 203, 226, .16);
   border-radius: 6px;
-  color: #9dabb8;
+  background: #172638;
+  color: #c5d1dc;
   font-size: 9px;
   white-space: nowrap;
 }
@@ -1710,11 +1720,15 @@ body.app-shell {
 }
 
 .app-content .dropzone b {
+  max-width: 100%;
+  overflow-wrap: anywhere;
   color: #e5eef7;
   font-size: 13px;
 }
 
 .app-content .dropzone small {
+  max-width: 100%;
+  overflow-wrap: anywhere;
   color: var(--bp-dim);
   font-size: 10px;
 }
@@ -2139,6 +2153,18 @@ body.app-shell {
   padding: 0 13px;
   font-size: 10px;
 }
+
+.app-shell .app-topbar a.button.secondary {
+  border-color: #31516a;
+  background: #16364d;
+  color: #f2f7fb;
+}
+
+.app-shell .app-topbar a.button.secondary:hover:not(:disabled) {
+  border-color: #476d88;
+  background: #1d4b68;
+  color: #ffffff;
+}
 .app-content .success {
   color: var(--bp-success);
 }
@@ -2279,5 +2305,41 @@ body.app-shell.sidebar-open {
 @media (max-width: 900px) {
   .app-content .prediction-layout .result-panel {
     position: static;
+  }
+}
+
+/* Keep authenticated and public workspace shells inside narrow viewports. */
+@media (max-width: 680px) {
+  .app-layout,
+  .app-main,
+  .app-main.public-main {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  .app-main.has-sidebar {
+    margin-left: 0 !important;
+    margin-right: 0 !important;
+    transition: none !important;
+  }
+
+  .app-main.public-main {
+    margin-left: 0;
+    margin-right: 0;
+    padding-left: 0;
+    padding-right: 0;
+  }
+
+  .app-content.container {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+
+  .app-shell .app-footer {
+    width: 100%;
+    max-width: 100%;
   }
 }

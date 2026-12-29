@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "bankpropensity-ai"
-version = "2.3.29"
+version = "2.3.30"
 description = "Domain-agnostic tabular data profiling, automated analysis, AutoML, scoring, and reporting"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -24,6 +24,7 @@ dependencies = [
 
 [project.optional-dependencies]
 prod = [
+  "boto3>=1.35,<2",
   "gunicorn>=25.1.0,<28",
   "psycopg[binary]>=3.2,<4",
   "psycopg-pool>=3.2,<4",

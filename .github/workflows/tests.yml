@@ -6,9 +6,14 @@ on:
   pull_request:
     branches: [main]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -53,6 +58,7 @@ jobs:
 
   postgres-integration:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     services:
       postgres:
         image: postgres:16
@@ -140,9 +146,10 @@ jobs:
           test "$ready" -eq 1
       - name: Install production and test dependencies
         run: python -m pip install --upgrade pip && python -m pip install -e ".[prod,dev]"
-      - name: Apply migrations as a PostgreSQL superuser with verified TLS
+      - name: Apply managed PostgreSQL migrations with verified TLS
         env:
           BANKPROPENSITY_ENV: production
+          BANKPROPENSITY_POSTGRES_MIGRATION_PROFILE: managed-no-superuser
           BANKPROPENSITY_POSTGRES_CA_FILE: ${{ runner.temp }}/bankpropensity-postgres-tls/ca.crt
           BANKPROPENSITY_ADMIN_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/bankpropensity?sslmode=verify-full&sslrootcert=${{ runner.temp }}/bankpropensity-postgres-tls/ca.crt
         run: python -m bankpropensity.cli migrate
@@ -176,8 +183,26 @@ jobs:
 
   container-build:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7.0.1
+      - name: Validate production Docker Compose wiring
+        env:
+          POSTGRES_PASSWORD: compose-ci-postgres-password
+          POSTGRES_TLS_DIR: ${{ runner.temp }}/compose-postgres-tls
+          REDIS_TLS_DIR: ${{ runner.temp }}/compose-redis-tls
+          BANKPROPENSITY_ADMIN_DATABASE_URL: postgresql://admin-role:admin-password@postgres:5432/bankpropensity
+          BANKPROPENSITY_SECRET_KEY: compose-ci-session-secret-key-at-least-32-characters
+          BANKPROPENSITY_ARTIFACT_SIGNING_KEY: compose-ci-signing-key-at-least-32-characters
+          BANKPROPENSITY_STORAGE_ENCRYPTION_KEY: compose-ci-encryption-key-at-least-32-characters
+          BANKPROPENSITY_DATABASE_URL: postgresql://web-role:web-password@postgres:5432/bankpropensity
+          BANKPROPENSITY_WORKER_DATABASE_URL: postgresql://worker-role:worker-password@postgres:5432/bankpropensity
+          BANKPROPENSITY_PUBLIC_HOST: bankpropensity-ci.example.test
+        run: |
+          set -euo pipefail
+          mkdir -p "$POSTGRES_TLS_DIR" "$REDIS_TLS_DIR"
+          docker compose config --format json > "$RUNNER_TEMP/bankpropensity-compose.json"
+          PYTHONPATH=src python scripts/check_compose_contract.py "$RUNNER_TEMP/bankpropensity-compose.json"
       - name: Build production Docker image
         run: docker build --pull --tag bankpropensity-ai:ci .
       - name: Boot the public demo with encrypted storage
@@ -214,6 +239,7 @@ jobs:
 
   browser-e2e:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-python@v7.1.0
@@ -224,7 +250,10 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -e ".[prod,dev]" playwright
-          python -m playwright install --with-deps chromium
+          python -m playwright install --with-deps chromium firefox webkit
+          npm install --prefix "$RUNNER_TEMP/axe-core" --no-save --ignore-scripts axe-core@4.14.1
+          mkdir -p src/bankpropensity/static
+          cp "$RUNNER_TEMP/axe-core/node_modules/axe-core/axe.min.js" src/bankpropensity/static/axe-core.min.js
       - name: Start isolated local application
         env:
           BANKPROPENSITY_ENV: development
@@ -244,17 +273,68 @@ jobs:
           done
           cat "$RUNNER_TEMP/gunicorn-e2e.log"
           exit 1
-      - name: Exercise browser upload, profile, and deletion workflow
-        run: python scripts/browser_smoke_test.py http://127.0.0.1:8000
-      - name: Stop local application
+      - name: Exercise upload, profile and deletion in Chromium, Firefox and WebKit
+        run: |
+          set -euo pipefail
+          for browser in chromium firefox webkit; do
+            python scripts/browser_smoke_test.py http://127.0.0.1:8000 "$browser"
+          done
+      - name: Start isolated authenticated ML application and worker
+        env:
+          BANKPROPENSITY_ENV: test
+          BANKPROPENSITY_INSTANCE: ${{ runner.temp }}/bankpropensity-browser-ml-e2e
+          BANKPROPENSITY_HOST: 127.0.0.1
+          BANKPROPENSITY_TRUSTED_PROXIES: "0"
+        run: |
+          set -euo pipefail
+          mkdir -p "$BANKPROPENSITY_INSTANCE"
+          python -m bankpropensity.cli migrate
+          gunicorn --bind 127.0.0.1:8001 --workers 1 --threads 2 --timeout 60 wsgi:app > "$RUNNER_TEMP/gunicorn-ml-e2e.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/gunicorn-ml-e2e.pid"
+          for attempt in $(seq 1 30); do
+            if [ -s "$BANKPROPENSITY_INSTANCE/.artifact-signing-key" ]; then
+              break
+            fi
+            sleep 1
+          done
+          test -s "$BANKPROPENSITY_INSTANCE/.artifact-signing-key"
+          python -m bankpropensity.worker --poll-interval 0.2 > "$RUNNER_TEMP/worker-ml-e2e.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/worker-ml-e2e.pid"
+          for attempt in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8001/health/ready >/dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/gunicorn-ml-e2e.log"
+          cat "$RUNNER_TEMP/worker-ml-e2e.log"
+          exit 1
+      - name: Exercise authenticated training, scoring and report exports
+        env:
+          BANKPROPENSITY_INSTANCE: ${{ runner.temp }}/bankpropensity-browser-ml-e2e
+        run: python scripts/browser_ml_workflow_test.py http://127.0.0.1:8001
+      - name: Capture authenticated ML application logs on failure
+        if: failure()
+        run: |
+          echo "===== Authenticated ML Gunicorn log ====="
+          tail -n 200 "$RUNNER_TEMP/gunicorn-ml-e2e.log" || true
+          echo "===== Authenticated ML worker log ====="
+          tail -n 200 "$RUNNER_TEMP/worker-ml-e2e.log" || true
+      - name: Stop local applications and worker
         if: always()
         run: |
-          if [ -f "$RUNNER_TEMP/gunicorn-e2e.pid" ]; then
-            kill "$(cat "$RUNNER_TEMP/gunicorn-e2e.pid")" || true
-          fi
+          for pid_file in \
+            "$RUNNER_TEMP/gunicorn-e2e.pid" \
+            "$RUNNER_TEMP/gunicorn-ml-e2e.pid" \
+            "$RUNNER_TEMP/worker-ml-e2e.pid"; do
+            if [ -f "$pid_file" ]; then
+              kill "$(cat "$pid_file")" || true
+            fi
+          done
 
   dependency-audit:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-python@v7.1.0
@@ -270,3 +350,5 @@ jobs:
         # Temporary exception: no patched Pillow wheel is available on the configured index.
         # The application accepts CSV/XLSX only and does not invoke Pillow ImageMath.
         run: pip-audit --skip-editable --ignore-vuln CVE-2026-137940
+      - name: Verify dependency exception remains unreachable
+        run: python scripts/check_dependency_exceptions.py

@@ -1,5 +1,24 @@
 # Changelog
 
+## 2.3.30 — 2026-12-29 to 2026-12-30 · Enterprise STLC and production Compose hardening
+
+- Verify decoded PostgreSQL login identities, not only DSN string inequality, in the Compose release contract.
+- Add adversarial tests for cross-tenant model/job/export/API IDs, concurrent idempotency replays and simultaneous worker claims.
+- Add AES-GCM encrypted PostgreSQL + artifact backup/restore tooling with SHA-256 manifests, TLS-verified libpq settings, S3 KMS upload and safe archive extraction.
+- Expand CI browser coverage to Chromium, Firefox and WebKit; correct the Pillow advisory note to match the upstream no-patched-version status.
+- Add an authenticated k6 baseline for dashboard, list and API read workloads.
+
+- Fence every worker job mutation by both worker ID and monotonically increasing claim generation; reset progress and prior-attempt error metadata when SQLite/PostgreSQL reclaims a job.
+- Fix nonlinear/tree-model single-record explanations under pandas 3.1 when HTML form inputs arrive as strings and training-reference values are numeric.
+- Clear transient job-polling warnings after a successful reconnect and add an offline/reconnect polling regression.
+- Extend isolated Chromium CI coverage to authenticated upload → training → worker polling → single/batch scoring → CSV/XLSX/PDF export, logout session revocation, anonymous denial and cross-tenant resource isolation.
+- Add browser checks for accessible names on training/prediction/batch controls and narrow-viewport overflow; update QA/enterprise audit evidence and record the current Render production provisioning gap.
+
+- Supply the mandatory AES-GCM storage-encryption key to both production Compose web and worker services.
+- Align web and worker heartbeat files with the shared persistent artifact volume.
+- Add a resolved Docker Compose contract validator and regression tests for shared secrets, distinct web/worker PostgreSQL roles and shared artifact/heartbeat storage.
+- Gate CI on the production Compose contract and add the enterprise STLC findings, adversarial test matrix, performance and chaos plan.
+
 ## 2.3.29 — 2026-12-29 · QA release hardening
 
 - Fail production readiness when the shared worker heartbeat is missing, stale, invalid, or unavailable; keep the public free demo profile unchanged.

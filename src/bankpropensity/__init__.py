@@ -1,3 +1,3 @@
 """BankPropensity AI: domain-agnostic tabular data intelligence and AutoML."""
 
-__version__ = "2.3.27"
+__version__ = "2.3.30"

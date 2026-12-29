@@ -62,7 +62,11 @@ def explain_record(
         raw_row = pd.DataFrame(
             [{column: record.get(column, np.nan) for column in input_cols}]
         )
-        perturbed = pd.concat([raw_row] * len(input_cols), ignore_index=True)
+        # Browser form values arrive as strings. Newer pandas versions may infer
+        # dedicated string dtypes for those columns; a numeric reference value cannot
+        # be assigned into that dtype. Use object columns for this mixed-type staging
+        # frame, then normalize the complete frame against the learned feature schema.
+        perturbed = pd.concat([raw_row] * len(input_cols), ignore_index=True).astype(object)
         for idx, column in enumerate(input_cols):
             perturbed.loc[idx, column] = reference.get(column)
         perturbed = normalize_input_features(

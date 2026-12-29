@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from bankpropensity.auth import record_audit_event
-from bankpropensity.data.io import read_dataset
+from bankpropensity.data.io import DatasetReadError, read_dataset
 from bankpropensity.db import Database, json_dumps, json_loads, utcnow_iso
 from bankpropensity.metrics_obs import metrics
 from bankpropensity.modeling.exports import csv_bytes, metrics_xlsx_bytes
@@ -40,6 +40,10 @@ class JobCancelledError(RuntimeError):
     """Raised cooperatively when a job receives a cancellation request."""
 
 
+class JobLeaseLostError(RuntimeError):
+    """Raised when a worker attempts to mutate a job after its lease was reclaimed."""
+
+
 def request_fingerprint(payload: dict[str, Any]) -> str:
     canonical = json_dumps(payload)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
@@ -56,6 +60,7 @@ def enqueue_job(
     model_run_id: str | None = None,
     idempotency_key: str | None = None,
     fingerprint_payload: dict[str, Any] | None = None,
+    idempotency_ttl_hours: int | None = None,
     request_id: str | None = None,
     source_ip: str | None = None,
 ) -> dict[str, Any]:
@@ -79,9 +84,21 @@ def enqueue_job(
             "payload": payload if fingerprint_payload is None else fingerprint_payload,
         }
     )
+    ttl_hours = (
+        IDEMPOTENCY_TTL_HOURS
+        if idempotency_ttl_hours is None
+        else idempotency_ttl_hours
+    )
+    if (
+        isinstance(ttl_hours, bool)
+        or not isinstance(ttl_hours, int)
+        or not 1 <= ttl_hours <= 24 * 365 * 10
+    ):
+        raise ValueError("Idempotency retention must be between 1 hour and 10 years.")
+
     now = datetime.now(timezone.utc)
     now_iso = now.isoformat()
-    expires_iso = (now + timedelta(hours=IDEMPOTENCY_TTL_HOURS)).isoformat()
+    expires_iso = (now + timedelta(hours=ttl_hours)).isoformat()
 
     with db.transaction(org_id=organization_id, user_id=requested_by, immediate=True) as s:
         if clean_key:
@@ -297,6 +314,11 @@ def reclaim_stale_jobs(db: Database, *, stale_seconds: int = STALE_HEARTBEAT_SEC
                     "WHERE organization_id = ? AND id = ?",
                     (str(job["organization_id"]), str(job["id"])),
                 )
+                s.execute(
+                    "UPDATE job_outbox SET status = 'pending', dispatched_at = NULL, "
+                    "available_at = ? WHERE organization_id = ? AND job_id = ?",
+                    (now_iso, str(job["organization_id"]), str(job["id"])),
+                )
             else:
                 s.execute(
                     "UPDATE jobs SET status = 'failed', completed_at = ?, "
@@ -330,8 +352,9 @@ def claim_next_job(db: Database, *, worker_id: str) -> dict[str, Any] | None:
             job_id = str(row["id"])
             attempts = int(row["attempt_count"]) + 1
             s.execute(
-                "UPDATE jobs SET status = 'running', attempt_count = ?, worker_id = ?, "
-                "heartbeat_at = ?, started_at = COALESCE(started_at, ?) "
+                "UPDATE jobs SET status = 'running', progress = 0, attempt_count = ?, "
+                "worker_id = ?, heartbeat_at = ?, started_at = COALESCE(started_at, ?), "
+                "error_code = NULL, error_message = NULL "
                 "WHERE organization_id = ? AND id = ? AND status = 'queued'",
                 (attempts, worker_id, now_iso, now_iso, org_id, job_id),
             )
@@ -341,25 +364,101 @@ def claim_next_job(db: Database, *, worker_id: str) -> dict[str, Any] | None:
                 (now_iso, org_id, job_id),
             )
             row["status"] = "running"
+            row["progress"] = 0
             row["attempt_count"] = attempts
             row["worker_id"] = worker_id
+            row["error_code"] = None
+            row["error_message"] = None
             row["payload"] = json_loads(row.get("payload"), {})
             row["result"] = json_loads(row.get("result"), {})
             return row
 
 
-def _update_job_progress(db: Database, *, organization_id: str, job_id: str, progress: int) -> None:
+def _owned_job_row(
+    session: Any,
+    db: Database,
+    *,
+    organization_id: str,
+    job_id: str,
+    worker_id: str,
+    attempt_count: int,
+) -> dict[str, Any] | None:
+    """Lock and return a job only while this exact claim generation owns the lease."""
+    query = (
+        "SELECT worker_id, status, cancel_requested, attempt_count FROM jobs "
+        "WHERE organization_id = ? AND id = ?"
+    )
+    if db.backend == "postgres":
+        query += " FOR UPDATE"
+    row = session.fetchone(query, (organization_id, job_id))
+    if (
+        row is None
+        or row.get("status") != "running"
+        or str(row.get("worker_id") or "") != worker_id
+        or int(row.get("attempt_count") or 0) != int(attempt_count)
+    ):
+        return None
+    return row
+
+
+def _discard_uncommitted_export(store: Storage, result: dict[str, Any]) -> None:
+    """Remove an export staged by a worker that did not commit its terminal job state."""
+    export_id = result.get("export_id")
+    extension = result.get("extension")
+    if not isinstance(export_id, str) or extension not in {".csv", ".pdf", ".xlsx"}:
+        return
+    try:
+        store.delete_export_file(validate_id(export_id), str(extension))
+    except Exception:
+        logger.exception("Could not remove an uncommitted export artifact.")
+
+
+def _update_job_progress(
+    db: Database,
+    *,
+    organization_id: str,
+    job_id: str,
+    worker_id: str,
+    attempt_count: int,
+    progress: int,
+) -> None:
     with db.transaction(org_id=organization_id, immediate=True) as s:
-        cancelled = s.scalar(
-            "SELECT cancel_requested FROM jobs WHERE organization_id = ? AND id = ?",
-            (organization_id, job_id),
+        owned = _owned_job_row(
+            s,
+            db,
+            organization_id=organization_id,
+            job_id=job_id,
+            worker_id=worker_id,
+            attempt_count=attempt_count,
         )
-        if cancelled:
+        if owned is None:
+            raise JobLeaseLostError("This worker no longer owns the job lease.")
+        if owned.get("cancel_requested"):
             raise JobCancelledError("Job cancellation was requested by the user.")
-        s.execute(
-            "UPDATE jobs SET progress = ?, heartbeat_at = ? WHERE organization_id = ? AND id = ?",
-            (max(0, min(100, int(progress))), utcnow_iso(), organization_id, job_id),
+        cursor = s.execute(
+            "UPDATE jobs SET progress = ?, heartbeat_at = ? "
+            "WHERE organization_id = ? AND id = ? AND worker_id = ? "
+            "AND attempt_count = ? AND status = 'running'",
+            (
+                max(0, min(100, int(progress))),
+                utcnow_iso(),
+                organization_id,
+                job_id,
+                worker_id,
+                attempt_count,
+            ),
         )
+        if cursor.rowcount != 1:
+            raise JobLeaseLostError("This worker no longer owns the job lease.")
+
+
+def _safe_job_error_message(error: Exception) -> str:
+    """Expose only bounded dataset-parser validation messages to tenant users."""
+    if isinstance(error, DatasetReadError):
+        return str(error)[:400]
+    # In particular, FileNotFoundError and arbitrary ValueError/RuntimeError strings
+    # may contain absolute paths, host details, or other internal deployment metadata.
+    return "Job could not be completed due to an internal error."
 
 
 def _execute_job_inner(
@@ -373,11 +472,65 @@ def _execute_job_inner(
     requested_by = str(job["requested_by"])
     kind = str(job["kind"])
     payload = job.get("payload") or {}
+    worker_id = str(job.get("worker_id") or "")
+    attempt_count = int(job.get("attempt_count") or 0)
     started = time.perf_counter()
+    result: dict[str, Any] = {}
 
     try:
-        result: dict[str, Any] = {}
-        if kind == "train":
+        with db.transaction(org_id=org_id, immediate=True) as lease_session:
+            owned = _owned_job_row(
+                lease_session,
+                db,
+                organization_id=org_id,
+                job_id=job_id,
+                worker_id=worker_id,
+                attempt_count=attempt_count,
+            )
+            if owned is None:
+                raise JobLeaseLostError("This worker no longer owns the job lease.")
+            if owned.get("cancel_requested"):
+                raise JobCancelledError("Job cancellation was requested by the user.")
+
+        # A prior attempt may have committed the trained model and linked it to this
+        # job before losing its final acknowledgement. Resume from that checkpoint
+        # rather than training and publishing a second model.
+        if kind == "train" and job.get("model_run_id"):
+            resumed_model_id = str(job["model_run_id"])
+            with db.transaction(org_id=org_id, immediate=True) as s:
+                owned = _owned_job_row(
+                    s,
+                    db,
+                    organization_id=org_id,
+                    job_id=job_id,
+                    worker_id=worker_id,
+                    attempt_count=attempt_count,
+                )
+                if owned is None:
+                    raise JobLeaseLostError("This worker no longer owns the job lease.")
+                existing_model = s.fetchone(
+                    "SELECT id, champion_name, metadata FROM model_runs "
+                    "WHERE organization_id = ? AND id = ? AND status = 'succeeded'",
+                    (org_id, resumed_model_id),
+                )
+            if existing_model is None:
+                raise RuntimeError("The job's committed model checkpoint is missing.")
+            existing_metadata = json_loads(existing_model.get("metadata"), {})
+            if not isinstance(existing_metadata, dict):
+                existing_metadata = {}
+            result = {
+                "model_run_id": resumed_model_id,
+                "champion_name": str(existing_model.get("champion_name") or ""),
+                "target_rows_used": int(
+                    existing_metadata.get("target_rows_used", existing_metadata.get("rows", 0))
+                    or 0
+                ),
+                "target_rows_dropped": int(existing_metadata.get("target_rows_dropped", 0) or 0),
+            }
+
+        if kind == "train" and result:
+            pass
+        elif kind == "train":
             dataset_id = str(job["dataset_id"])
             with db.transaction(org_id=org_id) as s:
                 ds = s.fetchone(
@@ -410,7 +563,12 @@ def _execute_job_inner(
                 false_negative_cost=float(payload.get("false_negative_cost", 5.0)),
                 subgroup_column=payload.get("subgroup_column"),
                 progress_callback=lambda pct: _update_job_progress(
-                    db, organization_id=org_id, job_id=job_id, progress=pct
+                    db,
+                    organization_id=org_id,
+                    job_id=job_id,
+                    worker_id=worker_id,
+                    attempt_count=attempt_count,
+                    progress=pct,
                 ),
             )
             run_id = new_id()
@@ -436,6 +594,18 @@ def _execute_job_inner(
             artifact_sha = manifest["sha256"] if manifest else None
             try:
                 with db.transaction(org_id=org_id, user_id=requested_by, immediate=True) as s:
+                    owned = _owned_job_row(
+                        s,
+                        db,
+                        organization_id=org_id,
+                        job_id=job_id,
+                        worker_id=worker_id,
+                        attempt_count=attempt_count,
+                    )
+                    if owned is None:
+                        raise JobLeaseLostError("This worker no longer owns the job lease.")
+                    if owned.get("cancel_requested"):
+                        raise JobCancelledError("Job cancellation was requested by the user.")
                     s.execute(
                         "INSERT INTO model_runs "
                         "(id, organization_id, dataset_id, created_by, "
@@ -472,6 +642,14 @@ def _execute_job_inner(
                             "champion_name": bundle["champion_name"],
                         },
                     )
+                    linked = s.execute(
+                        "UPDATE jobs SET model_run_id = ?, heartbeat_at = ? "
+                        "WHERE organization_id = ? AND id = ? "
+                        "AND worker_id = ? AND attempt_count = ? AND status = 'running'",
+                        (run_id, utcnow_iso(), org_id, job_id, worker_id, attempt_count),
+                    )
+                    if linked.rowcount != 1:
+                        raise JobLeaseLostError("This worker no longer owns the job lease.")
             except Exception:
                 # A lost connection may obscure whether COMMIT reached PostgreSQL.
                 # Remove files only after a successful query proves no DB row exists.
@@ -495,11 +673,6 @@ def _execute_job_inner(
                 "target_rows_used": bundle.get("target_rows_used", bundle["row_count"]),
                 "target_rows_dropped": bundle.get("target_rows_dropped", 0),
             }
-            with db.transaction(org_id=org_id, immediate=True) as s:
-                s.execute(
-                    "UPDATE jobs SET model_run_id = ? WHERE organization_id = ? AND id = ?",
-                    (run_id, org_id, job_id),
-                )
             metrics.observe(
                 "bankpropensity_training_duration_seconds", time.perf_counter() - started
             )
@@ -508,13 +681,27 @@ def _execute_job_inner(
             run_id = str(job["model_run_id"])
             input_path = Path(str(payload["input_path"]))
             display_name = str(payload.get("filename", "batch.csv"))
-            _update_job_progress(db, organization_id=org_id, job_id=job_id, progress=15)
+            _update_job_progress(
+                db,
+                organization_id=org_id,
+                job_id=job_id,
+                worker_id=worker_id,
+                attempt_count=attempt_count,
+                progress=15,
+            )
             bundle = store.load_model(run_id, organization_id=org_id, require_signature=True)
             frame = read_dataset(
                 io.BytesIO(store.read_secure_file(input_path, migrate_legacy=True)),
                 display_name,
             )
-            _update_job_progress(db, organization_id=org_id, job_id=job_id, progress=55)
+            _update_job_progress(
+                db,
+                organization_id=org_id,
+                job_id=job_id,
+                worker_id=worker_id,
+                attempt_count=attempt_count,
+                progress=55,
+            )
             scored = score_frame(
                 bundle,
                 frame,
@@ -522,6 +709,8 @@ def _execute_job_inner(
                     db,
                     organization_id=org_id,
                     job_id=job_id,
+                    worker_id=worker_id,
+                    attempt_count=attempt_count,
                     progress=min(90, 55 + int(percent * 0.35)),
                 ),
             )
@@ -551,7 +740,14 @@ def _execute_job_inner(
                 raise FileNotFoundError("Dataset was not found for this organization.")
             frame = store.load_dataset(dataset_id)
             dataset_metadata = store.dataset_metadata(dataset_id)
-            _update_job_progress(db, organization_id=org_id, job_id=job_id, progress=10)
+            _update_job_progress(
+                db,
+                organization_id=org_id,
+                job_id=job_id,
+                worker_id=worker_id,
+                attempt_count=attempt_count,
+                progress=10,
+            )
             analysis_summary, workbook_bytes = run_unsupervised_analysis(
                 frame,
                 method=str(payload.get("method", "")),
@@ -562,6 +758,8 @@ def _execute_job_inner(
                     db,
                     organization_id=org_id,
                     job_id=job_id,
+                    worker_id=worker_id,
+                    attempt_count=attempt_count,
                     progress=min(95, 10 + int(percent * 0.85)),
                 ),
             )
@@ -598,7 +796,14 @@ def _execute_job_inner(
             if not ds or ds.get("deleted_at"):
                 raise FileNotFoundError("Dataset was not found for this organization.")
             frame = store.load_dataset(dataset_id)
-            _update_job_progress(db, organization_id=org_id, job_id=job_id, progress=10)
+            _update_job_progress(
+                db,
+                organization_id=org_id,
+                job_id=job_id,
+                worker_id=worker_id,
+                attempt_count=attempt_count,
+                progress=10,
+            )
             forecast_summary, workbook_bytes = run_time_series_forecast(
                 frame,
                 date_column=str(payload.get("date_column", "")),
@@ -610,6 +815,8 @@ def _execute_job_inner(
                     db,
                     organization_id=org_id,
                     job_id=job_id,
+                    worker_id=worker_id,
+                    attempt_count=attempt_count,
                     progress=min(95, 10 + int(percent * 0.85)),
                 ),
             )
@@ -641,7 +848,14 @@ def _execute_job_inner(
 
         elif kind == "report_pdf":
             run_id = str(job["model_run_id"])
-            _update_job_progress(db, organization_id=org_id, job_id=job_id, progress=20)
+            _update_job_progress(
+                db,
+                organization_id=org_id,
+                job_id=job_id,
+                worker_id=worker_id,
+                attempt_count=attempt_count,
+                progress=20,
+            )
             bundle = store.load_model(run_id, organization_id=org_id, require_signature=True)
             metadata = store.model_metadata(run_id)
             data = build_decision_report(metadata, bundle)
@@ -655,7 +869,14 @@ def _execute_job_inner(
 
         elif kind == "metrics_xlsx":
             run_id = str(job["model_run_id"])
-            _update_job_progress(db, organization_id=org_id, job_id=job_id, progress=20)
+            _update_job_progress(
+                db,
+                organization_id=org_id,
+                job_id=job_id,
+                worker_id=worker_id,
+                attempt_count=attempt_count,
+                progress=20,
+            )
             bundle = store.load_model(run_id, organization_id=org_id, require_signature=True)
             metadata = store.model_metadata(run_id)
             data = metrics_xlsx_bytes(bundle, metadata)
@@ -668,11 +889,35 @@ def _execute_job_inner(
             }
 
         with db.transaction(org_id=org_id, immediate=True) as s:
-            s.execute(
-                "UPDATE jobs SET status = 'succeeded', progress = 100, result = ?, "
-                "completed_at = ?, heartbeat_at = ? WHERE organization_id = ? AND id = ?",
-                (json_dumps(result), utcnow_iso(), utcnow_iso(), org_id, job_id),
+            owned = _owned_job_row(
+                s,
+                db,
+                organization_id=org_id,
+                job_id=job_id,
+                worker_id=worker_id,
+                attempt_count=attempt_count,
             )
+            if owned is None:
+                raise JobLeaseLostError("This worker no longer owns the job lease.")
+            if owned.get("cancel_requested"):
+                raise JobCancelledError("Job cancellation was requested by the user.")
+            completed_at = utcnow_iso()
+            finished = s.execute(
+                "UPDATE jobs SET status = 'succeeded', progress = 100, result = ?, "
+                "completed_at = ?, heartbeat_at = ? WHERE organization_id = ? AND id = ? "
+                "AND worker_id = ? AND attempt_count = ? AND status = 'running'",
+                (
+                    json_dumps(result),
+                    completed_at,
+                    completed_at,
+                    org_id,
+                    job_id,
+                    worker_id,
+                    attempt_count,
+                ),
+            )
+            if finished.rowcount != 1:
+                raise JobLeaseLostError("This worker no longer owns the job lease.")
             record_audit_event(
                 s,
                 organization_id=org_id,
@@ -695,13 +940,41 @@ def _execute_job_inner(
             _cleanup_staged_batch_input(store, payload)
         return {"status": "succeeded", "result": result}
 
+    except JobLeaseLostError:
+        logger.warning(
+            "Discarding work from a worker that lost its job lease "
+            "job_id=%s org_id=%s worker_id=%s",
+            job_id,
+            org_id,
+            worker_id,
+        )
+        _discard_uncommitted_export(store, result)
+        return {"status": "lease_lost"}
+
     except JobCancelledError:
         with db.transaction(org_id=org_id, immediate=True) as s:
-            s.execute(
-                "UPDATE jobs SET status = 'cancelled', completed_at = ?, error_code = 'cancelled', "
-                "error_message = 'Cancelled by user request.' WHERE organization_id = ? AND id = ?",
-                (utcnow_iso(), org_id, job_id),
+            owned = _owned_job_row(
+                s,
+                db,
+                organization_id=org_id,
+                job_id=job_id,
+                worker_id=worker_id,
+                attempt_count=attempt_count,
             )
+            if owned is None:
+                _discard_uncommitted_export(store, result)
+                return {"status": "lease_lost"}
+            cancelled = s.execute(
+                "UPDATE jobs SET status = 'cancelled', completed_at = ?, error_code = 'cancelled', "
+                "error_message = 'Cancelled by user request.' "
+                "WHERE organization_id = ? AND id = ? AND worker_id = ? "
+                "AND attempt_count = ? AND status = 'running'",
+                (utcnow_iso(), org_id, job_id, worker_id, attempt_count),
+            )
+            if cancelled.rowcount != 1:
+                _discard_uncommitted_export(store, result)
+                return {"status": "lease_lost"}
+        _discard_uncommitted_export(store, result)
         if kind == "batch_score":
             _cleanup_staged_batch_input(store, payload)
         metrics.inc(
@@ -718,17 +991,28 @@ def _execute_job_inner(
             extra={"job_id": job_id, "org_id": org_id},
         )
         error_code = exc.__class__.__name__[:80]
-        # Only expose safe validation errors; mask internal/filesystem failures.
-        if isinstance(exc, (ValueError, FileNotFoundError)):
-            safe_message = str(exc)[:400]
-        else:
-            safe_message = "Job could not be completed due to an internal error."
+        safe_message = _safe_job_error_message(exc)
         with db.transaction(org_id=org_id, immediate=True) as s:
-            s.execute(
-                "UPDATE jobs SET status = 'failed', completed_at = ?, error_code = ?, "
-                "error_message = ? WHERE organization_id = ? AND id = ?",
-                (utcnow_iso(), error_code, safe_message, org_id, job_id),
+            owned = _owned_job_row(
+                s,
+                db,
+                organization_id=org_id,
+                job_id=job_id,
+                worker_id=worker_id,
+                attempt_count=attempt_count,
             )
+            if owned is None:
+                _discard_uncommitted_export(store, result)
+                return {"status": "lease_lost"}
+            failed = s.execute(
+                "UPDATE jobs SET status = 'failed', completed_at = ?, error_code = ?, "
+                "error_message = ? WHERE organization_id = ? AND id = ? "
+                "AND worker_id = ? AND attempt_count = ? AND status = 'running'",
+                (utcnow_iso(), error_code, safe_message, org_id, job_id, worker_id, attempt_count),
+            )
+            if failed.rowcount != 1:
+                _discard_uncommitted_export(store, result)
+                return {"status": "lease_lost"}
             record_audit_event(
                 s,
                 organization_id=org_id,
@@ -739,6 +1023,7 @@ def _execute_job_inner(
                 outcome="failure",
                 details={"error_code": error_code},
             )
+        _discard_uncommitted_export(store, result)
         if kind == "batch_score":
             _cleanup_staged_batch_input(store, payload)
         metrics.inc(
@@ -971,6 +1256,7 @@ def _heartbeat_loop(
     organization_id: str,
     job_id: str,
     worker_id: str,
+    attempt_count: int,
     stop_event: threading.Event,
 ) -> None:
     while not stop_event.wait(HEARTBEAT_INTERVAL_SECONDS):
@@ -978,8 +1264,9 @@ def _heartbeat_loop(
             with db.transaction(org_id=organization_id, immediate=True) as s:
                 s.execute(
                     "UPDATE jobs SET heartbeat_at = ? "
-                    "WHERE organization_id = ? AND id = ? AND worker_id = ? AND status = 'running'",
-                    (utcnow_iso(), organization_id, job_id, worker_id),
+                    "WHERE organization_id = ? AND id = ? AND worker_id = ? "
+                    "AND attempt_count = ? AND status = 'running'",
+                    (utcnow_iso(), organization_id, job_id, worker_id, attempt_count),
                 )
             write_worker_heartbeat()
         except Exception:
@@ -996,6 +1283,7 @@ def execute_job(db: Database, store: Storage, job: dict[str, Any]) -> dict[str, 
     org_id = str(job.get("organization_id", ""))
     job_id = str(job.get("id", ""))
     worker_id = str(job.get("worker_id", ""))
+    attempt_count = int(job.get("attempt_count") or 0)
     heartbeat = threading.Thread(
         target=_heartbeat_loop,
         kwargs={
@@ -1003,6 +1291,7 @@ def execute_job(db: Database, store: Storage, job: dict[str, Any]) -> dict[str, 
             "organization_id": org_id,
             "job_id": job_id,
             "worker_id": worker_id,
+            "attempt_count": attempt_count,
             "stop_event": stop_event,
         },
         name=f"bp-heartbeat-{job_id[:8]}",

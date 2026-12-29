@@ -50,6 +50,54 @@ class MigrationError(RuntimeError):
     """Raised when applying or verifying database migrations fails."""
 
 
+class DatabaseUnavailableError(RuntimeError):
+    """Raised when PostgreSQL connectivity or the bounded connection pool is unavailable."""
+
+
+MANAGED_POSTGRES_MIGRATION_PROFILE = "managed-no-superuser"
+MANAGED_POSTGRES_DEFERRED_MIGRATIONS = frozenset(
+    {"0003_security_definer_role", "0007_web_worker_identity_privileges"}
+)
+
+
+def _should_defer_managed_postgres_migration(
+    backend: str,
+    version: str,
+    profile: str,
+) -> bool:
+    """Defer legacy superuser-only migrations to the scoped 0013 replacement."""
+    if profile not in {"", MANAGED_POSTGRES_MIGRATION_PROFILE}:
+        raise MigrationError("Unknown BANKPROPENSITY_POSTGRES_MIGRATION_PROFILE.")
+    return (
+        backend == "postgres"
+        and profile == MANAGED_POSTGRES_MIGRATION_PROFILE
+        and version in MANAGED_POSTGRES_DEFERRED_MIGRATIONS
+    )
+
+
+def _bounded_pool_sizes(pool_min_size: int, pool_max_size: int) -> tuple[int, int]:
+    """Clamp PostgreSQL connection-pool sizing to a conservative hard ceiling."""
+    minimum = max(1, min(int(pool_min_size), 64))
+    maximum = max(minimum, min(max(1, int(pool_max_size)), 64))
+    return minimum, maximum
+
+
+def _is_database_unavailable(error: Exception) -> bool:
+    error_type = type(error)
+    if error_type.__module__.startswith("psycopg_pool") and error_type.__name__ in {
+        "PoolTimeout",
+        "PoolClosed",
+    }:
+        return True
+    if error_type.__module__.startswith("psycopg"):
+        try:
+            import psycopg
+        except ImportError:
+            return False
+        return isinstance(error, (psycopg.OperationalError, psycopg.InterfaceError))
+    return False
+
+
 class DbSession:
     """Thin parameterized query wrapper shared by SQLite and PostgreSQL backends."""
 
@@ -144,8 +192,7 @@ class Database:
                 # production app startup explicitly requires the pool extra.
                 self._postgres_pool = None
             else:
-                minimum = max(1, int(pool_min_size))
-                maximum = max(minimum, min(int(pool_max_size), 64))
+                minimum, maximum = _bounded_pool_sizes(pool_min_size, pool_max_size)
                 self._postgres_pool = ConnectionPool(
                     conninfo=url,
                     min_size=minimum,
@@ -230,21 +277,28 @@ class Database:
             finally:
                 conn.close()
         else:
-            if self._postgres_pool is not None:
-                with self._postgres_pool.connection(timeout=5.0) as conn:
-                    with self._run_postgres_transaction(
-                        conn, org_id=org_id, user_id=user_id
-                    ) as session:
-                        yield session
-            else:
-                conn = self._connect_postgres()
-                try:
-                    with self._run_postgres_transaction(
-                        conn, org_id=org_id, user_id=user_id
-                    ) as session:
-                        yield session
-                finally:
-                    conn.close()
+            try:
+                if self._postgres_pool is not None:
+                    with self._postgres_pool.connection(timeout=5.0) as conn:
+                        with self._run_postgres_transaction(
+                            conn, org_id=org_id, user_id=user_id
+                        ) as session:
+                            yield session
+                else:
+                    conn = self._connect_postgres()
+                    try:
+                        with self._run_postgres_transaction(
+                            conn, org_id=org_id, user_id=user_id
+                        ) as session:
+                            yield session
+                    finally:
+                        conn.close()
+            except Exception as exc:
+                if _is_database_unavailable(exc):
+                    raise DatabaseUnavailableError(
+                        "The database is temporarily unavailable."
+                    ) from exc
+                raise
 
     @staticmethod
     @contextmanager
@@ -314,6 +368,13 @@ class Database:
             raise MigrationError(f"No SQL migration files found in: {root}")
 
         results: list[dict[str, str]] = []
+        migration_profile = os.environ.get(
+            "BANKPROPENSITY_POSTGRES_MIGRATION_PROFILE", ""
+        ).strip().lower()
+        if migration_profile not in {"", MANAGED_POSTGRES_MIGRATION_PROFILE}:
+            raise MigrationError(
+                "BANKPROPENSITY_POSTGRES_MIGRATION_PROFILE is not supported."
+            )
         # Check existing migrations table if present.
         applied_map: dict[str, str] = {}
         try:
@@ -335,6 +396,45 @@ class Database:
                     )
                 results.append(
                     {"version": version, "status": "already_applied", "checksum": checksum}
+                )
+                continue
+
+            if _should_defer_managed_postgres_migration(
+                self.backend,
+                version,
+                migration_profile,
+            ):
+                if dry_run:
+                    results.append(
+                        {
+                            "version": version,
+                            "status": "would_defer_to_0013",
+                            "checksum": checksum,
+                        }
+                    )
+                    continue
+                conn = self._connect_postgres()
+                try:
+                    with conn.cursor() as cursor:
+                        cursor.execute(
+                            "INSERT INTO schema_migrations "
+                            "(version, checksum_sha256, applied_at) VALUES (%s, %s, %s)",
+                            (version, checksum, utcnow_iso()),
+                        )
+                    conn.commit()
+                except Exception as exc:
+                    conn.rollback()
+                    raise MigrationError(
+                        f"Could not record deferred managed migration '{version}': {exc}"
+                    ) from exc
+                finally:
+                    conn.close()
+                results.append(
+                    {
+                        "version": version,
+                        "status": "deferred_to_managed_0013",
+                        "checksum": checksum,
+                    }
                 )
                 continue
 
@@ -379,7 +479,15 @@ class Database:
 
             results.append({"version": version, "status": "applied", "checksum": checksum})
         if not dry_run:
-            self._backfill_legacy_source_ip_hashes()
+            # Managed migration 0013 performs the one-time audit privacy backfill
+            # within its migration transaction as the table owner, restoring FORCE
+            # ROW LEVEL SECURITY before commit. No runtime role performs this update.
+            managed_postgres = (
+                self.backend == "postgres"
+                and migration_profile == MANAGED_POSTGRES_MIGRATION_PROFILE
+            )
+            if not managed_postgres:
+                self._backfill_legacy_source_ip_hashes()
         return results
 
     def _backfill_legacy_source_ip_hashes(self) -> int:

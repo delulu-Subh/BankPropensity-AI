@@ -18,7 +18,7 @@ import re
 import secrets
 import shutil
 import tempfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 import pandas as pd
@@ -619,3 +619,665 @@ class Storage:
                     )
                     continue
         return sorted(items, key=lambda item: item.get("created_at", ""), reverse=True)
+
+
+class S3Storage(Storage):
+    """S3-compatible object storage with local atomic staging and client-side AEAD.
+
+    The object store is authoritative. Local files are temporary per-instance cache
+    entries; every read refreshes its object, and writes are uploaded before the
+    caller can commit the corresponding database row.
+    """
+
+    def __init__(
+        self,
+        root: str | Path,
+        *,
+        bucket: str,
+        region: str,
+        prefix: str = "bankpropensity",
+        endpoint_url: str | None = None,
+        kms_key_id: str | None = None,
+        signing_key: str | None = None,
+        encryption_key: str | None = None,
+        s3_client: Any | None = None,
+    ) -> None:
+        if not isinstance(bucket, str) or not re.fullmatch(
+            r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]", bucket
+        ):
+            raise ArtifactIntegrityError("S3 storage bucket name is invalid.")
+        if not isinstance(region, str) or not region.strip():
+            raise ArtifactIntegrityError("S3 storage region must be configured.")
+        safe_prefix = prefix.strip("/")
+        prefix_parts = PurePosixPath(safe_prefix).parts if safe_prefix else ()
+        if (
+            not safe_prefix
+            or any(part in {"", ".", ".."} for part in prefix_parts)
+            or safe_prefix.startswith("/")
+            or "\\\\" in safe_prefix
+        ):
+            raise ArtifactIntegrityError("S3 storage prefix is invalid.")
+        environment = os.environ.get("BANKPROPENSITY_ENV", "development").strip().lower()
+        if environment == "production" and endpoint_url:
+            if not endpoint_url.lower().startswith("https://"):
+                raise ArtifactIntegrityError(
+                    "Production S3-compatible storage endpoints must use HTTPS."
+                )
+
+        super().__init__(
+            root,
+            signing_key=signing_key,
+            encryption_key=encryption_key,
+        )
+        self.bucket = bucket
+        self.region = region.strip()
+        self.prefix = safe_prefix
+        self.kms_key_id = kms_key_id.strip() if isinstance(kms_key_id, str) else ""
+        if s3_client is None:
+            try:
+                import boto3
+            except ImportError as exc:
+                raise ArtifactIntegrityError(
+                    "S3 storage requires the optional production dependency boto3."
+                ) from exc
+            try:
+                s3_client = boto3.client(
+                    "s3",
+                    region_name=self.region,
+                    endpoint_url=endpoint_url or None,
+                    verify=True,
+                )
+            except Exception as exc:
+                raise ArtifactIntegrityError(
+                    "Could not initialize the S3-compatible storage client."
+                ) from exc
+        self.client = s3_client
+        try:
+            # Probe only the application prefix. This keeps the app role compatible
+            # with an IAM policy that scopes s3:ListBucket to the configured prefix.
+            self.client.list_objects_v2(
+                Bucket=self.bucket,
+                Prefix=self.prefix + "/",
+                MaxKeys=1,
+            )
+        except Exception as exc:
+            raise ArtifactIntegrityError(
+                "S3 application prefix is unavailable or the configured role lacks access."
+            ) from exc
+
+    def _relative_path(self, path: str | Path) -> PurePosixPath:
+        target = Path(path)
+        if not target.is_absolute():
+            target = self.root / target
+        absolute = _assert_no_symlink_ancestors(target)
+        try:
+            relative = absolute.relative_to(self.root)
+        except ValueError as exc:
+            raise ArtifactIntegrityError(
+                "S3 storage refused a path outside the configured cache root."
+            ) from exc
+        if relative.is_absolute() or any(
+            part in {"", ".", ".."} for part in relative.parts
+        ):
+            raise ArtifactIntegrityError("S3 storage path is invalid.")
+        _assert_not_symlink(absolute)
+        return PurePosixPath(*relative.parts)
+
+    def _object_key(self, relative: PurePosixPath | str) -> str:
+        value = PurePosixPath(str(relative))
+        if value.is_absolute() or any(part in {"", ".", ".."} for part in value.parts):
+            raise ArtifactIntegrityError("S3 object key is invalid.")
+        return f"{self.prefix}/{value.as_posix()}"
+
+    def _object_prefix(self, relative: PurePosixPath | str) -> str:
+        value = PurePosixPath(str(relative))
+        if value.is_absolute() or any(part in {"", ".", ".."} for part in value.parts):
+            raise ArtifactIntegrityError("S3 object prefix is invalid.")
+        return f"{self.prefix}/{value.as_posix().rstrip('/')}/"
+
+    @staticmethod
+    def _missing_object(exc: Exception) -> bool:
+        response = getattr(exc, "response", None)
+        if not isinstance(response, dict):
+            return isinstance(exc, KeyError)
+        error = response.get("Error")
+        code = str(error.get("Code", "")) if isinstance(error, dict) else ""
+        return code in {"NoSuchKey", "404", "NotFound"}
+
+    def _list_object_keys(self, prefix: str) -> list[str]:
+        keys: list[str] = []
+        token: str | None = None
+        try:
+            while True:
+                args: dict[str, Any] = {"Bucket": self.bucket, "Prefix": prefix}
+                if token:
+                    args["ContinuationToken"] = token
+                response = self.client.list_objects_v2(**args)
+                for item in response.get("Contents", []):
+                    key = item.get("Key")
+                    if isinstance(key, str) and key.startswith(prefix):
+                        keys.append(key)
+                if not response.get("IsTruncated"):
+                    break
+                token = response.get("NextContinuationToken")
+                if not token:
+                    raise ArtifactIntegrityError(
+                        "S3 storage returned a truncated listing without a continuation token."
+                    )
+        except ArtifactIntegrityError:
+            raise
+        except Exception as exc:
+            raise ArtifactIntegrityError(
+                "Could not list the configured S3 storage prefix."
+            ) from exc
+        return keys
+
+    def _server_side_encryption(self) -> dict[str, str]:
+        if self.kms_key_id:
+            return {
+                "ServerSideEncryption": "aws:kms",
+                "SSEKMSKeyId": self.kms_key_id,
+            }
+        return {"ServerSideEncryption": "AES256"}
+
+    def _upload_local_file(self, path: Path) -> str:
+        relative = self._relative_path(path)
+        key = self._object_key(relative)
+        try:
+            self.client.upload_file(
+                str(path),
+                self.bucket,
+                key,
+                ExtraArgs=self._server_side_encryption(),
+            )
+        except Exception as exc:
+            raise ArtifactIntegrityError(
+                "Could not publish an encrypted artifact to S3 storage."
+            ) from exc
+        return key
+
+    def _download_remote_file(self, path: Path) -> bool:
+        relative = self._relative_path(path)
+        key = self._object_key(relative)
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        _assert_not_symlink(path.parent)
+        _assert_not_symlink(path)
+        temporary: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                dir=path.parent,
+                prefix=".s3-download-",
+                suffix=".tmp",
+                delete=False,
+            ) as handle:
+                temporary = Path(handle.name)
+            self.client.download_file(self.bucket, key, str(temporary))
+            os.chmod(temporary, 0o600)
+            os.replace(temporary, path)
+            temporary = None
+            return True
+        except Exception as exc:
+            if self._missing_object(exc):
+                # Keep any previously published cache entry intact for requests that
+                # already opened it. Callers still receive False and must fail closed.
+                return False
+            raise ArtifactIntegrityError(
+                "Could not retrieve the requested artifact from S3 storage."
+            ) from exc
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+
+    def _delete_object_keys(self, keys: list[str]) -> None:
+        for offset in range(0, len(keys), 1000):
+            batch = keys[offset:offset + 1000]
+            if not batch:
+                continue
+            try:
+                response = self.client.delete_objects(
+                    Bucket=self.bucket,
+                    Delete={
+                        "Objects": [{"Key": key} for key in batch],
+                        "Quiet": True,
+                    },
+                )
+            except Exception as exc:
+                raise ArtifactIntegrityError(
+                    "Could not delete the requested S3 artifact objects."
+                ) from exc
+            errors = response.get("Errors", []) if isinstance(response, dict) else []
+            if errors:
+                raise ArtifactIntegrityError(
+                    "S3 storage rejected one or more artifact deletions."
+                )
+
+    def _delete_prefix(self, relative_prefix: str) -> None:
+        prefix = self._object_prefix(relative_prefix)
+        self._delete_object_keys(self._list_object_keys(prefix))
+
+    def _sync_local_directory(self, directory: Path) -> None:
+        _assert_not_symlink(directory)
+        if not directory.is_dir():
+            raise FileNotFoundError("Artifact directory was not found.")
+        local_files: list[Path] = []
+        for parent, directories, files in os.walk(directory, topdown=True, followlinks=False):
+            for name in directories:
+                candidate = Path(parent) / name
+                if candidate.is_symlink():
+                    raise ArtifactIntegrityError(
+                        "S3 storage refused a symlinked artifact directory."
+                    )
+            for name in files:
+                candidate = Path(parent) / name
+                if candidate.is_symlink() or not candidate.is_file():
+                    raise ArtifactIntegrityError(
+                        "S3 storage refused a symlink or unsupported artifact file."
+                    )
+                local_files.append(candidate)
+
+        # The signed model manifest is uploaded last so it acts as the model
+        # publication marker after its referenced files are already durable.
+        local_files.sort(key=lambda path: (path.name == "manifest.json", path.as_posix()))
+        desired_keys: set[str] = set()
+        for path in local_files:
+            desired_keys.add(self._upload_local_file(path))
+
+        relative_prefix = directory.relative_to(self.root).as_posix()
+        remote_keys = self._list_object_keys(self._object_prefix(relative_prefix))
+        stale = [key for key in remote_keys if key not in desired_keys]
+        if stale:
+            self._delete_object_keys(stale)
+
+    def _download_directory(self, directory: Path) -> None:
+        relative_prefix = directory.relative_to(self.root).as_posix()
+        keys = self._list_object_keys(self._object_prefix(relative_prefix))
+        if not keys:
+            raise FileNotFoundError("Stored artifact was not found.")
+        _assert_not_symlink(directory)
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        prefix = self._object_prefix(relative_prefix)
+        safe_root = _assert_no_symlink_ancestors(directory)
+        for key in keys:
+            suffix = key[len(prefix):]
+            relative = PurePosixPath(suffix)
+            if (
+                relative.is_absolute()
+                or "\\" in suffix
+                or "\x00" in suffix
+                or any(part in {"", ".", ".."} for part in relative.parts)
+                or (relative.parts and ":" in relative.parts[0])
+            ):
+                raise ArtifactIntegrityError("S3 storage returned an unsafe object key.")
+            target = _assert_no_symlink_ancestors(directory.joinpath(*relative.parts))
+            try:
+                target.relative_to(safe_root)
+            except ValueError as exc:
+                raise ArtifactIntegrityError(
+                    "S3 object path escapes the local cache directory."
+                ) from exc
+            # Each file is downloaded to a sibling temporary path and atomically
+            # replaced. Existing files are never removed before the new copy is ready,
+            # so concurrent model readers cannot observe a missing path.
+            if not self._download_remote_file(target):
+                raise FileNotFoundError("Stored artifact was not found.")
+
+    def write_secure_file(self, path: str | Path, plaintext: bytes) -> Path:
+        target = Path(path)
+        if not target.is_absolute():
+            target = self.root / target
+        self._relative_path(target)
+        result = super().write_secure_file(target, plaintext)
+        try:
+            self._upload_local_file(result)
+        except Exception:
+            # Remote objects are authoritative. Remove the failed local write so a
+            # later read cannot mistake an unpublished cache entry for a committed object.
+            result.unlink(missing_ok=True)
+            raise
+        return result
+
+    def read_secure_file(
+        self,
+        path: str | Path,
+        *,
+        migrate_legacy: bool = False,
+    ) -> bytes:
+        target = Path(path)
+        if not target.is_absolute():
+            target = self.root / target
+        if not self._download_remote_file(target):
+            raise FileNotFoundError("Stored artifact was not found.")
+        return super().read_secure_file(target, migrate_legacy=migrate_legacy)
+
+    def save_dataset(
+        self,
+        frame: pd.DataFrame,
+        metadata: dict[str, Any],
+        *,
+        dataset_id: str | None = None,
+    ) -> str:
+        final_id = validate_id(dataset_id) if dataset_id is not None else new_id()
+        try:
+            return super().save_dataset(frame, metadata, dataset_id=final_id)
+        except Exception:
+            try:
+                self._delete_prefix(f"datasets/{final_id}")
+            except Exception:
+                logger.exception(
+                    "Could not clean incomplete S3 dataset upload dataset_id=%s",
+                    final_id,
+                )
+            raise
+
+    def save_model(
+        self,
+        run_id: str,
+        bundle: dict[str, Any],
+        metadata: dict[str, Any],
+        *,
+        organization_id: str = LOCAL_ORG_PLACEHOLDER,
+    ) -> dict[str, Any] | None:
+        try:
+            manifest = super().save_model(
+                run_id,
+                bundle,
+                metadata,
+                organization_id=organization_id,
+            )
+            self._sync_local_directory(self.model_dir(run_id))
+            return manifest
+        except Exception:
+            try:
+                self._delete_prefix(f"models/{validate_id(run_id)}")
+            except Exception:
+                logger.exception("Could not clean incomplete S3 model upload run_id=%s", run_id)
+            try:
+                super().delete_model_files(run_id)
+            except Exception:
+                logger.exception("Could not clean local model staging run_id=%s", run_id)
+            raise
+
+    def load_model(
+        self,
+        run_id: str,
+        *,
+        organization_id: str = LOCAL_ORG_PLACEHOLDER,
+        require_signature: bool = True,
+    ) -> dict[str, Any]:
+        directory = self.model_dir(run_id)
+        self._download_directory(directory)
+        bundle = super().load_model(
+            run_id,
+            organization_id=organization_id,
+            require_signature=require_signature,
+        )
+        # Persist any legacy-encryption migration performed during model loading.
+        self._sync_local_directory(directory)
+        return bundle
+
+    def load_dataset(self, dataset_id: str) -> pd.DataFrame:
+        directory = self.dataset_dir(dataset_id)
+        self._download_directory(directory)
+        frame = super().load_dataset(dataset_id)
+        # Persist any legacy-format upgrade or metadata repair performed by the base reader.
+        self._sync_local_directory(directory)
+        return frame
+
+    def dataset_metadata(self, dataset_id: str) -> dict[str, Any]:
+        metadata_path = self.dataset_dir(dataset_id) / "metadata.json"
+        if not self._download_remote_file(metadata_path):
+            raise FileNotFoundError("Dataset metadata was not found.")
+        metadata = super().dataset_metadata(dataset_id)
+        # Base metadata access can transparently upgrade legacy encryption envelopes.
+        self._upload_local_file(metadata_path)
+        return metadata
+
+    def model_metadata(self, run_id: str) -> dict[str, Any]:
+        metadata_path = self.model_dir(run_id) / "metadata.json"
+        if not self._download_remote_file(metadata_path):
+            raise FileNotFoundError("Model metadata was not found.")
+        return super().model_metadata(run_id)
+
+    def list_datasets(self) -> list[dict[str, Any]]:
+        ids = set()
+        for key in self._list_object_keys(self._object_prefix("datasets")):
+            suffix = key[len(self._object_prefix("datasets")):]
+            dataset_id = suffix.split("/", 1)[0]
+            if ID_PATTERN.fullmatch(dataset_id):
+                ids.add(dataset_id)
+        items = []
+        for dataset_id in ids:
+            metadata_path = self.dataset_dir(dataset_id) / "metadata.json"
+            if not self._download_remote_file(metadata_path):
+                continue
+            try:
+                metadata = self._read_json(metadata_path)
+                items.append({"id": dataset_id, **metadata})
+            except (OSError, ValueError, json.JSONDecodeError) as exc:
+                logger.warning(
+                    "Skipping unreadable S3 dataset metadata dataset_id=%s error=%s",
+                    dataset_id,
+                    exc.__class__.__name__,
+                )
+        return sorted(items, key=lambda item: item.get("created_at", ""), reverse=True)
+
+    def list_models(self) -> list[dict[str, Any]]:
+        ids = set()
+        for key in self._list_object_keys(self._object_prefix("models")):
+            suffix = key[len(self._object_prefix("models")):]
+            run_id = suffix.split("/", 1)[0]
+            if ID_PATTERN.fullmatch(run_id):
+                ids.add(run_id)
+        items = []
+        for run_id in ids:
+            metadata_path = self.model_dir(run_id) / "metadata.json"
+            if not self._download_remote_file(metadata_path):
+                continue
+            try:
+                items.append({"id": run_id, **self._read_json(metadata_path)})
+            except (OSError, ValueError, json.JSONDecodeError) as exc:
+                logger.warning(
+                    "Skipping unreadable S3 model metadata run_id=%s error=%s",
+                    run_id,
+                    exc.__class__.__name__,
+                )
+        return sorted(items, key=lambda item: item.get("created_at", ""), reverse=True)
+
+    def delete_dataset_files(self, dataset_id: str) -> None:
+        self._delete_prefix(f"datasets/{validate_id(dataset_id)}")
+        super().delete_dataset_files(dataset_id)
+
+    def delete_model_files(self, run_id: str) -> None:
+        self._delete_prefix(f"models/{validate_id(run_id)}")
+        super().delete_model_files(run_id)
+
+    def atomic_json(self, path: Path, payload: dict[str, Any]) -> None:
+        target = Path(path)
+        if not target.is_absolute():
+            target = self.root / target
+        self._relative_path(target)
+        Storage.atomic_json(target, payload)
+        self._upload_local_file(target)
+
+    def require_empty_prefix(self) -> None:
+        """Reject a restore destination that already contains application objects."""
+        if self._list_object_keys(self.prefix + "/"):
+            raise ArtifactIntegrityError(
+                "S3 restore destination prefix must be empty before import."
+            )
+
+    def materialize_backup_snapshot(self, destination: str | Path) -> int:
+        """Download every authoritative object under this prefix to a safe backup tree."""
+        target = _assert_no_symlink_ancestors(Path(destination))
+        if target.exists():
+            if not target.is_dir() or any(target.iterdir()):
+                raise ArtifactIntegrityError(
+                    "S3 backup snapshot destination must be a new or empty directory."
+                )
+        else:
+            target.mkdir(mode=0o700, parents=True, exist_ok=False)
+
+        root_prefix = self.prefix + "/"
+        keys = self._list_object_keys(root_prefix)
+        if not keys:
+            return 0
+
+        materialized = 0
+        seen: set[str] = set()
+        for key in sorted(keys):
+            if not key.startswith(root_prefix):
+                raise ArtifactIntegrityError("S3 listing returned an object outside its prefix.")
+            suffix = key[len(root_prefix):]
+            if not suffix or suffix.endswith("/"):
+                continue
+            relative = PurePosixPath(suffix)
+            if (
+                relative.is_absolute()
+                or "\\" in suffix
+                or "\x00" in suffix
+                or any(part in {"", ".", ".."} for part in relative.parts)
+                or (relative.parts and ":" in relative.parts[0])
+            ):
+                raise ArtifactIntegrityError("S3 backup contains an unsafe object key.")
+            normalized = relative.as_posix()
+            if normalized in seen:
+                raise ArtifactIntegrityError(
+                    "S3 backup contains duplicate normalized object paths."
+                )
+            seen.add(normalized)
+
+            local_path = _assert_no_symlink_ancestors(
+                target.joinpath(*relative.parts)
+            )
+            try:
+                local_path.relative_to(target)
+            except ValueError as exc:
+                raise ArtifactIntegrityError(
+                    "S3 backup object path escapes the snapshot destination."
+                ) from exc
+            local_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            _assert_no_symlink_ancestors(local_path.parent)
+            temporary: Path | None = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                    dir=local_path.parent,
+                    prefix=".s3-backup-",
+                    suffix=".tmp",
+                    delete=False,
+                ) as handle:
+                    temporary = Path(handle.name)
+                self.client.download_file(self.bucket, key, str(temporary))
+                os.chmod(temporary, 0o600)
+                os.replace(temporary, local_path)
+                temporary = None
+                materialized += 1
+            except Exception as exc:
+                raise ArtifactIntegrityError(
+                    "Could not materialize all S3 objects for the encrypted backup."
+                ) from exc
+            finally:
+                if temporary is not None:
+                    temporary.unlink(missing_ok=True)
+
+        if materialized == 0:
+            raise FileNotFoundError("S3 application artifact prefix has no files.")
+        return materialized
+
+    def import_backup_snapshot(self, source: str | Path) -> int:
+        """Import a restored artifact tree into an empty S3 application prefix."""
+        source_root = _assert_no_symlink_ancestors(Path(source))
+        if not source_root.is_dir():
+            raise ArtifactIntegrityError("S3 restore snapshot must be a regular directory.")
+        self.require_empty_prefix()
+
+        local_files: list[Path] = []
+        for parent, directories, filenames in os.walk(
+            source_root,
+            topdown=True,
+            followlinks=False,
+        ):
+            for name in directories:
+                candidate = Path(parent) / name
+                if candidate.is_symlink():
+                    raise ArtifactIntegrityError(
+                        "S3 restore snapshot contains a symlinked directory."
+                    )
+            for name in filenames:
+                candidate = Path(parent) / name
+                if candidate.is_symlink() or not candidate.is_file():
+                    raise ArtifactIntegrityError(
+                        "S3 restore snapshot contains a symlink or unsupported file."
+                    )
+                _assert_no_symlink_ancestors(candidate)
+                local_files.append(candidate)
+
+        local_files.sort(
+            key=lambda path: (path.name == "manifest.json", path.as_posix())
+        )
+        uploaded: list[str] = []
+        try:
+            for path in local_files:
+                relative = PurePosixPath(
+                    path.relative_to(source_root).as_posix()
+                )
+                key = self._object_key(relative)
+                self.client.upload_file(
+                    str(path),
+                    self.bucket,
+                    key,
+                    ExtraArgs=self._server_side_encryption(),
+                )
+                uploaded.append(key)
+        except Exception as exc:
+            try:
+                self._delete_object_keys(uploaded)
+            except Exception:
+                logger.exception(
+                    "Could not remove partially imported S3 restore snapshot."
+                )
+            raise ArtifactIntegrityError(
+                "Could not import the complete restore snapshot into S3."
+            ) from exc
+        return len(uploaded)
+
+    def delete_export_file(self, export_id: str, extension: str) -> None:
+        path = self.export_path(export_id, extension)
+        key = self._object_key(self._relative_path(path))
+        self._delete_object_keys([key])
+        super().delete_export_file(export_id, extension)
+
+
+def create_storage(
+    root: str | Path,
+    *,
+    signing_key: str | None = None,
+    encryption_key: str | None = None,
+) -> Storage:
+    """Build the configured local or S3-compatible storage backend."""
+    backend = os.environ.get("BANKPROPENSITY_STORAGE_BACKEND", "filesystem").strip().lower()
+    if backend == "filesystem":
+        return Storage(
+            root,
+            signing_key=signing_key,
+            encryption_key=encryption_key,
+        )
+    if backend != "s3":
+        raise ArtifactIntegrityError("BANKPROPENSITY_STORAGE_BACKEND must be filesystem or s3.")
+
+    bucket = os.environ.get("BANKPROPENSITY_S3_BUCKET", "").strip()
+    region = os.environ.get("BANKPROPENSITY_S3_REGION") or os.environ.get("AWS_REGION", "")
+    prefix = os.environ.get("BANKPROPENSITY_S3_PREFIX", "bankpropensity")
+    endpoint_url = os.environ.get("BANKPROPENSITY_S3_ENDPOINT_URL", "").strip() or None
+    kms_key_id = os.environ.get("BANKPROPENSITY_S3_KMS_KEY_ID", "").strip() or None
+    if not bucket:
+        raise ArtifactIntegrityError("BANKPROPENSITY_S3_BUCKET must be configured for S3 storage.")
+    return S3Storage(
+        root,
+        bucket=bucket,
+        region=region,
+        prefix=prefix,
+        endpoint_url=endpoint_url,
+        kms_key_id=kms_key_id,
+        signing_key=signing_key,
+        encryption_key=encryption_key,
+    )

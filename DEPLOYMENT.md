@@ -1,4 +1,4 @@
-# BankPropensity AI — Setup and Deployment (2.3.29)
+# BankPropensity AI — Setup and Deployment (2.3.30)
 
 ## Local development (Windows PowerShell)
 
@@ -43,46 +43,80 @@ Production startup requires:
 | `BANKPROPENSITY_RATE_LIMIT_STORAGE_URI` | Production requires `rediss://` with certificate and hostname verification; unavailable store fails requests closed with 503 |
 | `BANKPROPENSITY_POSTGRES_CA_FILE` | Required in production; readable trusted CA file for PostgreSQL `sslmode=verify-full` |
 | `BANKPROPENSITY_REDIS_CA_FILE` | Optional production CA file for Redis/Valkey; system trust is used when omitted |
-| `BANKPROPENSITY_INSTANCE` | Persistent private single-node storage path |
-| `BANKPROPENSITY_WORKER_HEARTBEAT_FILE` | Optional override; defaults to `<BANKPROPENSITY_INSTANCE>/.worker-heartbeat`. Web and worker must see the same private volume. Production readiness returns 503 if the heartbeat is missing or older than 90 seconds. |
+| `BANKPROPENSITY_INSTANCE` | Private local cache/staging path. With `BANKPROPENSITY_STORAGE_BACKEND=filesystem`, this must be durable and shared by web/worker. With `s3`, it is only a per-instance cache and may be ephemeral. |
+| `BANKPROPENSITY_WORKER_HEARTBEAT_BACKEND` | `file` (default) or `redis`; use `redis` when web and worker run as separate services/instances. |
+| `BANKPROPENSITY_WORKER_HEARTBEAT_FILE` | File-mode only. Optional override; defaults to `<BANKPROPENSITY_INSTANCE>/.worker-heartbeat`. Web and worker must see the same private volume. |
+| Redis heartbeat | Redis mode uses the verified `BANKPROPENSITY_RATE_LIMIT_STORAGE_URI` and the key `bankpropensity:worker:heartbeat` with a 180-second TTL. Readiness considers heartbeats older than 90 seconds stale and fails closed on Redis errors. |
 | `BANKPROPENSITY_MIGRATIONS_DIR` | Directory containing `sqlite/` and `postgres/` migration folders; Docker sets `/app/migrations` |
 | `BANKPROPENSITY_METRICS_TOKEN` | Optional scrape token for `/metrics` |
+| `BANKPROPENSITY_STORAGE_BACKEND` | `filesystem` (default) or `s3`; use `s3` for horizontally scaled production web/worker services |
+| `BANKPROPENSITY_S3_BUCKET` | Required when backend is `s3`; private application-artifact bucket name |
+| `BANKPROPENSITY_S3_REGION` | Required S3 region; defaults to `AWS_REGION` when omitted |
+| `BANKPROPENSITY_S3_PREFIX` | Optional object prefix; defaults to `bankpropensity` |
+| `BANKPROPENSITY_S3_ENDPOINT_URL` | Optional S3-compatible endpoint; production requires HTTPS |
+| `BANKPROPENSITY_S3_KMS_KEY_ID` | Optional KMS key ID; when absent uploads use S3-managed AES256 server-side encryption |
+| AWS credentials | Prefer workload IAM roles. On Render, provide a dedicated restricted `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` pair as secret environment variables. Never share backup-bucket credentials. |
 
 `BANKPROPENSITY_STORAGE_ENCRYPTION_KEY` protects stored dataset CSVs/metadata, trained model artifacts/metadata, exports, and staged batch inputs using AES-256-GCM. It is a separate key from the Flask session and model-signing secrets and must be identical in the web and worker processes. Back it up in a secret manager. Loss of the key makes ciphertext unreadable; rotating it requires a controlled decrypt/re-encrypt procedure. The application does not encrypt SQLite database pages, so this is file-level encryption and not a complete database encryption-at-rest guarantee.
+
+For split web/worker deployments (for example, Render web and background-worker services), set `BANKPROPENSITY_WORKER_HEARTBEAT_BACKEND=redis` on both services. Do not set a file heartbeat path in this topology: Render services do not share their container filesystems. The worker refreshes a Redis key with a 180-second TTL; web readiness returns 503 when the key is missing, older than 90 seconds, malformed, or Redis is unavailable. The existing Docker Compose deployment may keep the default `file` backend because web and worker intentionally mount the same private named volume.
+
+**Render TLS detail:** Render's Key Value Blueprint `connectionString` property is an internal `redis://` URL, which does not satisfy this application's production Redis TLS requirement. The production candidate therefore deliberately uses a manual `BANKPROPENSITY_RATE_LIMIT_STORAGE_URI` on both services. After provisioning Key Value, enable its external TLS connection, obtain its `rediss://` URL, and set that URL as the manual secret value for web and worker. Keep the Key Value external access allowlist empty until the Render web/worker outbound IP ranges are known; then add only those required egress CIDRs. Do not replace it with an internal `redis://` URL or disable certificate/hostname verification.
+
+### Shared S3 artifact storage
+
+The production package includes a boto3-backed S3-compatible storage adapter. Set `BANKPROPENSITY_STORAGE_BACKEND=s3` identically on the web and worker services, and set the same bucket, region and object prefix on both. Dataset CSVs, metadata, model artifacts, signed model manifests and exports are encrypted by the application's AES-256-GCM envelope before upload. Uploads also request S3 server-side encryption (`AES256` by default, or `aws:kms` when `BANKPROPENSITY_S3_KMS_KEY_ID` is configured). Every read fetches the authoritative object; the local `BANKPROPENSITY_INSTANCE` path is only a cache/staging directory in S3 mode.
+
+Configure the application-artifact bucket outside the application before deploying:
+
+1. Block all public access and enable bucket versioning. Add a lifecycle policy for noncurrent versions and incomplete multipart uploads. Keep the separate encrypted backup bucket under a different IAM identity.
+2. Grant the application role `s3:ListBucket` on the bucket with an `s3:prefix` condition restricted to the configured prefix (the adapter only lists `BANKPROPENSITY_S3_PREFIX/`). Grant `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject`, `s3:AbortMultipartUpload`, and `s3:ListMultipartUploadParts` only on objects under that prefix. Do not grant bucket-wide object access. When using a customer-managed KMS key, grant only `kms:GenerateDataKey` and `kms:Decrypt` on that key. The adapter's startup probe lists at most one key under the configured prefix instead of using a bucket-wide `HeadBucket` check.
+3. Set `BANKPROPENSITY_STORAGE_BACKEND=s3`, `BANKPROPENSITY_S3_BUCKET`, `BANKPROPENSITY_S3_REGION`, the same `BANKPROPENSITY_S3_PREFIX` on web and worker, and the restricted credentials/role. Use an HTTPS endpoint for S3-compatible providers.
+4. Deploy both web and worker with the same signing and storage-encryption keys. Upload a synthetic dataset, confirm its objects exist in the configured prefix, read it from a separate worker/web instance, train and load a synthetic model, download an export, then delete the test records and verify the bucket reflects the expected object lifecycle.
+
+The adapter's tests use a fake S3 client and do not prove access to a real bucket, its IAM policy, versioning, lifecycle or KMS configuration. Do not mark OPS-001 closed until those are configured and a cross-instance read/write test has passed.
 
 `BANKPROPENSITY_ADMIN_DATABASE_URL` is for one-off CLI migration and provisioning commands only. Do not set it in the web/worker runtime. In production, `bankpropensity-cli` refuses to use the runtime DSN for administrative commands unless an admin DSN is supplied.
 
 ### PostgreSQL roles
 
-Run the canonical migrations as a PostgreSQL superuser. Migration `0003_security_definer_role.sql` creates a separate `NOLOGIN BYPASSRLS` function-owner role because PostgreSQL `FORCE ROW LEVEL SECURITY` also applies to ordinary table owners. The role receives only the table privileges needed by the narrowly scoped login, queue-claim, and stale-job-recovery functions. Idempotency-key expiry purge remains an administrative operation. The web login must inherit `bankpropensity_web_runtime`, which in turn inherits `bankpropensity_runtime`. It receives limited identity-table access and the scoped `lookup_user_for_login(citext)` function, but no direct access to password hashes. Migration `0006_worker_role_separation.sql` creates `bankpropensity_worker_runtime`, which alone receives execute rights for cross-tenant queue claim/recovery. Migration `0007_web_worker_identity_privileges.sql` removes identity-table reads and login lookup from the shared runtime role; the worker login must inherit only `bankpropensity_worker_runtime`, not `bankpropensity_web_runtime`. Do not grant worker privileges to the web login. Neither application login may be a tenant-table owner, inherit `bankpropensity_definer`, or create objects in the `public` schema. Both application logins remain `NOBYPASSRLS` and are validated at application startup.
+The final PostgreSQL security model uses a distinct `NOLOGIN NOSUPERUSER NOBYPASSRLS` function-owner role. Its `SECURITY DEFINER` functions receive explicit per-table RLS policies only for the exact global login lookup, queue claim/recovery, and expiry-cleanup operations. The function owner does not own tenant tables and cannot bypass row-level security. Migration `0013_managed_postgres_function_roles.sql` enforces this model for both self-hosted and managed PostgreSQL installations. The web login inherits `bankpropensity_web_runtime`, which inherits the limited `bankpropensity_runtime` group and has scoped identity access plus `lookup_user_for_login(citext)`. The worker login inherits `bankpropensity_worker_runtime`, which alone receives execute rights for cross-tenant queue claim/recovery. Neither runtime login can access the other process's functions, inherit `bankpropensity_definer`, own tenant tables, bypass RLS, or create objects in `public`. Application startup validates these constraints. Historical migrations `0003` and `0007` remain checksum-pinned and unchanged.
 
-After the migrations have completed, example SQL to be adapted by the database administrator:
+Provision the runtime logins using the operator-only script. Store these values in a secret manager and expose them only to the one-off operator shell:
 
-```sql
-CREATE ROLE bp_web LOGIN PASSWORD '<use-a-secret-manager-generated-password>' IN ROLE bankpropensity_web_runtime;
-CREATE ROLE bp_worker LOGIN PASSWORD '<use-a-different-secret-manager-generated-password>' IN ROLE bankpropensity_worker_runtime;
-```
+- BANKPROPENSITY_ADMIN_DATABASE_URL: verified-TLS DSN for a PostgreSQL migration owner. Self-hosted bootstrap uses superuser. Render-managed PostgreSQL uses the `--managed-postgres-no-superuser` profile and requires CREATEROLE but not superuser.
+- BANKPROPENSITY_POSTGRES_CA_FILE: readable CA file used by sslmode=verify-full.
+- BANKPROPENSITY_WEB_DB_PASSWORD and BANKPROPENSITY_WORKER_DB_PASSWORD: two distinct, independently generated passwords, each at least 32 characters.
 
-For an existing deployment with a pre-existing web login, grant the new web group after migration 0007:
+The script creates or rotates `bankpropensity_web_login` and `bankpropensity_worker_login`, validates their attributes and exact group memberships, and refuses existing roles with extra memberships or unsafe attributes. It checks privileges before applying migrations. In managed mode it sets the managed migration profile only for the migration call, then restores the previous process environment. It never prints passwords or connection strings.
 
-```sql
-GRANT bankpropensity_web_runtime TO bp_web;
-```
+PowerShell operator sequence for a Render-managed database:
 
-Replace `bp_web` with the exact web login role name. The existing web login must not inherit `bankpropensity_worker_runtime`; the worker login must not inherit `bankpropensity_web_runtime`. Restart each process only after the role memberships have been verified.
+    $env:BANKPROPENSITY_ENV = "production"
+    $env:BANKPROPENSITY_ADMIN_DATABASE_URL = "<verified-TLS-external-managed-Postgres-DSN>"
+    $env:BANKPROPENSITY_POSTGRES_CA_FILE = "C:\\secure\\postgres-ca.crt"
+    # Populate both password variables from your secret manager; never put them in command arguments.
+    python scripts/provision_postgres_runtime_roles.py --managed-postgres-no-superuser
+    python scripts/provision_postgres_runtime_roles.py --managed-postgres-no-superuser --apply
 
-Set `BANKPROPENSITY_DATABASE_URL` to the `bp_web` DSN in the web container and `BANKPROPENSITY_WORKER_DATABASE_URL` to the separate `bp_worker` DSN in the worker container. Set `BANKPROPENSITY_ADMIN_DATABASE_URL` only in the shell running the administrative CLI/migration service. The superuser migration creates and assigns ownership of the narrowly scoped `SECURITY DEFINER` functions to `bankpropensity_definer`; do not grant membership in that role to either application login. Startup fails if the web or worker DSN does not have its expected role membership, forced RLS, or exact queue-function privileges.
+The first command is a no-write preflight. The second requires `CREATEROLE` (or superuser), registers the original checksums for legacy migrations `0003` and `0007` without executing their superuser-only SQL, applies `0013` to create the scoped `NOBYPASSRLS` function owner, and provisions the two login roles. Do not use this profile on an existing database that already ran the legacy BYPASSRLS migrations unless you have verified the new `0013` conversion path against a restorable copy first. For self-hosted PostgreSQL, omit `--managed-postgres-no-superuser` and run with a superuser migration DSN.
 
-The production readiness probe checks the web service dependencies and the worker heartbeat. The web and worker processes must share the configured heartbeat path on the same private instance volume. The worker refreshes it while polling; if the worker stops or loses access to the shared volume, `/health/ready` returns HTTP 503. Do not deploy the web and worker onto isolated filesystems while relying on this local heartbeat file.
+The script can rotate the login passwords on a rerun, so refresh the corresponding secret-manager entries before reconfiguring services. The two runtime users must never inherit each other's groups. Neither application login may inherit `bankpropensity_definer`.
 
-Run the migrations:
+Set BANKPROPENSITY_DATABASE_URL to the bankpropensity_web_login DSN in the web service and BANKPROPENSITY_WORKER_DATABASE_URL to the separate bankpropensity_worker_login DSN in the worker service. Keep BANKPROPENSITY_ADMIN_DATABASE_URL out of all long-running web/worker services. Startup fails if the web or worker DSN does not have its expected role membership, forced RLS, or exact queue-function privileges. On Render, use each database's external hostname/URL with sslmode=verify-full and a trusted CA bundle; the internal URL uses self-signed TLS and cannot satisfy the application's hostname-verification requirement. Keep the Postgres external IP allowlist empty until you obtain the Render web and worker outbound CIDRs, then add only those CIDRs. Do not use sslmode=require or disable verification to make an internal URL work.
 
-```powershell
-$env:BANKPROPENSITY_ENV = "production"
-$env:BANKPROPENSITY_ADMIN_DATABASE_URL = "<migration-owner-dsn>"
-python -m bankpropensity.cli migrate --dry-run
-python -m bankpropensity.cli migrate
-```
+For an existing login that you deliberately retain, do not reuse it until a database administrator has removed unintended inherited roles and verified it cannot execute the other process's capabilities. The new script intentionally refuses logins with unexpected direct privilege-group memberships.
+
+**Render Postgres TLS detail:** Render's internal Postgres URL uses self-signed certificates and does not support sslmode=verify-full. This application intentionally requires full certificate and hostname verification, so the production candidate uses operator-supplied external Render Postgres URLs with sslmode=verify-full and a trusted CA file. Its Postgres ipAllowList starts empty. Before enabling either service, add only the current outbound CIDRs shown for the production web and worker services. Render's regional outbound ranges are shared by services unless dedicated outbound IPs are purchased; dedicated IPs are optional and carry a separate charge.
+
+The production readiness probe checks web dependencies and worker heartbeat freshness. For separate web and worker services (such as Render), set BANKPROPENSITY_WORKER_HEARTBEAT_BACKEND=redis on both services. It uses the verified rediss:// rate-limit store so no shared container filesystem is required; missing, stale or unavailable Redis heartbeat returns HTTP 503. Docker Compose can retain file mode because web and worker intentionally mount the same private instance volume.
+
+For a manual review of pending SQL before applying it, the normal CLI remains available. On managed PostgreSQL, set the profile so the dry-run reports the two deferred legacy migrations:
+
+    $env:BANKPROPENSITY_ENV = "production"
+    $env:BANKPROPENSITY_POSTGRES_MIGRATION_PROFILE = "managed-no-superuser"
+    $env:BANKPROPENSITY_ADMIN_DATABASE_URL = "<verified-TLS-managed-Postgres-DSN>"
+    python -m bankpropensity.cli migrate --dry-run
 
 Then provision an organization and owner account using the same admin DSN:
 
@@ -107,6 +141,55 @@ The Dockerfile builds a non-root Gunicorn image. Docker Compose is a single-node
 
 Run migrations and user provisioning separately with the admin DSN before starting web traffic. Web and worker must share the same persistent `BANKPROPENSITY_INSTANCE` volume and the same external `BANKPROPENSITY_ARTIFACT_SIGNING_KEY`.
 
+
+## Encrypted production backup and restore
+
+The backup commands capture the PostgreSQL database and all application artifacts. With `BANKPROPENSITY_STORAGE_BACKEND=filesystem`, the complete private instance directory is archived. With `BANKPROPENSITY_STORAGE_BACKEND=s3`, the command enumerates every object under the configured application bucket/prefix and materializes the complete prefix into a temporary snapshot before archiving; it does not rely on the per-instance local cache. The resulting archive is checksummed and encrypted with AES-256-GCM using a separate `BANKPROPENSITY_BACKUP_ENCRYPTION_KEY`. PostgreSQL credentials are passed to `pg_dump` / `pg_restore` through libpq environment variables, not command-line arguments. PostgreSQL TLS must use `sslmode=verify-full` and a trusted CA.
+
+**Backup procedure**
+
+1. Stop public ingress, the web service and every worker. Confirm no upload, training, scoring, export, deletion or migration is in progress. The command cannot independently prove the system is quiesced.
+2. Set the admin database DSN and backup key from a secret manager. Do not use a web/worker runtime DSN.
+
+When `BANKPROPENSITY_STORAGE_BACKEND=s3`, run the command from an operator host with read/list access to the application artifact bucket/prefix and write access to the separate backup bucket. Set the same application bucket, region, prefix and S3-compatible endpoint used by web/worker, plus the application storage-encryption key. Use operator credentials that are separate from the long-running application role; they must be able to read the source prefix and write only to the backup destination.
+
+```powershell
+$env:BANKPROPENSITY_ADMIN_DATABASE_URL = "<verified-TLS backup admin DSN>"
+$env:BANKPROPENSITY_POSTGRES_CA_FILE = "C:\secure\postgres-ca.crt"
+$env:BANKPROPENSITY_BACKUP_ENCRYPTION_KEY = "<separate secret-manager backup key>"
+python scripts/backup_production.py --confirm-quiesced --instance "D:\BankPropensity\instance" --output-dir "D:\EncryptedBackups" --s3-uri "s3://YOUR-BACKUP-BUCKET/bankpropensity"
+```
+
+The S3 upload uses server-side KMS encryption in addition to the client-side AES-GCM envelope. Configure the backup destination bucket's versioning, restricted IAM access, lifecycle retention and (where required) S3 Object Lock separately. Keep the client-side backup key outside the bucket and outside the application database. In S3 artifact mode, the source object prefix is downloaded completely before the encrypted backup is generated; the backup file is then uploaded to the separate backup destination.
+
+**Restore procedure**
+
+1. Download the encrypted backup from S3 to a restricted host (for example, `aws s3 cp s3://YOUR-BACKUP-BUCKET/bankpropensity/<backup-file> .`).
+2. Prepare a new PostgreSQL database on the target cluster. Run the full production migrations once against that database using the migration-owner DSN so the cluster-level roles (including `bankpropensity_definer`, `bankpropensity_runtime`, `bankpropensity_web_runtime` and `bankpropensity_worker_runtime`) exist before objects are restored. Create the target web/worker LOGIN roles and grant them to the correct runtime groups. Keep their passwords in a secret manager; the restore does not export or restore role passwords. Use a new instance path that does not already exist.
+3. Set the same backup key and a verified-TLS admin DSN. The explicit database confirmation is mandatory because `pg_restore --clean` replaces objects in the named database.
+
+```bash
+export BANKPROPENSITY_ADMIN_DATABASE_URL='<verified-TLS restore admin DSN>'
+export BANKPROPENSITY_POSTGRES_CA_FILE='/etc/bankpropensity/postgres-ca.crt'
+export BANKPROPENSITY_BACKUP_ENCRYPTION_KEY='<same separate backup key>'
+python scripts/restore_production.py \
+  --backup-file ./bankpropensity-<timestamp>.bpbackup \
+  --target-instance /srv/bankpropensity/restored-instance \
+  --confirm-database-name bankpropensity \
+  --runtime-uid 10001 \
+  --runtime-gid 10001
+```
+
+The restore tool verifies AES-GCM authenticity and archive SHA-256 checksums, rejects unsafe archive paths and links, preserves PostgreSQL object owners and ACLs from the dump, restores PostgreSQL in a single transaction, and writes artifacts to a new instance directory. In S3 mode, it verifies that the destination object prefix is empty before restoring the database, then publishes the complete artifact snapshot to S3 with model manifests uploaded last. If S3 publication fails after database restore, the local artifact snapshot is preserved and `scripts/publish_s3_restore_snapshot.py --instance <restored-path>` can retry publication while services remain stopped. It assigns the restored artifact tree to the non-root container identity (Docker default UID/GID `10001:10001`) while retaining private directory/file modes `0700/0600`. Run the restore on a POSIX host with permission to `chown` to that identity (typically as root); override `--runtime-uid` and `--runtime-gid` only when the deployed image uses different IDs. Windows hosts cannot perform this ownership operation and must use a Linux maintenance host or the target container. Do not remove the owner/ACL data from a custom dump: the `SECURITY DEFINER` functions must retain `bankpropensity_definer` ownership and table/function grants must be preserved. After restoration, verify database migration checksums, runtime role memberships, the original application signing/encryption keys, dataset/model counts and model artifact loading before enabling ingress or workers.
+
+If `restore_production.py` reports that PostgreSQL and the local artifact restore completed but the S3 publish failed, leave web and worker stopped and retry the S3 object publication from the preserved restored directory:
+
+    python scripts/publish_s3_restore_snapshot.py --instance /var/lib/bankpropensity-restored
+
+The retry command refuses a non-empty target prefix; remove/inspect any partial object import through the storage administrator before retrying. Do not point it at the live production prefix unless the intended restore target is a separate, empty prefix.
+
+The scripts are recovery tooling, not proof of a completed backup or restore drill. A production release still requires an actual encrypted off-site backup, object-retention configuration, a successful restore in an isolated environment, and recorded RPO/RTO results. Install PostgreSQL client tools (`pg_dump`, `pg_restore`) and AWS CLI on the operator host when using S3.
+
 ## Release verification
 
 The CI workflow builds the production Docker image, exercises upload/profile/delete in Chromium, checks SQLite and PostgreSQL migrations, verifies repository/package migration copies, and audits the full production dependency extra. The Render demo is configured to deploy from main after successful GitHub checks and uses /health/ready; this does not make the free ephemeral filesystem suitable for durable production data.
@@ -118,6 +201,6 @@ The CI workflow builds the production Docker image, exercises upload/profile/del
 - Verify web and worker logins are distinct, the web login cannot execute cross-tenant queue functions, and the worker login can execute only the maintenance routines it requires.
 - Run browser E2E tests and repeatable load tests in staging.
 - Configure encrypted object storage before multi-replica deployment.
-- Establish backups, restore drills, retention/deletion, key rotation, alerting, and incident response.
+- Configure a separate versioned S3/KMS backup destination and IAM identity, execute a real encrypted offsite backup, restore to a clean isolated PostgreSQL + S3 target, verify tenant/model/artifact counts and ownership, and record measured RPO/RTO.
 
 A local SQLite test suite and a small `/health` load smoke test do not demonstrate high availability or 100,000-user capacity.

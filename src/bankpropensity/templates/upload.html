@@ -8,18 +8,19 @@
 </div>
 <form class="upload-panel" method="post" enctype="multipart/form-data">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <input type="hidden" name="upload_request_key" value="{{ upload_request_key }}">
   <label class="dropzone" for="dataset-file">
     <span class="upload-symbol" aria-hidden="true">↑</span>
     <b>Drag &amp; drop or choose a customer dataset</b>
-    <small>CSV or XLSX · Maximum {{ max_upload_mb }} MB · Up to {{ '{:,}'.format(max_rows) }} rows and {{ max_columns }} columns</small>
+    <small id="dataset-file-help">CSV or XLSX · Maximum {{ max_upload_mb }} MB · Up to {{ '{:,}'.format(max_rows) }} rows and {{ max_columns }} columns</small>
     <span class="button secondary" aria-hidden="true">Browse files</span>
     <span class="file-name" data-file-name aria-live="polite">No file selected</span>
   </label>
-  <input id="dataset-file" class="visually-hidden" type="file" name="file" accept=".csv,.xlsx" data-max-mb="{{ max_upload_mb }}" required>
-  <div class="client-error" data-file-error role="alert" aria-live="assertive"></div>
+  <input id="dataset-file" class="visually-hidden" type="file" name="file" accept=".csv,.xlsx" aria-describedby="dataset-file-help dataset-file-error" data-max-mb="{{ max_upload_mb }}" required>
+  <div class="client-error" id="dataset-file-error" data-file-error role="alert" aria-live="assertive"></div>
   <label class="stack-label stack-label-spaced" for="sheet-name">Excel worksheet name (optional)
-    <input id="sheet-name" type="text" name="sheet_name" placeholder="Leave blank for active sheet">
-    <small class="field-help">Used only when uploading multi-sheet .xlsx workbooks.</small>
+    <input id="sheet-name" type="text" name="sheet_name" aria-describedby="sheet-name-help" placeholder="Leave blank for active sheet">
+    <small class="field-help" id="sheet-name-help">Used only when uploading multi-sheet .xlsx workbooks.</small>
   </label>
   <div class="form-actions">
     <a class="text-link" href="{{ url_for('main.list_datasets_page') }}">Cancel</a>

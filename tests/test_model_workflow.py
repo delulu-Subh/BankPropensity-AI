@@ -50,6 +50,52 @@ def make_frame(rows=420, seed=42):
     return frame
 
 
+def test_tree_explanation_accepts_numeric_strings_from_browser_form():
+    from sklearn.ensemble import RandomForestClassifier
+
+    from bankpropensity.modeling.preprocessing import build_preprocessor, reference_values
+
+    frame = make_frame(rows=180, seed=2026)
+    features = frame.drop(columns=["subscribed"])
+    labels = (frame["subscribed"] == "yes").astype(int).to_numpy()
+    preprocessor, numeric, categorical = build_preprocessor(features)
+    transformed = preprocessor.fit_transform(features)
+    estimator = RandomForestClassifier(n_estimators=25, random_state=42)
+    estimator.fit(transformed, labels)
+
+    reference = features.dropna().iloc[0]
+    record = {
+        str(column): str(value)
+        for column, value in reference.items()
+    }
+    bundle = {
+        "task_type": "binary_classification",
+        "input_columns": [str(column) for column in features.columns],
+        "numeric_columns": numeric,
+        "categorical_columns": categorical,
+        "boolean_columns": [],
+        "date_columns": [],
+        "preprocessor": preprocessor,
+        "estimators": {"Random Forest": estimator},
+        "champion_name": "Random Forest",
+        "thresholds": {"Random Forest": 0.5},
+        "positive_label": "yes",
+        "negative_label": "no",
+        "reference_values": reference_values(features),
+    }
+
+    # HTML form submissions provide numeric inputs as strings. The nonlinear
+    # explanation path must still replace them with numeric reference medians.
+    explanation = explain_record(bundle, record)
+
+    assert np.isfinite(explanation["probability"])
+    assert 0.0 <= explanation["probability"] <= 1.0
+    assert explanation["impacts"]
+    assert explanation["explanation_type"].startswith(
+        "One-feature-at-a-time sensitivity"
+    )
+
+
 def test_threshold_selection_returns_valid_cutoff():
     y = np.array([0, 0, 1, 1, 1, 0])
     probabilities = np.array([0.1, 0.2, 0.65, 0.8, 0.9, 0.3])
