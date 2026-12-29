@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.3.22 — 2026-12-29 · Date preprocessing hotfix
+
+- Keep month names and month-number labels as categorical campaign-calendar features.
+- Replace Pandas nanosecond datetime assignment with per-value Python datetime conversion.
+- Reject ambiguous short-year date strings rather than silently reinterpret them.
+- Preserve support for ISO dates, YYYYMMDD, Excel serials, Unix timestamp units, and ancient dates.
+- Add model-training regressions for a 50,000-row Bank Marketing-shaped dataset, a mixed-schema dataset, and a public binary benchmark.
+- Declare python-dateutil directly in the production dependency set.
+
+
 ## 2.3.21 — 2026-12-27 · Gunicorn startup hardening
 
 - Disable the optional Gunicorn control socket in Render and Docker runtime commands because the service does not use the separate `gunicornc` management interface.
