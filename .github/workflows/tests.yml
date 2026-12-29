@@ -178,6 +178,23 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
+      - name: Validate production Docker Compose wiring
+        env:
+          POSTGRES_PASSWORD: compose-ci-postgres-password
+          POSTGRES_TLS_DIR: ${{ runner.temp }}/compose-postgres-tls
+          REDIS_TLS_DIR: ${{ runner.temp }}/compose-redis-tls
+          BANKPROPENSITY_ADMIN_DATABASE_URL: postgresql://admin-role:admin-password@postgres:5432/bankpropensity
+          BANKPROPENSITY_SECRET_KEY: compose-ci-session-secret-key-at-least-32-characters
+          BANKPROPENSITY_ARTIFACT_SIGNING_KEY: compose-ci-signing-key-at-least-32-characters
+          BANKPROPENSITY_STORAGE_ENCRYPTION_KEY: compose-ci-encryption-key-at-least-32-characters
+          BANKPROPENSITY_DATABASE_URL: postgresql://web-role:web-password@postgres:5432/bankpropensity
+          BANKPROPENSITY_WORKER_DATABASE_URL: postgresql://worker-role:worker-password@postgres:5432/bankpropensity
+          BANKPROPENSITY_PUBLIC_HOST: bankpropensity-ci.example.test
+        run: |
+          set -euo pipefail
+          mkdir -p "$POSTGRES_TLS_DIR" "$REDIS_TLS_DIR"
+          docker compose config --format json > "$RUNNER_TEMP/bankpropensity-compose.json"
+          python scripts/check_compose_contract.py "$RUNNER_TEMP/bankpropensity-compose.json"
       - name: Build production Docker image
         run: docker build --pull --tag bankpropensity-ai:ci .
       - name: Boot the public demo with encrypted storage
