@@ -34,7 +34,13 @@ from sklearn.metrics import (
 )
 from sklearn.model_selection import GroupShuffleSplit, train_test_split
 
-from bankpropensity.data.column_detection import infer_date_columns, infer_identifier_columns
+from bankpropensity.data.automl import detect_target_leakage
+from bankpropensity.data.column_detection import (
+    infer_boolean_columns,
+    infer_date_columns,
+    infer_identifier_columns,
+    infer_numeric_columns,
+)
 from bankpropensity.modeling.preprocessing import (
     align_scoring_features,
     build_preprocessor,
@@ -44,39 +50,7 @@ from bankpropensity.modeling.preprocessing import (
     scoring_missing_columns,
 )
 
-POTENTIAL_OUTCOME_FIELDS = {
-    "subscribed",
-    "subscription_status",
-    "churn",
-    "churned",
-    "is_churned",
-    "churn_status",
-    "churn_flag",
-    "attrition",
-    "attrited",
-    "converted",
-    "conversion",
-    "response",
-    "response_status",
-    "campaign_outcome",
-    "outcome",
-    "target",
-    "deposit",
-    "y",
-    "revenue",
-    "sales",
-    "profit",
-    "loss",
-    "price",
-    "demand",
-    "amount",
-}
-POST_OUTCOME_LEAKAGE_FIELDS = {
-    "duration",
-    "call_duration",
-    "result_after_call",
-    "subscription_status",
-}
+# Predictor exclusions use the selected target and dataset evidence.
 MIN_CLASS_ROWS = 10
 MIN_REGRESSION_ROWS = 30
 
@@ -504,6 +478,7 @@ def train_multitask_models(
     rf_estimators: int = 25,
     max_fit_rows: int | None = None,
     exclude_columns: list[str] | None = None,
+    include_columns: list[str] | None = None,
     progress_callback: Any = None,
     split_strategy: str = "random",
     time_column: str | None = None,
@@ -547,7 +522,14 @@ def train_multitask_models(
                 "for train/validation/test evaluation."
             )
     else:
-        numeric_target = pd.to_numeric(target, errors="coerce").astype(float)
+        numeric_source = (
+            target.astype("string")
+            .str.strip()
+            .str.replace(r"^[£$€₹]\s*", "", regex=True)
+            .str.replace(",", "", regex=False)
+            .str.replace("%", "", regex=False)
+        )
+        numeric_target = pd.to_numeric(numeric_source, errors="coerce").astype(float)
         valid_target = pd.Series(
             np.isfinite(numeric_target.to_numpy(dtype=float)),
             index=numeric_target.index,
@@ -577,35 +559,87 @@ def train_multitask_models(
         raise ValueError("Select a valid customer/group column for grouped validation.")
 
     group_values = X[group_column].copy() if split_strategy == "group" else None
+    explicit_included = (
+        {
+            str(column).strip()
+            for column in include_columns
+            if str(column).strip() and str(column).strip() != target_column
+        }
+        if include_columns is not None
+        else None
+    )
+    original_predictors = X.columns.astype(str).tolist()
+    if explicit_included is not None:
+        unknown = explicit_included - set(original_predictors)
+        if unknown:
+            raise ValueError(
+                "Selected predictor fields are not present in this dataset: "
+                + ", ".join(sorted(unknown))
+            )
+        if not explicit_included:
+            raise ValueError("Select at least one predictor feature for training.")
+        excluded_user_columns = [
+            column for column in original_predictors if column not in explicit_included
+        ]
+        excluded_time_columns = (
+            [str(time_column)]
+            if split_strategy == "time"
+            and time_column
+            and time_column not in explicit_included
+            else []
+        )
+        selected_for_pipeline = explicit_included | set(excluded_time_columns)
+        X = X[
+            [column for column in original_predictors if column in selected_for_pipeline]
+        ].copy()
+    else:
+        excluded_user_columns = []
+        excluded_time_columns = []
+
     explicit_excluded = {
         str(column).strip()
         for column in (exclude_columns or [])
         if str(column).strip()
     }
-    excluded_outcome_columns = [
-        str(column)
-        for column in X.columns
-        if str(column).strip().lower() in POTENTIAL_OUTCOME_FIELDS
-        or str(column).strip() in explicit_excluded
+    leakage_assessment = detect_target_leakage(frame, target_column)
+    excluded_target_proxy_columns = [
+        str(item["column"])
+        for item in leakage_assessment
+        if item.get("severity") == "critical" and item.get("auto_exclude")
     ]
-    excluded_target_proxy_columns = _target_copy_columns(frame, target_column)
-    excluded_identifier_columns = infer_identifier_columns(X)
+    excluded_post_outcome_columns = [
+        str(item["column"])
+        for item in leakage_assessment
+        if item.get("severity") == "warning" and item.get("auto_exclude")
+    ]
+    excluded_outcome_columns = [
+        str(column) for column in X.columns if str(column).strip() in explicit_excluded
+    ]
+    detected_identifier_columns = infer_identifier_columns(
+        frame.drop(columns=[target_column])
+    )
+    included_identifier_columns = [
+        column for column in detected_identifier_columns
+        if explicit_included is not None and column in explicit_included
+    ]
+    excluded_identifier_columns = [
+        column for column in detected_identifier_columns
+        if column not in included_identifier_columns
+    ]
+    excluded_constant_columns = [
+        str(column) for column in X.columns if int(X[column].nunique(dropna=True)) <= 1
+    ]
     excluded_group_columns = (
         [str(group_column)]
         if split_strategy == "group" and group_column
         else []
     )
-    excluded_post_outcome_columns = [
-        str(column)
-        for column in X.columns
-        if str(column).strip().lower() in POST_OUTCOME_LEAKAGE_FIELDS
-        and str(column) not in excluded_outcome_columns
-    ]
     columns_to_drop = list(
         dict.fromkeys(
             excluded_outcome_columns
             + excluded_target_proxy_columns
             + excluded_identifier_columns
+            + excluded_constant_columns
             + excluded_group_columns
             + excluded_post_outcome_columns
         )
@@ -617,9 +651,9 @@ def train_multitask_models(
     date_columns = infer_date_columns(X)
     if split_strategy == "time" and time_column not in date_columns:
         date_columns.append(str(time_column))
-    boolean_columns = X.select_dtypes(include=["bool"]).columns.astype(str).tolist()
-    raw_numeric = X.select_dtypes(include=[np.number, "bool"]).columns.astype(str).tolist()
-    numeric_columns = list(dict.fromkeys(raw_numeric + date_columns))
+    boolean_columns = infer_boolean_columns(X)
+    raw_numeric = infer_numeric_columns(X)
+    numeric_columns = list(dict.fromkeys(raw_numeric + boolean_columns + date_columns))
     categorical_columns = [
         str(column) for column in X.columns if str(column) not in numeric_columns
     ]
