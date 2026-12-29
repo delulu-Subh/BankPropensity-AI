@@ -6,6 +6,7 @@
 - Generate model cards with intended use, validation design, held-out metrics, training coverage, included/excluded predictors, limitations, reproducibility and lineage metadata; expose an authorized, audited JSON download.
 - Expand bounded dataset ingestion to TSV, flat JSON records, JSONL/NDJSON and optional PyArrow Parquet; reject duplicate keys, nested records and non-finite values.
 - Add repeated-fit adjusted-Rand cluster stability diagnostics and an Isolation Forest versus robust median/MAD numeric anomaly-ranking comparison.
+- Add a balanced Logistic Regression candidate to the binary model comparison; select it only when it wins the existing validation ranking.
 - Add regression tests for model fingerprints/cards, input-format parsing and unsupervised diagnostic outputs.
 
 ## 2.3.31 — 2026-12-30 · Forecast eligibility and STLC closeout

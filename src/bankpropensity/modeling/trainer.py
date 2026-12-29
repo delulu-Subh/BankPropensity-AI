@@ -599,6 +599,12 @@ def train_models(
             solver="lbfgs",
             random_state=random_state,
         ),
+        "Logistic Regression (balanced)": LogisticRegression(
+            max_iter=300,
+            solver="lbfgs",
+            class_weight="balanced",
+            random_state=random_state,
+        ),
         "Random Forest": RandomForestClassifier(
             n_estimators=effective_rf_estimators,
             max_depth=14,
@@ -616,7 +622,6 @@ def train_models(
     y_val_np = y_val.to_numpy(dtype=int)
     y_test_np = y_test.to_numpy(dtype=int)
 
-    step_progress = [50, 70, 90]
     _report(28)
     for idx, (name, estimator) in enumerate(estimators.items()):
         if name == "Logistic Regression (from scratch)":
@@ -643,7 +648,7 @@ def train_models(
         validation_results[name] = classification_metrics(y_val_np, val_probabilities, threshold)
         test_probabilities = estimator.predict_proba(X_test_t)[:, 1]
         test_results[name] = classification_metrics(y_test_np, test_probabilities, threshold)
-        _report(step_progress[idx])
+        _report(28 + int(62 * (idx + 1) / max(1, len(estimators))))
 
     def validation_rank(name: str) -> tuple[float, float]:
         metrics = validation_results[name]

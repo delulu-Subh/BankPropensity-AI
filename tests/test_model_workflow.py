@@ -122,7 +122,8 @@ def test_train_compare_and_score_full_workflow():
         rf_estimators=25,
     )
 
-    assert len(bundle["estimators"]) == 3
+    assert len(bundle["estimators"]) == 4
+    assert "Logistic Regression (balanced)" in bundle["estimators"]
     assert bundle["champion_name"] in bundle["estimators"]
     assert bundle["champion_test_metrics"]["roc_auc"] is not None
     assert len(bundle["dataset_fingerprint"]["sha256"]) == 64
@@ -690,3 +691,15 @@ def test_drift_check_evaluates_performance_only_when_valid_target_labels_are_pre
     assert report["performance"]["evaluation_available"] is True
     assert report["performance"]["rows_used"] == len(frame)
     assert "roc_auc" in report["performance"]["current_metrics"]
+
+
+def test_binary_training_compares_unweighted_and_balanced_logistic_regression():
+    frame = make_frame(rows=500, seed=712)
+    bundle = train_models(
+        frame, "subscribed", "yes", scratch_epochs=200, rf_estimators=25
+    )
+    assert "Logistic Regression (reference)" in bundle["validation_metrics"]
+    assert "Logistic Regression (balanced)" in bundle["validation_metrics"]
+    assert bundle["validation_metrics"]["Logistic Regression (balanced)"]["roc_auc"] is not None
+    assert bundle["test_metrics"]["Logistic Regression (balanced)"]["recall"] is not None
+

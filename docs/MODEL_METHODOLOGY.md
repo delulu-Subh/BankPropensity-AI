@@ -28,8 +28,9 @@ Feature selection is user-overridable where the workflow permits. The complete s
 The binary trainer compares:
 
 1. **LogisticRegressionScratch** — a NumPy full-batch logistic regression implementation.
-2. **Logistic Regression (reference)** — scikit-learn logistic regression.
-3. **Random Forest** — a tree-ensemble comparison.
+2. **Logistic Regression (reference)** — unweighted scikit-learn logistic regression.
+3. **Logistic Regression (balanced)** — a class-weighted scikit-learn candidate using inverse class-frequency weighting.
+4. **Random Forest** — a tree-ensemble comparison with balanced subsample weights.
 
 For input matrix (X), weights (w), and intercept (b), the linear score and probability are:
 
@@ -57,7 +58,7 @@ qquad
 
 The implementation uses numerically stable sigmoid/loss calculations. Its analytical gradient is checked by finite differences in the test suite.
 
-The default champion criterion is validation ROC-AUC, with average precision as a tie-break. The binary decision threshold is selected on validation predictions using either F1 or an operator-specified expected-error-cost objective. False-positive and false-negative costs are relative assumptions, not observed monetary loss. Final metrics are calculated on the held-out test data.
+The default champion criterion is validation ROC-AUC, with average precision as a tie-break. The balanced logistic candidate is compared with unweighted candidates on the same validation split; it is not automatically preferred. Class weighting changes the fitted objective and may improve minority-class recall while worsening probability calibration, so threshold and probability diagnostics remain separately reported. The binary decision threshold is selected on validation predictions using either F1 or an operator-specified expected-error-cost objective. False-positive and false-negative costs are relative assumptions, not observed monetary loss. Final metrics are calculated on the held-out test data.
 
 ## Multiclass classification
 
