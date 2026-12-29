@@ -169,6 +169,37 @@ def test_analysis_excludes_sensitive_identifier_and_target_columns():
     assert "outcome" not in summary["features_used"]
 
 
+def test_post_outcome_columns_are_excluded_and_reasons_are_reported():
+    from bankpropensity.modeling.unsupervised import run_unsupervised_analysis
+
+    frame = _segmented_frame(rows_per_segment=30)
+    frame["call_duration"] = np.arange(len(frame), dtype=float)
+    summary, workbook_bytes = run_unsupervised_analysis(
+        frame,
+        method="kmeans",
+        cluster_count=2,
+        dataset_profile=_profile(frame),
+    )
+
+    assert "call_duration" not in summary["features_used"]
+    excluded = {
+        item["column"]: item["reason"]
+        for item in summary["features_excluded"]
+    }
+    assert excluded["call_duration"] == "post-outcome or campaign-interaction field"
+    workbook = load_workbook(BytesIO(workbook_bytes), read_only=True, data_only=True)
+    overview = list(workbook["Overview"].iter_rows(values_only=True))
+    reason_row = next(row for row in overview if row[0] == "Exclusion reasons")
+    assert "call_duration: post-outcome or campaign-interaction field" in reason_row[1]
+
+
+def test_xlsx_sanitizer_removes_xml_controls_and_blocks_whitespace_prefixed_formulas():
+    from bankpropensity.modeling.unsupervised import _safe_excel_value
+
+    assert _safe_excel_value("safe\x01text") == "safetext"
+    assert _safe_excel_value(" \t=1+1") == "' \t=1+1"
+
+
 def test_analysis_rejects_data_with_no_eligible_features():
     from bankpropensity.modeling.unsupervised import run_unsupervised_analysis
 
