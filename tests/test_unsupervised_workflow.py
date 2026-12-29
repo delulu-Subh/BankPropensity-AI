@@ -196,9 +196,11 @@ def test_anomaly_summary_compares_isolation_forest_with_robust_numeric_baseline(
     )
     assert 0.0 <= summary["baseline_comparison"]["top_k_overlap_pct"] <= 100.0
     assert summary["lof_comparison"]["available"] is True
+    assert "elliptic_envelope_comparison" in summary
     workbook_file = load_workbook(BytesIO(workbook), read_only=True, data_only=True)
     overview_rows = list(workbook_file["Overview"].values)
     assert any(row[0] == "Lof Comparison" for row in overview_rows)
+    assert any(row[0] == "Elliptic Envelope Comparison" for row in overview_rows)
     assert workbook.startswith(b"PK")
 
 
@@ -225,5 +227,10 @@ def test_anomaly_summary_compares_isolation_forest_with_local_outlier_factor():
     assert comparison["comparison_sample_rows"] == len(frame)
     assert comparison["n_neighbors"] <= 35
     assert 0.0 <= comparison["top_k_overlap_pct"] <= 100.0
+    covariance = summary["elliptic_envelope_comparison"]
+    assert covariance["available"] is True
+    assert covariance["method"] == "elliptic_envelope_robust_covariance"
+    assert covariance["comparison_sample_rows"] == len(frame)
+    assert 0.0 <= covariance["top_k_overlap_pct"] <= 100.0
     assert workbook.startswith(b"PK")
 
