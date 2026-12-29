@@ -742,6 +742,8 @@ def train_models(
         "excluded_identifier_columns": excluded_identifier_columns,
         "excluded_constant_columns": excluded_constant_columns,
         "excluded_target_proxy_columns": excluded_target_proxy_columns,
+        "excluded_constant_columns": excluded_constant_columns,
+        "excluded_target_proxy_columns": excluded_target_proxy_columns,
         "excluded_post_outcome_columns": excluded_post_outcome_columns,
         "leakage_warning_columns": leakage_warnings,
         "numeric_columns": numeric_columns,
