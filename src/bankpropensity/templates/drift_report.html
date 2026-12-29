@@ -55,10 +55,11 @@
     {% endif %}
     <div class="table-wrap">
       <table class="metrics-table"><thead><tr><th>Metric</th><th>Current</th><th>Original held-out</th><th>Delta</th></tr></thead><tbody>
-      {% for key, value in report.performance.current_metrics.items() %}
-        <tr><td>{{ key|replace('_', ' ')|title }}</td><td>{{ '%.4f'|format(value) if value is not none else 'N/A' }}</td>
+      {% for key, delta in report.performance.metric_deltas_vs_original_holdout.items() %}
+        <tr><td>{{ key|replace('_', ' ')|title }}</td>
+          <td>{{ '%.4f'|format(report.performance.current_metrics[key]) if report.performance.current_metrics.get(key) is not none else 'N/A' }}</td>
           <td>{{ '%.4f'|format(report.performance.original_held_out_metrics[key]) if report.performance.original_held_out_metrics.get(key) is not none else 'N/A' }}</td>
-          <td>{{ '%.4f'|format(report.performance.metric_deltas_vs_original_holdout[key]) if report.performance.metric_deltas_vs_original_holdout.get(key) is not none else 'N/A' }}</td></tr>
+          <td>{{ '%.4f'|format(delta) if delta is not none else 'N/A' }}</td></tr>
       {% endfor %}
       </tbody></table>
     </div>
