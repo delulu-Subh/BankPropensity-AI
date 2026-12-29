@@ -14,6 +14,11 @@ from bankpropensity.modeling.preprocessing import (
 )
 
 
+def test_month_names_with_unknown_values_remain_categorical_even_in_date_named_columns():
+    values = pd.Series(["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "unknown"])
+    assert not is_date_like(values, "campaign_date")
+
+
 def test_month_names_and_numeric_month_codes_remain_categories():
     names = pd.Series(
         ["Jan", "FEB", "mar.", "Apr", "May", "Jun", "Jul", "Aug",
@@ -31,6 +36,7 @@ def test_month_names_and_numeric_month_codes_remain_categories():
 
 def test_month_year_and_real_calendar_dates_are_still_parseable():
     assert np.isfinite(date_value_to_epoch_days("Aug 2024"))
+    assert np.isfinite(date_value_to_epoch_days("Sept 2024"))
     dates = pd.Series(["2024-01-01", "2024-01-02", "2024-01-03"], name="opened_at")
     assert is_date_like(dates, "opened_at")
     assert infer_date_columns(pd.DataFrame({"opened_at": dates})) == ["opened_at"]
