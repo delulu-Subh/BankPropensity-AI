@@ -423,6 +423,34 @@ def test_postgres_tenant_rls_and_worker_role_separation():
             "idempotency_keys": [f"ci-key-a-{suffix}"],
             "audit_events": ["ci.source_ip_hash"],
         }
+
+        worker_mutation_targets = (
+            ("organizations", "name", "id", str(org_b)),
+            ("users", "display_name", "id", str(user_b)),
+            ("memberships", "role", "organization_id", str(org_b)),
+            ("datasets", "status", "organization_id", str(org_b)),
+            ("model_runs", "status", "organization_id", str(org_b)),
+            ("jobs", "status", "organization_id", str(org_b)),
+            ("job_outbox", "status", "organization_id", str(org_b)),
+            ("idempotency_keys", "expires_at", "organization_id", str(org_b)),
+            ("audit_events", "action", "organization_id", str(org_b)),
+        )
+        for table, column, tenant_column, foreign_tenant_id in worker_mutation_targets:
+            statements = (
+                f"UPDATE {table} SET {column} = {column} WHERE {tenant_column} = ?",
+                f"DELETE FROM {table} WHERE {tenant_column} = ?",
+            )
+            for statement in statements:
+                try:
+                    with worker_db.transaction(
+                        org_id=str(org_a), user_id=str(user_a)
+                    ) as session:
+                        cursor = session.execute(statement, (foreign_tenant_id,))
+                        assert cursor.rowcount == 0, (
+                            f"Worker cross-tenant mutation affected {table}: {statement}"
+                        )
+                except psycopg.errors.InsufficientPrivilege:
+                    continue
         worker_db.close()
         with psycopg.connect(WORKER_DSN, autocommit=True) as worker:
             identity = worker.execute(
@@ -434,6 +462,12 @@ def test_postgres_tenant_rls_and_worker_role_separation():
                 worker.execute(
                     "SELECT * FROM lookup_user_for_login(%s::citext)",
                     (f"a-{suffix}@example.test",),
+                ).fetchone()
+            with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                worker.execute("SELECT id FROM organizations LIMIT 1").fetchone()
+            with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                worker.execute(
+                    "SELECT organization_id, user_id FROM memberships LIMIT 1"
                 ).fetchone()
             with pytest.raises(psycopg.errors.InsufficientPrivilege):
                 worker.execute("SELECT id, email FROM users LIMIT 1").fetchone()
