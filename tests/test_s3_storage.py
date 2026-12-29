@@ -387,3 +387,19 @@ def test_s3_model_refresh_failure_preserves_existing_reader_cache(tmp_path):
         store._download_directory(model_directory)
 
     assert cached_model.read_bytes() == b"old-reader-still-has-this-file"
+
+def test_s3_missing_remote_object_preserves_existing_cache_but_fails_closed(tmp_path):
+    store = build_store(tmp_path / "cache", FakeS3Client())
+    run_id = new_id()
+    cached_path = store.model_dir(run_id) / "model.joblib"
+    cached_path.parent.mkdir(parents=True)
+    cached_path.write_bytes(b"previously-published-model")
+
+    assert store._download_remote_file(cached_path) is False
+    assert cached_path.read_bytes() == b"previously-published-model"
+
+    with pytest.raises(FileNotFoundError, match="Stored artifact was not found"):
+        store.read_secure_file(cached_path)
+    # A concurrent in-flight reader that already opened the cache is not disrupted,
+    # but a new request cannot load an artifact whose remote object is missing.
+    assert cached_path.read_bytes() == b"previously-published-model"
