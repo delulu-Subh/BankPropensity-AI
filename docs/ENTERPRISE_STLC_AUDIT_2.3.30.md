@@ -3,11 +3,11 @@
 Reviewed baseline: public main commit 13df9b9721a0f08641a9baeb92cc1d1831ceb94d (v2.3.29).
 Review branch: qa/enterprise-stlc-2.3.30.
 
-Latest verified CI: run [52585639877](https://github.com/delulu-Subh/BankPropensity-AI/actions/runs/52585639877), commit `12f9401c39cffe8c2feff2486684537fd61b8830` — 7/7 jobs passed; Python 3.10/3.11 each 431 passed and 1 skipped; Python 3.12 431 passed and 1 skipped (30 non-failing sklearn FutureWarnings); PostgreSQL TLS/RLS, exact SECURITY DEFINER privilege matrix and PostgreSQL upload commit-acknowledgement recovery passed; Chromium/Firefox/WebKit E2E with upload keyboard/error-association and zoom-equivalent layout checks, dependency audit and production Docker build passed.
+Latest verified CI: run [52586561762](https://github.com/delulu-Subh/BankPropensity-AI/actions/runs/52586561762), commit `0f2e36b25bbe8e8c49d3ecb666d01b80b3f0f760` — 7/7 jobs passed; Python 3.10/3.11 each 431 passed and 1 skipped; Python 3.12 431 passed and 1 skipped (30 non-failing sklearn FutureWarnings); PostgreSQL TLS/RLS, exact SECURITY DEFINER privilege matrix and PostgreSQL upload commit-acknowledgement recovery passed; Chromium/Firefox/WebKit E2E with upload offline/reconnect retry, accessibility and zoom-equivalent layout checks, dependency audit and production Docker build passed.
 
 Stack: Python 3.10–3.12, Flask/Jinja, HTML/CSS/JavaScript, Pandas, NumPy, SciPy, scikit-learn, Joblib, SQLite/PostgreSQL, Redis/Valkey, ReportLab, openpyxl, Gunicorn, Docker/Compose, GitHub Actions, pytest, Ruff and Playwright (Chromium/Firefox/WebKit).
 
-**Audit decision: NOT APPROVED for production release.** The latest review-branch CI is green (7/7 jobs on `12f9401`, 431 passed and 1 skipped on each Python version), but paid production infrastructure, live S3/KMS configuration and a real isolated off-site restore drill remain open P1 blockers.
+**Audit decision: NOT APPROVED for production release.** The latest review-branch CI is green (7/7 jobs on `0f2e36b`, 431 passed and 1 skipped on each Python version), but paid production infrastructure, live S3/KMS configuration and a real isolated off-site restore drill remain open P1 blockers.
 
 This is a source-code, CI-configuration and deployment-specification audit. It is not a third-party penetration test, live DAST scan, production backup restore or measured capacity test. Findings distinguish observed defects from limitations and unexecuted scenarios.
 
@@ -205,12 +205,12 @@ Run against isolated staging with synthetic data and dedicated test accounts. Ne
 
 CI now exercises Chromium, Firefox and WebKit through the home page, upload form, dataset profile and delete flow. In each browser, the first upload is committed using the browser context's shared-cookie request client while its acknowledgement is discarded; the unchanged upload form then retries the same token and must resolve to the exact same dataset URL. Each browser also checks horizontal overflow at 320/640/768/1024/1440 px, verifies the skip link is the first keyboard focus target, and checks that the file and worksheet inputs have labels and help/error descriptions. The upload keyboard sequence is checked from file picker → worksheet → Cancel → submit, and an unsupported extension must clear the selection while populating an assertive error region. A 640 CSS-pixel viewport is used as a 200%-zoom-equivalent layout check for a 1280px desktop baseline; it is not a browser zoom control. These are targeted cross-browser regressions, not accessibility certification.
 
-- Verified in CI: home page, upload, post-commit acknowledgement-loss replay, dataset profile and delete in Chromium, Firefox and WebKit.
+- Verified in CI: home page, upload, post-commit lost-acknowledgement replay, offline form submission failure followed by online retry with the unchanged token, dataset profile and delete in Chromium, Firefox and WebKit.
 - Not covered by this smoke test: interactive login/logout, session expiry, training/prediction, job polling, batch scoring or export. These remain separate test cases.
-- Slow 3G: 400 ms RTT/constrained bandwidth; test upload errors, CSRF expiry and retries.
-- Offline/online: disconnect during upload, training submission and export; reconnect must not double-submit.
+- Offline/online: the browser E2E now forces the upload page offline, verifies a real form fetch fails before the server is reached, reconnects and retries the same form token successfully. Training submission/export offline recovery remains open.
+- Slow 3G: 400 ms RTT/constrained bandwidth, including measured upload/error behavior and CSRF expiry, remains open.
 - Accessibility still open: screen-reader/assistive-technology validation, actual browser 200% zoom, contrast review and complete keyboard/focus management across every form. This browser smoke test covers only the upload form's described controls, keyboard sequence and zoom-equivalent viewport.
-- Responsive: 320, 768, 1024 and 1440 px; no hidden critical action or page overflow.
+- Responsive: 320, 640, 768, 1024 and 1440 px; no hidden critical action or page overflow. The 640px viewport is a 200%-zoom-equivalent proxy for a 1280px desktop viewport, not actual browser zoom.
 - Memory: repeat navigation and chart rendering for 2 hours; inspect detached DOM nodes, listeners and retained arrays.
 
 ### Performance tooling caveat
@@ -255,7 +255,8 @@ The Compose checker verifies same signing/encryption secrets, distinct web/worke
 - [x] Add Chromium/Firefox/WebKit E2E that commits an upload, discards the successful HTTP response, retries the original form token and asserts both requests resolve to the same dataset URL.
 - [ ] Inject an actual PostgreSQL connection loss while COMMIT is in flight and crash/restart the process between commit and HTTP response.
 - [x] Add responsive viewport overflow checks at 320/640/768/1024/1440 px, skip-link keyboard focus, file/worksheet labels, help/error associations, invalid-file alert behavior, upload-form keyboard traversal and 640px zoom-equivalent layout checks in Chromium/Firefox/WebKit.
-- [ ] Complete screen-reader/assistive-technology validation, actual 200% browser zoom, contrast and focus-management checks across every form; test slow/offline upload, CSRF expiry and reconnect behavior.
+- [x] Add browser-level offline upload failure and reconnect/retry with the original idempotency token in Chromium/Firefox/WebKit.
+- [ ] Complete screen-reader/assistive-technology validation, actual 200% browser zoom, contrast and focus-management checks across every form; test slow 3G, CSRF expiry and offline training/export recovery.
 
 ### Major improvements
 
