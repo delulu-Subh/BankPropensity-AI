@@ -40,6 +40,16 @@ This roadmap describes the candidate implementation in PR #25 and the remaining 
 
 Categorical pairwise association is summarized with bias-corrected Cramer's V; frequent-itemset mining and association-rule discovery (for example, support/confidence/lift rule generation) remain a separate future capability.
 
+### Implemented in this PR #25 candidate — recent intelligence/reporting additions
+
+- [x] Mine bounded pairwise association rules and report support, confidence, and lift using anonymized category levels.
+- [x] Profile free-text fields using aggregate-only length, token, repetition, placeholder, and contact-like-content diagnostics; do not persist words, phrases, or examples.
+- [x] Generate a single dataset PDF combining profile, schema, findings, analysis plan, rules, text diagnostics, model-run summaries, and analysis-job history.
+- [x] Audit report downloads and enforce organization scope, export permission, and a request rate limit.
+- [x] Preserve SQLite export lookup performance when the unsupervised-job migration rebuilds the jobs table; accept the `Sept` date abbreviation.
+
+**Still not implemented:** semantic sentiment/topic/entity extraction, multi-item frequent-itemset mining, ongoing production drift monitoring, model retirement/rollback automation, durable shared object storage, automated off-site backups, restore drills, and production-scale capacity validation.
+
 ### Phase 2 — Broader ingestion and larger datasets
 
 - [ ] Add validated Parquet, JSON/NDJSON, and TSV ingestion.
@@ -55,7 +65,7 @@ Categorical pairwise association is summarized with bias-corrected Cramer's V; f
 
 - [ ] Expand estimator families and add time-budgeted hyperparameter search with early stopping and a reproducible search budget.
 - [ ] Add explicit class-imbalance strategies and compare them without contaminating validation or test partitions.
-- [ ] Use sparse representations and bounded sampling where appropriate; avoid converting high-dimensional sparse data into uncontrolled dense matrices.
+- [x] Bound fit-row sampling, encoded feature count, dense-memory estimates, and batch-scoring chunk size; use sparse matrices for supported unsupervised workflows. Broader sparse supervised estimators still need work.
 - [ ] Add a benchmark suite for profiling, preprocessing, training, scoring, report generation, and concurrent worker throughput.
 - [ ] Add job cancellation, queue back-pressure, retry visibility, and resource-aware worker limits where missing.
 - [ ] Keep quick profile insights independent of expensive model fitting.
@@ -74,8 +84,8 @@ Categorical pairwise association is summarized with bias-corrected Cramer's V; f
 
 ### Phase 5 — Evaluation, explainability, and model governance
 
-- [ ] Add probability calibration curves and calibration metrics where applicable.
-- [ ] Expand subgroup diagnostics with minimum-support rules and privacy-aware suppression; clearly distinguish diagnostics from fairness certification.
+- [x] Add equal-width probability reliability bins, expected calibration error, Brier score, and log loss for binary classification; retain the calibration caveat in reports.
+- [x] Add optional binary-classification subgroup diagnostics on held-out test rows, suppressing groups with fewer than 20 rows and explicitly distinguishing diagnostics from fairness certification. Multiclass/regression subgroup parity and legal fairness assessment remain future work.
 - [ ] Add model cards, data fingerprints, reproducible run metadata, model lineage, and versioned model registry.
 - [ ] Add drift checks for schema, feature distributions, target prevalence, and model performance when outcome labels become available.
 - [ ] Add configurable review alerts and model retirement/rollback workflows.
