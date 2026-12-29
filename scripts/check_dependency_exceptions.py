@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import ast
+import pathlib
 import sys
-from pathlib import Path
 
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = pathlib.Path(__file__).resolve().parents[1]
 SOURCE_ROOT = ROOT / "src" / "bankpropensity"
 INGESTION_MODULE = SOURCE_ROOT / "data" / "io.py"
 EXPECTED_UPLOAD_EXTENSIONS = {".csv", ".xlsx"}
