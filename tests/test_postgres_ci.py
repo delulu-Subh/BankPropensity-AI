@@ -1430,18 +1430,18 @@ def test_postgres_concurrent_uploads_same_token_different_payload_conflict(
     password = "PostgresConcurrentConflict!2026"
     request_key = uuid.uuid4().hex
     payload_a = (
-        b"age,segment,subscribed\\n"
-        b"24,retail,yes\\n"
-        b"28,small_business,no\\n"
-        b"31,retail,yes\\n"
-        b"35,small_business,no\\n"
+        b"age,segment,subscribed\n"
+        b"24,retail,yes\n"
+        b"28,small_business,no\n"
+        b"31,retail,yes\n"
+        b"35,small_business,no\n"
     )
     payload_b = (
-        b"age,segment,subscribed\\n"
-        b"42,enterprise,no\\n"
-        b"47,retail,yes\\n"
-        b"51,enterprise,yes\\n"
-        b"58,retail,no\\n"
+        b"age,segment,subscribed\n"
+        b"42,enterprise,no\n"
+        b"47,retail,yes\n"
+        b"51,enterprise,yes\n"
+        b"58,retail,no\n"
     )
     data_root = tmp_path / "postgres-concurrent-conflict"
     app = None
