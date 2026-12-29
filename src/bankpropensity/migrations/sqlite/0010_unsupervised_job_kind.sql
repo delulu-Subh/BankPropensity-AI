@@ -92,6 +92,8 @@ ALTER TABLE job_outbox_new RENAME TO job_outbox;
 CREATE INDEX IF NOT EXISTS jobs_queue_idx ON jobs(status, created_at);
 CREATE INDEX IF NOT EXISTS jobs_org_created_idx
     ON jobs(organization_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS jobs_stale_heartbeat_idx
+    ON jobs(status, heartbeat_at) WHERE status = 'running';
 CREATE INDEX IF NOT EXISTS job_outbox_pending_idx ON job_outbox(status, available_at);
 
 COMMIT;
