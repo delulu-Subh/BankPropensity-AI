@@ -92,7 +92,7 @@ def test_kmeans_clustering_creates_profiles_and_row_level_labels():
     region_index = header.index("region")
     first_data_row = next(records.iter_rows(min_row=2, max_row=2, values_only=True))
     assert str(first_data_row[region_index]).startswith("'=")
-    assert records.max_row == len(frame) + 1
+    assert sum(1 for _ in records.iter_rows(values_only=True)) == len(frame) + 1
 
 
 def test_automatic_kmeans_selection_is_bounded_and_deterministic():
@@ -252,3 +252,20 @@ def test_analysis_rejects_invalid_task_parameters(method, rows, options, message
             ),
             **options,
         )
+
+
+
+def test_profile_candidate_inventory_does_not_exclude_all_numeric_unsupervised_features():
+    from bankpropensity.data.profiling import profile_dataset
+    from bankpropensity.modeling.unsupervised import _feature_schema
+
+    frame = _segmented_frame(rows_per_segment=40)
+    profile = profile_dataset(frame)
+    selected, numeric, categorical, dates, excluded = _feature_schema(frame, profile)
+
+    assert {"balance", "tenure"}.issubset(selected)
+    assert {"balance", "tenure"}.issubset(numeric)
+    assert "region" in categorical
+    assert "customer_id" not in selected
+    assert "gender" not in selected
+    assert "outcome" not in selected
