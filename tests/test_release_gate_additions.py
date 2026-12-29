@@ -350,3 +350,65 @@ def test_job_failure_messages_do_not_leak_internal_filesystem_paths():
     )
     assert validation_error == "The dataset contains duplicate column names."
     assert len(validation_error) <= 400
+
+
+
+def test_organization_and_audit_event_roll_back_as_one_transaction(tmp_path):
+    import sqlite3
+
+    app = make_app(tmp_path)
+    db = app.extensions["db"]
+    with db.transaction(immediate=True) as session:
+        session.execute("DROP TABLE audit_events")
+
+    with pytest.raises(sqlite3.OperationalError):
+        create_organization(
+            db,
+            name="Must Roll Back",
+            slug="must-roll-back",
+        )
+
+    with db.transaction() as session:
+        row = session.fetchone(
+            "SELECT id FROM organizations WHERE slug = ?",
+            ("must-roll-back",),
+        )
+    assert row is None
+
+
+def test_postgres_pool_exhaustion_maps_to_retryable_database_unavailable(tmp_path):
+    from contextlib import contextmanager
+
+    from bankpropensity import db as db_module
+
+    class PoolTimeout(Exception):
+        __module__ = "psycopg_pool.pool"
+
+    class ExhaustedPool:
+        @contextmanager
+        def connection(self, timeout):
+            assert timeout == 5.0
+            raise PoolTimeout("pool is full")
+            yield None
+
+    database = db_module.Database(f"sqlite:///{(tmp_path / 'pool.sqlite3').as_posix()}")
+    database.backend = "postgres"
+    database._postgres_pool = ExhaustedPool()
+    try:
+        with pytest.raises(
+            db_module.DatabaseUnavailableError,
+            match="database is temporarily unavailable",
+        ):
+            with database.transaction():
+                pytest.fail("Pool exhaustion must fail before a session is yielded.")
+    finally:
+        database._postgres_pool = None
+        database.close()
+
+
+def test_postgres_pool_size_limits_are_hard_capped_at_64():
+    from bankpropensity.db import _bounded_pool_sizes
+
+    assert _bounded_pool_sizes(100, 200) == (64, 64)
+    assert _bounded_pool_sizes(-10, 0) == (1, 1)
+    assert _bounded_pool_sizes(5, 3) == (5, 5)
