@@ -9,7 +9,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from bankpropensity.data.automl import build_automl_assessment
+from bankpropensity.data.automl import build_automl_assessment, is_post_call_duration
 from bankpropensity.data.column_detection import (
     infer_boolean_columns,
     infer_date_columns,
@@ -589,10 +589,18 @@ def _build_dataset_insights(
         if by_name[name].get("semantic_type") != "generic_numeric"
     ]
     metric_columns = metric_columns[:6] or safe_numeric[:4]
+    numeric_analysis = pd.DataFrame(index=analysis_sample.index)
+    for metric_column in safe_numeric:
+        numeric_analysis[metric_column] = _finite_numeric(analysis_sample[metric_column])
     segment_findings = 0
     for group_column in candidate_groups:
         for metric_column in metric_columns:
-            grouped = analysis_sample.groupby(
+            grouped = pd.DataFrame(
+                {
+                    group_column: analysis_sample[group_column],
+                    metric_column: numeric_analysis[metric_column],
+                }
+            ).groupby(
                 group_column,
                 dropna=True,
                 observed=True,
@@ -887,7 +895,9 @@ def _build_workflow_recommendations(
             name in identifier_columns
             or name in date_columns
             or name in target_names
+            or bool(by_name.get(name, {}).get("sensitive"))
             or any(term in lowered for term in POST_OUTCOME_TERMS)
+            or is_post_call_duration(frame, name)
         ):
             continue
         series = frame[column]
@@ -1006,7 +1016,9 @@ def _build_workflow_recommendations(
         "schema_version": 1,
         "recommended_workflow": recommended,
         "workflows": workflows,
-        "requires_user_confirmation": False,
+        "requires_user_confirmation": any(
+            item["status"] == "review" for item in workflows
+        ),
         "execution_is_automatic": True,
     }
 
