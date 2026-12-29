@@ -867,7 +867,11 @@ def build_dataset_intelligence_report(
     if workflows:
         story.append(Paragraph("Recommended analysis plan", styles["DatasetSection"]))
         workflow_rows = [
-            [paragraph("Workflow", cell_bold), paragraph("Status", cell_bold), paragraph("Evidence / decision", cell_bold)]
+            [
+                paragraph("Workflow", cell_bold),
+                paragraph("Status", cell_bold),
+                paragraph("Evidence / decision", cell_bold),
+            ]
         ]
         for workflow in workflows[:12]:
             workflow_rows.append(
@@ -903,7 +907,9 @@ def build_dataset_intelligence_report(
             )
         story.append(table(schema_rows, [48 * mm, 28 * mm, 32 * mm, 22 * mm, 40 * mm]))
         if len(schema) > 150:
-            story.append(Paragraph(f"Only the first 150 of {len(schema)} columns are shown.", small))
+            story.append(
+                Paragraph(f"Only the first 150 of {len(schema)} columns are shown.", small)
+            )
 
     if observations or insights:
         story.append(Paragraph("Data quality and statistical findings", styles["DatasetSection"]))
@@ -913,7 +919,8 @@ def build_dataset_intelligence_report(
             story.append(
                 Paragraph(
                     f"<b>{_safe_text(title)}</b> "
-                    f"<font size='7' color='#526171'>[{_safe_text(item.get('severity', 'info'))}]</font><br/>"
+                    f"<font size='7' color='#526171'>"
+                    f"[{_safe_text(item.get('severity', 'info'))}]</font><br/>"
                     f"{_safe_text(detail, max_len=1000)}",
                     styles["BodyText"],
                 )
@@ -959,13 +966,19 @@ def build_dataset_intelligence_report(
         story.append(
             Paragraph(
                 "Category levels are anonymized. Support, confidence and lift quantify "
-                "co-occurrence in the bounded analysis sample; they do not establish cause or effect.",
+                "co-occurrence in the bounded analysis sample; they do not establish "
+                "cause or effect.",
                 small,
             )
         )
     elif "association_rules" in profile:
         story.append(Paragraph("Association-rule mining", styles["DatasetSection"]))
-        story.append(Paragraph("No rules met the configured support, confidence and lift thresholds.", small))
+        story.append(
+            Paragraph(
+                "No rules met the configured support, confidence and lift thresholds.",
+                small,
+            )
+        )
 
     if text_fields:
         story.append(Paragraph("Free-text quality diagnostics", styles["DatasetSection"]))
@@ -994,7 +1007,12 @@ def build_dataset_intelligence_report(
                     paragraph(f"{number(item.get('url_like_pct'))}%"),
                 ]
             )
-        story.append(table(text_rows, [36 * mm, 20 * mm, 18 * mm, 20 * mm, 22 * mm, 20 * mm, 17 * mm, 17 * mm]))
+        story.append(
+            table(
+                text_rows,
+                [36 * mm, 20 * mm, 18 * mm, 20 * mm, 22 * mm, 20 * mm, 17 * mm, 17 * mm],
+            )
+        )
         story.append(
             Paragraph(
                 "Only aggregate text-shape measures are retained. Words, phrases, example "
@@ -1083,9 +1101,10 @@ def build_dataset_intelligence_report(
                 "This report summarizes one uploaded dataset and the analysis runs recorded "
                 "for it. Automated insights are descriptive; association rules are co-occurrence "
                 "patterns; model metrics depend on the target, population, split and data window. "
-                "Feature importance is not causal evidence, subgroup diagnostics are not a fairness "
+                "Feature importance is not causal evidence; subgroup diagnostics are not a fairness "
                 "certification, and predictive scores are not autonomous decisions. Review data "
-                "quality, leakage, representativeness, prediction-time availability and operational "
+                "quality, leakage, representativeness, prediction-time availability, and "
+                "operational "
                 "costs before using outputs in a real workflow.",
                 styles["BodyText"],
             ),
