@@ -274,6 +274,37 @@
       <label for="rf-estimators">Random forest trees (25–500)
         <input id="rf-estimators" type="number" name="rf_estimators" min="25" max="500" step="25" value="{{ form_values.get('rf_estimators', '25') }}" required>
       </label>
+      <div class="form-note full">
+        <b>Automatic feature selection · review or override</b>
+        <span>Every detected field is listed. Eligible features are selected automatically. Identifier-like and constant fields start excluded; select an identifier only when you have a justified reason to use it. Target-copy and strong post-event leakage fields remain protected.</span>
+        <input type="hidden" name="include_columns_present" value="yes">
+        <div class="feature-selection-list">
+          {% set selected_features = form_values.get('include_columns') %}
+          {% for column in metadata.profile.columns %}
+            <label class="checkbox-line">
+              <input
+                type="checkbox"
+                name="include_columns"
+                value="{{ column.name }}"
+                {% if selected_features is not none %}
+                  {% if column.name in selected_features %}checked{% endif %}
+                {% elif not column.identifier_like and column.unique > 1 %}
+                  checked
+                {% endif %}
+              >
+              <span>
+                <b>{{ column.name }}</b>
+                <small>{{ column.get('detected_type', column.dtype) }} · {{ column.unique }} distinct values</small>
+                {% if column.identifier_like or column.unique <= 1 %}
+                  <small>Excluded by default: {{ column.get('training_reason', 'Review this field before inclusion.') }}</small>
+                {% elif column.sensitive %}
+                  <small>Potentially sensitive. Review legal basis and fairness implications.</small>
+                {% endif %}
+              </span>
+            </label>
+          {% endfor %}
+        </div>
+      </div>
       <div class="form-note"><b>Adaptive performance settings</b><span>Large datasets use a bounded training sample (up to 8,000 training rows), while validation and test partitions remain complete. Model-specific tree and boosting limits are applied to keep background jobs responsive; the actual fit size and settings are shown in the evaluation report.</span></div>
       <div class="form-note"><b>Models included</b><span>Binary: scratch/reference logistic regression and Random Forest. Multiclass: multinomial logistic regression, Random Forest, and histogram gradient boosting. Regression: Ridge, Random Forest, and histogram gradient boosting.</span></div>
       <div class="form-actions full"><button class="button primary" type="submit">Queue training job →</button></div>
