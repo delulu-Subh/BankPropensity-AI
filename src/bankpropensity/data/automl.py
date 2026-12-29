@@ -79,10 +79,10 @@ _TARGET_WORDS = {
     "demand",
 }
 _POST_EVENT_FIELDS = {
-    "duration",
     "callduration",
     "resultaftercall",
-    "subscriptionstatus",
+    "durationaftercall",
+    "timeoncall",
 }
 _POST_EVENT_PATTERN = re.compile(
     r"(?:aftercall|postcontact|postcampaign|resultafter|outcomeafter|"
@@ -128,12 +128,26 @@ def _leakage_suspects(frame: pd.DataFrame, target_column: str) -> list[dict[str,
             continue
 
         normalized = _normalise_name(name)
+        if normalized in {"duration", "subscriptionstatus"}:
+            suspects.append(
+                {
+                    "column": name,
+                    "severity": "warning",
+                    "reason": (
+                        "Availability depends on the dataset's timing and business process. "
+                        "Review whether this field exists at the moment a prediction is made."
+                    ),
+                    "auto_exclude": False,
+                    "agreement_pct": None,
+                }
+            )
+            continue
         if normalized in _POST_EVENT_FIELDS or _POST_EVENT_PATTERN.search(normalized):
             suspects.append(
                 {
                     "column": name,
                     "severity": "warning",
-                    "reason": "This field may only be available after a campaign interaction.",
+                    "reason": "This field strongly suggests information recorded after an event or interaction.",
                     "auto_exclude": True,
                     "agreement_pct": None,
                 }
