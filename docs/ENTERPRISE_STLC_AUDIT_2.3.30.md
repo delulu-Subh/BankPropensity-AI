@@ -81,7 +81,7 @@ The deployment-contract suite rejects missing/mismatched secrets, heartbeat path
 
 | Category | Source assessment | Exploit-oriented verification | Severity / disposition |
 |---|---|---|---|
-| A01 Broken Access Control | Resource lookups are organization-scoped; server-side role permissions and PostgreSQL forced RLS are implemented. | Tenant A dataset/model/job/export IDs are replayed from Tenant B across detail, predict, delete, job status/cancel, export and API routes. Assert 404 and unchanged Tenant A rows. | Dataset/model/job/export route coverage now exists in SQLite regression tests; full PostgreSQL RLS matrix remains open. |
+| A01 Broken Access Control | Resource lookups are organization-scoped; server-side role permissions and PostgreSQL forced RLS are implemented. | Tenant A dataset/model/job/export IDs are replayed from Tenant B across detail, predict, delete, job status/cancel, export and API routes. Assert 404 and unchanged Tenant A rows. | Dataset/model/job/export route coverage exists in SQLite regression tests. PostgreSQL CI now checks tenant-visible rows across all nine tenant tables through the actual web login and separately checks worker queue privileges; a full per-table read/write/delete matrix remains open. |
 | A02 Cryptographic Failures | Passwords use scrypt; storage uses AES-GCM; model manifests are signed; production PostgreSQL uses verify-full TLS and Redis uses rediss certificate/hostname checks. | Wrong encryption key, wrong CA, hostname mismatch, modified ciphertext, altered manifest, key loss and restore. | P1 Compose key omission fixed on branch; key rotation/backup recovery open. |
 | A03 Injection | SQL values are parameterized; CSV/XLSX readers bound structure and size; Jinja autoescaping and restrictive CSP are configured. | SQLi strings in IDs/sort/pagination/upload values; stored/reflected XSS in filenames/labels; CSV formula payloads; workbook formula payloads; unsafe shell invocation. | No confirmed injection vulnerability in inspected paths; automated payload coverage incomplete. |
 | A04 Insecure Design | Ambiguous targets/forecast aggregation require review; guest creation and uploads have budgets; job queue uses idempotency/outbox. | Conflicting targets, ambiguous measure aggregation, unsupported modalities, target leakage and mass assignment of organization/user IDs. | P2: define formal ML governance, data retention and human review policy. |
@@ -121,7 +121,7 @@ Routes/API surfaces include login/logout; dataset upload/detail/delete/report; t
 | Scenario | Required contract |
 |---|---|
 | Missing/invalid JSON or form field | 400 with client-safe error; no traceback |
-| Unauthenticated JSON API | 401 JSON authentication_required, not login HTML |
+| Unauthenticated JSON API | 401 JSON error envelope with `error`, `code` and `request_id`; never login HTML |
 | Authenticated but forbidden role | 403; denial audit where applicable |
 | Cross-tenant/unknown ID | 404 to avoid confirming resource existence |
 | Unsupported method | 405 |
@@ -130,23 +130,23 @@ Routes/API surfaces include login/logout; dataset upload/detail/delete/report; t
 | PostgreSQL/Redis unavailable | 503, not false success |
 | Unexpected exception | Generic 500 body; detailed server log redacted |
 | Pagination boundary | first/last/zero/negative/non-integer values safely bounded |
-| Schema drift | Stable API keys/types; no raw internal payload leak |
+| Schema drift | OpenAPI 3.1 contract now documents the three existing v1 read endpoints; expand compatibility tests as mutation endpoints are exposed |
 
 ### Database integrity and concurrency
 
-The database layer opens transactions, sets transaction-local PostgreSQL tenant/user context, uses RLS, rolls back on exceptions and bounds PostgreSQL pool size/timeouts. Jobs use a transactional outbox, idempotency fingerprint and worker lease/heartbeat.
+The database layer opens transactions, sets transaction-local PostgreSQL tenant/user context, uses RLS, rolls back on exceptions and bounds the PostgreSQL pool to 64 connections. PostgreSQL pool timeouts/closed-pool and psycopg operational/interface failures are converted to a sanitized `DatabaseUnavailableError`, which the web layer maps to HTTP 503 with `Retry-After: 30`; SQL/programming exceptions are not broadly swallowed. Jobs use a transactional outbox, idempotency fingerprint and worker lease/heartbeat.
 
-SQLite concurrency regressions now prove that 10 parallel identical idempotency submissions create one job/outbox, conflicting reuse permits only one payload to win, and 12 concurrent workers claim 12 distinct jobs. These do not replace PostgreSQL concurrency tests.
+SQLite concurrency regressions prove that 10 parallel identical idempotency submissions create one job/outbox, conflicting reuse permits only one payload to win, and 12 concurrent workers claim 12 distinct jobs. New tests also prove user + membership + audit event rollback as one transaction, map a simulated pool timeout to a sanitized retryable API 503, and enforce pool-size bounds. These do not replace PostgreSQL concurrency tests.
 
 Remaining adversarial tests:
 
-1. Fail after metadata write but before audit/outbox write; assert rollback and no partial row.
+1. Extend the user/membership/audit rollback regression to dataset metadata + audit/outbox and each job-kind transaction.
 2. Simulate disconnect after COMMIT is sent; query DB before deleting filesystem artifact.
 3. Launch 10 workers against 100 queued jobs; prove each job is claimed once, outbox is consistent and no job is stranded.
 4. Replay one idempotency key with same payload, changed target, changed dataset and concurrent requests.
-5. Exhaust the pool and hold a transaction lock; assert bounded wait, clear 503/timeout and no connection leak.
+5. Exercise real PostgreSQL pool exhaustion and lock contention under load; verify bounded wait, 503/timeout and no connection leak. The exception-mapping behavior is unit-tested.
 6. Kill worker during model save/export; verify stale job recovery, signature checks and cleanup.
-7. Test RLS under both actual application logins across every tenant-owned table.
+7. Extend the current nine-table web-role RLS visibility and worker privilege tests to per-table read/write/delete negatives under both actual application logins.
 8. Restore a backup into an empty environment with encryption/signing keys and verify tenant counts, file checksums and model loading.
 
 ### Third-party dependency failure handling
@@ -230,7 +230,7 @@ The Compose checker verifies same signing/encryption secrets, distinct web/worke
 - [ ] Configure the S3 bucket, KMS, versioning, retention/Object Lock and IAM policy; execute scripts/backup_production.py with services quiesced.
 - [ ] Restore with scripts/restore_production.py into a separate empty database/instance; verify models/files/keys and record RPO/RTO and checksums.
 - [ ] Run authenticated load and worker-chaos tests in staging.
-- [ ] Complete PostgreSQL cross-tenant negative tests over tenant tables and race/rollback scenarios.
+- [ ] Extend PostgreSQL's nine-table web-role RLS visibility and worker role tests to complete per-table read/write/delete negatives and concurrency/rollback scenarios.
 - [ ] Complete accessibility, responsive mobile and slow/offline network checks.
 
 ### Major improvements
@@ -238,8 +238,10 @@ The Compose checker verifies same signing/encryption secrets, distinct web/worke
 - [ ] Resolve the documented Pillow dependency exception when a patched compatible version is available; reassess reachability if image processing is introduced.
 - [ ] Add enterprise SSO/MFA, password reset/recovery and account lifecycle integration if required.
 - [ ] Add SIEM/alert integration, retention, secret rotation drill and incident response exercise.
-- [ ] Add machine-readable API schemas and compatibility tests for API v1.
+- [x] Add OpenAPI 3.1 schemas and contract regression for existing API v1 read endpoints; [expand compatibility coverage when the API surface is extended].
 - [ ] Extend the authenticated k6 read baseline to upload → profile → job status → scoring/export after a safe cleanup strategy is defined.
 - [ ] Establish ML model registry/lineage/drift governance before regulated decisioning use.
 
-**Final assessment:** the codebase has a strong baseline in authentication, tenant-scoped access, bounded ingestion, model artifact integrity, job idempotency and PostgreSQL role separation. The Compose defects and missing production durability/recovery evidence still prevent Tier-1 production sign-off. This report does not certify the application as penetration-tested or enterprise-compliant.
+**Additional code-level hardening on this branch:** restore now validates symlinked parent components before creating directories; tenant-facing job errors no longer expose internal `FileNotFoundError` paths; API v1 401/404/405 responses use a consistent request-ID error envelope; OpenAPI 3.1 documents the current read API; PostgreSQL pool exhaustion/transport failures return sanitized 503 responses; pool sizes are capped; and rollback/error-path regressions cover these changes. These controls are source/CI tested, not a live penetration test or measured production failure drill.
+
+**Final assessment:** the codebase has a stronger baseline in authentication, tenant-scoped access, bounded ingestion, model artifact integrity, job idempotency, PostgreSQL role separation and bounded dependency-failure handling. Production persistence and off-site disaster recovery remain unproven, while measured load/chaos and broader frontend tests are still outstanding. This report does not certify the application as penetration-tested or enterprise-compliant.
