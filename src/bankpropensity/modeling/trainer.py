@@ -263,6 +263,7 @@ def train_models(
     rf_estimators: int = 25,
     max_fit_rows: int | None = None,
     exclude_columns: list[str] | None = None,
+    include_columns: list[str] | None = None,
     progress_callback: Any = None,
     split_strategy: str = "random",
     time_column: str | None = None,
@@ -291,6 +292,7 @@ def train_models(
             rf_estimators=rf_estimators,
             max_fit_rows=max_fit_rows,
             exclude_columns=exclude_columns,
+            include_columns=include_columns,
             progress_callback=progress_callback,
             split_strategy=split_strategy,
             time_column=time_column,
@@ -346,9 +348,30 @@ def train_models(
             )
         subgroup_values = X[subgroup_column].copy()
 
-    # Never infer that a feature is an outcome from its name alone. The selected
-    # target has already been removed from X; only explicit user/AutoML exclusions,
-    # high-confidence identifiers, constant fields, and validation-only columns are dropped.
+    # A provided include list is an explicit user selection. This enables a deliberate
+    # identifier override while preserving automatic removal of copied targets and strong leakage.
+    explicit_included = (
+        {str(col).strip() for col in include_columns if str(col).strip()}
+        if include_columns is not None
+        else None
+    )
+    original_predictors = X.columns.astype(str).tolist()
+    if explicit_included is not None:
+        unknown = explicit_included - set(original_predictors)
+        if unknown:
+            raise ValueError(
+                "Selected predictor fields are not present in this dataset: "
+                + ", ".join(sorted(unknown))
+            )
+        if not explicit_included:
+            raise ValueError("Select at least one predictor feature for training.")
+        excluded_user_columns = [
+            column for column in original_predictors if column not in explicit_included
+        ]
+        X = X[[column for column in original_predictors if column in explicit_included]].copy()
+    else:
+        excluded_user_columns = []
+
     explicit_excluded = {col.strip() for col in (exclude_columns or []) if col.strip()}
     leakage_assessment = detect_target_leakage(frame, target_column)
     excluded_target_proxy_columns = [
@@ -364,7 +387,15 @@ def train_models(
     excluded_outcome_columns = [
         str(column) for column in X.columns if str(column) in explicit_excluded
     ]
-    excluded_identifier_columns = infer_identifier_columns(X)
+    detected_identifier_columns = infer_identifier_columns(frame.drop(columns=[target_column]))
+    included_identifier_columns = [
+        column for column in detected_identifier_columns
+        if explicit_included is not None and column in explicit_included
+    ]
+    excluded_identifier_columns = [
+        column for column in detected_identifier_columns
+        if column not in included_identifier_columns
+    ]
     excluded_constant_columns = [
         str(column) for column in X.columns if int(X[column].nunique(dropna=True)) <= 1
     ]
@@ -694,6 +725,8 @@ def train_models(
         "feature_schema": feature_schema,
         "input_columns": [str(column) for column in X.columns],
         "excluded_outcome_columns": excluded_outcome_columns,
+        "excluded_user_columns": excluded_user_columns,
+        "included_identifier_columns": included_identifier_columns,
         "excluded_identifier_columns": excluded_identifier_columns,
         "excluded_constant_columns": excluded_constant_columns,
         "excluded_target_proxy_columns": excluded_target_proxy_columns,
