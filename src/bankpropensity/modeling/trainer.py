@@ -12,7 +12,14 @@ from sklearn.ensemble import RandomForestClassifier
 from sklearn.linear_model import LogisticRegression
 from sklearn.model_selection import GroupShuffleSplit, train_test_split
 
-from bankpropensity.data.column_detection import infer_date_columns, infer_identifier_columns
+from bankpropensity.data.automl import detect_target_leakage
+from bankpropensity.data.column_detection import (
+    infer_boolean_columns,
+    infer_date_columns,
+    infer_identifier_columns,
+    infer_numeric_columns,
+    is_sensitive_column_name,
+)
 from bankpropensity.data.validation import validate_binary_target
 from bankpropensity.modeling.metrics import (
     classification_metrics,
@@ -29,37 +36,7 @@ from bankpropensity.modeling.preprocessing import (
 )
 from bankpropensity.models.logistic_regression import LogisticRegressionScratch
 
-# Avoid using a second outcome/label field to predict a different outcome.
-POTENTIAL_OUTCOME_FIELDS = {
-    "subscribed",
-    "subscription_status",
-    "churn",
-    "churned",
-    "is_churned",
-    "churn_status",
-    "churn_flag",
-    "attrition",
-    "attrited",
-    "converted",
-    "conversion",
-    "response",
-    "response_status",
-    "campaign_outcome",
-    "outcome",
-    "target",
-    "deposit",
-    "y",
-}
-
-# Fields that are only known after contact and must not enter a pre-contact model.
-# Keep this conservative: campaign teams must still review every feature's availability.
-POST_OUTCOME_LEAKAGE_FIELDS = {
-    "duration",
-    "call_duration",
-    "result_after_call",
-    "subscription_status",
-}
-
+# Outcome leakage is assessed from the selected target and dataset evidence, not column names.
 
 def _make_feature_map(
     feature_names: list[str], numeric: list[str], categorical: list[str]
@@ -124,7 +101,7 @@ def _split_indices(
         )
     elif strategy == "time":
         if not time_column or time_column not in X.columns:
-            raise ValueError("Choose a valid date column for chronological validation.")
+            raise ValueError("Choose a valid date/time column for chronological validation.")
         # X is already normalized: date features are numeric UTC epoch days.
         time_days = pd.to_numeric(X[time_column], errors="coerce")
         if time_days.isna().any():
@@ -290,6 +267,7 @@ def train_models(
     rf_estimators: int = 25,
     max_fit_rows: int | None = None,
     exclude_columns: list[str] | None = None,
+    include_columns: list[str] | None = None,
     progress_callback: Any = None,
     split_strategy: str = "random",
     time_column: str | None = None,
@@ -318,6 +296,7 @@ def train_models(
             rf_estimators=rf_estimators,
             max_fit_rows=max_fit_rows,
             exclude_columns=exclude_columns,
+            include_columns=include_columns,
             progress_callback=progress_callback,
             split_strategy=split_strategy,
             time_column=time_column,
@@ -375,59 +354,119 @@ def train_models(
             )
         subgroup_values = X[subgroup_column].copy()
 
-    # Exclude secondary outcomes, explicit exclusions, identifiers, customer-group IDs,
-    # and the user-selected subgroup field from model predictors.
+    # A provided include list is an explicit user selection. This enables a deliberate
+    # identifier override while preserving automatic removal of copied targets and strong leakage.
+    explicit_included = (
+        {str(col).strip() for col in include_columns
+         if str(col).strip() and str(col).strip() != target_column}
+        if include_columns is not None
+        else None
+    )
+    original_predictors = X.columns.astype(str).tolist()
+    if explicit_included is not None:
+        unknown = explicit_included - set(original_predictors)
+        if unknown:
+            raise ValueError(
+                "Selected predictor fields are not present in this dataset: "
+                + ", ".join(sorted(unknown))
+            )
+        if not explicit_included:
+            raise ValueError("Select at least one predictor feature for training.")
+        excluded_user_columns = [
+            column for column in original_predictors if column not in explicit_included
+        ]
+        excluded_time_columns = (
+            [str(time_column)]
+            if split_strategy == "time"
+            and time_column
+            and time_column not in explicit_included
+            else []
+        )
+        selected_for_pipeline = explicit_included | set(excluded_time_columns)
+        X = X[
+            [column for column in original_predictors if column in selected_for_pipeline]
+        ].copy()
+    else:
+        excluded_user_columns = []
+        excluded_time_columns = []
+
     explicit_excluded = {col.strip() for col in (exclude_columns or []) if col.strip()}
-    excluded_outcome_columns = [
-        str(column)
-        for column in X.columns
-        if str(column).strip().lower() in POTENTIAL_OUTCOME_FIELDS
-        or str(column).strip() in explicit_excluded
+    leakage_assessment = detect_target_leakage(frame, target_column)
+    excluded_target_proxy_columns = [
+        str(item["column"])
+        for item in leakage_assessment
+        if item.get("severity") == "critical" and item.get("auto_exclude")
     ]
-    excluded_identifier_columns = infer_identifier_columns(X)
+    excluded_post_outcome_columns = [
+        str(item["column"])
+        for item in leakage_assessment
+        if item.get("severity") == "warning" and item.get("auto_exclude")
+    ]
+    excluded_outcome_columns = [
+        str(column) for column in X.columns if str(column) in explicit_excluded
+    ]
+    detected_sensitive_columns = [
+        str(column)
+        for column in frame.columns
+        if str(column) != target_column and is_sensitive_column_name(str(column))
+    ]
+    included_sensitive_columns = [
+        column for column in detected_sensitive_columns
+        if explicit_included is None or column in explicit_included
+    ]
+    excluded_sensitive_columns = [
+        column for column in detected_sensitive_columns
+        if column not in included_sensitive_columns
+    ]
+    excluded_user_columns = [
+        column
+        for column in excluded_user_columns
+        if column not in detected_sensitive_columns
+    ]
+    detected_identifier_columns = infer_identifier_columns(frame.drop(columns=[target_column]))
+    included_identifier_columns = [
+        column for column in detected_identifier_columns
+        if explicit_included is not None and column in explicit_included
+    ]
+    excluded_identifier_columns = [
+        column for column in detected_identifier_columns
+        if column not in included_identifier_columns
+    ]
+    excluded_constant_columns = [
+        str(column) for column in X.columns if int(X[column].nunique(dropna=True)) <= 1
+    ]
     excluded_group_columns = [group_column] if split_strategy == "group" and group_column else []
     excluded_subgroup_columns = [subgroup_column] if subgroup_column else []
-    # Capture post-contact fields before identifier inference drops near-unique
-    # numeric columns such as call duration. Report the actual exclusion reason.
-    excluded_post_outcome_columns = [
-        str(column)
-        for column in X.columns
-        if str(column).strip().lower() in POST_OUTCOME_LEAKAGE_FIELDS
-        and str(column) not in excluded_outcome_columns
-    ]
     columns_to_drop = list(
         dict.fromkeys(
             excluded_outcome_columns
+            + excluded_target_proxy_columns
+            + excluded_post_outcome_columns
             + excluded_identifier_columns
+            + excluded_constant_columns
             + excluded_group_columns
             + excluded_subgroup_columns
-            + excluded_post_outcome_columns
         )
     )
     if columns_to_drop:
         X = X.drop(columns=[column for column in columns_to_drop if column in X.columns])
 
-    # Retain the warning field for older UI consumers; known post-contact fields
-    # are now excluded, so the warning list should be empty for new model bundles.
-    leakage_warnings = [
-        str(column)
-        for column in X.columns
-        if str(column).strip().lower() in POST_OUTCOME_LEAKAGE_FIELDS
-    ]
+    # Keep the legacy warning field for consumers of older model bundles.
+    leakage_warnings: list[str] = []
 
     if X.shape[1] == 0:
         raise ValueError(
-            "No predictor columns remain after excluding outcome, identifier, group, and "
-            "subgroup fields. Provide genuine customer attributes available at prediction time."
+            "No predictor columns remain after excluding the selected target, confirmed leakage, "
+            "identifiers, constants, and validation-only fields. Review the dataset's feature set."
         )
 
     # Normalise the raw schema once; scoring applies the exact same coercion rules.
     date_columns = infer_date_columns(X)
     if split_strategy == "time" and time_column not in date_columns:
         date_columns.append(str(time_column))
-    boolean_columns = X.select_dtypes(include=["bool"]).columns.astype(str).tolist()
-    raw_numeric = X.select_dtypes(include=[np.number, "bool"]).columns.astype(str).tolist()
-    numeric_columns = list(dict.fromkeys(raw_numeric + date_columns))
+    boolean_columns = infer_boolean_columns(X)
+    raw_numeric = infer_numeric_columns(X)
+    numeric_columns = list(dict.fromkeys(raw_numeric + boolean_columns + date_columns))
     categorical_columns = [
         str(column) for column in X.columns if str(column) not in numeric_columns
     ]
@@ -450,6 +489,20 @@ def train_models(
         group_column=group_column,
         group_values=group_values,
     )
+    if excluded_time_columns:
+        X = X.drop(columns=excluded_time_columns)
+        numeric_columns = [
+            column for column in numeric_columns if column not in excluded_time_columns
+        ]
+        categorical_columns = [
+            column for column in categorical_columns if column not in excluded_time_columns
+        ]
+        boolean_columns = [
+            column for column in boolean_columns if column not in excluded_time_columns
+        ]
+        date_columns = [
+            column for column in date_columns if column not in excluded_time_columns
+        ]
     X_train, X_val, X_test = X.iloc[train_idx], X.iloc[validation_idx], X.iloc[test_idx]
     y_train, y_val, y_test = y.iloc[train_idx], y.iloc[validation_idx], y.iloc[test_idx]
     _report(15)
@@ -568,7 +621,7 @@ def train_models(
 
     champion_name = max(estimators, key=validation_rank)
 
-    # Normalize relative_pct over ALL grouped features BEFORE truncating to top 25.
+    # Normalize relative_pct over all grouped original predictors.
     # Signed direction is meaningful for numeric/boolean linear predictors only.
     # A categorical predictor is represented by multiple one-hot coefficients; their
     # aggregate absolute importance is useful, but their net sum is not one direction.
@@ -589,7 +642,7 @@ def train_models(
             if signed is not None:
                 grouped_signed[raw_name] = grouped_signed.get(raw_name, 0.0) + float(signed[idx])
         total_all_features = sum(grouped_abs.values()) or 1.0
-        ranked = sorted(grouped_abs.items(), key=lambda pair: pair[1], reverse=True)[:25]
+        ranked = sorted(grouped_abs.items(), key=lambda pair: pair[1], reverse=True)
         importance_by_model[name] = []
         for key, value in ranked:
             feature_kind = (
@@ -723,7 +776,14 @@ def train_models(
         "feature_schema": feature_schema,
         "input_columns": [str(column) for column in X.columns],
         "excluded_outcome_columns": excluded_outcome_columns,
+        "excluded_user_columns": excluded_user_columns,
+        "excluded_time_columns": excluded_time_columns,
+        "included_identifier_columns": included_identifier_columns,
         "excluded_identifier_columns": excluded_identifier_columns,
+        "included_sensitive_columns": included_sensitive_columns,
+        "excluded_sensitive_columns": excluded_sensitive_columns,
+        "excluded_constant_columns": excluded_constant_columns,
+        "excluded_target_proxy_columns": excluded_target_proxy_columns,
         "excluded_post_outcome_columns": excluded_post_outcome_columns,
         "leakage_warning_columns": leakage_warnings,
         "numeric_columns": numeric_columns,
