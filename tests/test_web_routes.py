@@ -331,6 +331,41 @@ def test_upload_train_predict_batch_and_exports(tmp_path):
     assert client.get(f"/models/{run_id}/report.pdf").data.startswith(b"%PDF-")
     assert client.get(f"/models/{run_id}/metrics.xlsx").data[:2] == b"PK"
 
+    model_card_response = client.get(f"/models/{run_id}/card.json")
+    assert model_card_response.status_code == 200
+    assert model_card_response.mimetype == "application/json"
+    model_card = model_card_response.get_json()
+    assert model_card["model"]["model_run_id"] == run_id
+    assert model_card["lineage"]["source_dataset_id"] == dataset_id
+    assert model_card["reproducibility"]["dataset_fingerprint_sha256"]
+
+    import pandas as pd
+
+    unlabelled_frame = pd.read_csv(BytesIO(sample_csv(80))).drop(columns=["subscribed"])
+    unlabelled_buffer = BytesIO(unlabelled_frame.to_csv(index=False).encode())
+    unlabelled_drift = client.post(
+        f"/models/{run_id}/drift-check",
+        data={"file": (unlabelled_buffer, "unlabelled-comparison.csv")},
+        content_type="multipart/form-data",
+        headers={"Accept": "application/json"},
+    )
+    assert unlabelled_drift.status_code == 200
+    unlabelled_report = unlabelled_drift.get_json()
+    assert unlabelled_report["drift"]["summary"]["features_compared"] > 0
+    assert unlabelled_report["performance"]["labels_available"] is False
+
+    labelled_drift = client.post(
+        f"/models/{run_id}/drift-check",
+        data={"file": (BytesIO(sample_csv(80)), "labelled-comparison.csv")},
+        content_type="multipart/form-data",
+        headers={"Accept": "application/json"},
+    )
+    assert labelled_drift.status_code == 200
+    labelled_report = labelled_drift.get_json()
+    assert labelled_report["performance"]["labels_available"] is True
+    assert labelled_report["performance"]["evaluation_available"] is True
+    assert "roc_auc" in labelled_report["performance"]["metric_deltas_vs_original_holdout"]
+
 
 def test_csrf_rejects_missing_token_when_enabled(tmp_path):
     app, _org, _user = _make_app_and_user(tmp_path, csrf_enabled=True)
