@@ -141,7 +141,7 @@ def test_numeric_looking_text_is_identified_without_automatic_type_conversion():
 
     assert "service_fee" in profile["numeric_columns"]
     assert "service_fee" not in profile["categorical_columns"]
-    assert frame["service_fee"].dtype == object  # profiling does not mutate source values
+    assert isinstance(frame["service_fee"].iloc[0], str)  # source values remain text
     assert any(
         item["category"] == "Schema interpretation"
         and "service_fee" in item["title"]
