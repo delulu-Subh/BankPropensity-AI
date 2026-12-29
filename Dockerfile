@@ -39,6 +39,7 @@ RUN set -eux; \
     command -v pg_restore; \
     pg_dump --version; \
     pg_restore --version; \
+    apt-get purge -y --auto-remove curl gnupg; \
     rm -rf /var/lib/apt/lists/*
 
 RUN groupadd --gid 10001 appgroup && \
