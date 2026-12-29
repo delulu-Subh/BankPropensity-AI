@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 from scipy.stats import chi2_contingency
 
+from bankpropensity.data.association_rules import mine_association_rules
 from bankpropensity.data.automl import (
     build_automl_assessment,
     is_explicit_target_field_name,
@@ -25,13 +26,12 @@ from bankpropensity.data.column_detection import (
     is_text_like,
     normalize_boolean_series,
 )
-from bankpropensity.data.association_rules import mine_association_rules
-from bankpropensity.data.text_analysis import summarize_text_columns
 from bankpropensity.data.dates import (
     date_value_to_epoch_days,
     epoch_days_to_iso,
     is_ambiguous_date_value,
 )
+from bankpropensity.data.text_analysis import summarize_text_columns
 
 SENSITIVE_PATTERN = re.compile(
     r"(?:^|[_\W])(age|gender|sex|race|ethnicity|religion|caste|disability|"
