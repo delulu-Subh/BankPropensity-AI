@@ -714,9 +714,12 @@ def test_categorical_drift_reports_levels_outside_top_fifty_as_a_pooled_signal()
         compare_feature_drift,
     )
 
-    training = pd.DataFrame(
-        {"segment": [f"group-{index}" for index in range(60)] * 2}
-    )
+    training = pd.DataFrame({
+        "segment": (
+            [f"group-{index:02d}" for index in range(50) for _ in range(10)]
+            + [f"group-{index:02d}" for index in range(50, 60)]
+        )
+    })
     reference = build_feature_drift_reference(training)
     comparison = pd.DataFrame(
         {"segment": ["group-59", "new-group", "group-01", "new-group"]}

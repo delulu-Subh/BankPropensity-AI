@@ -246,8 +246,9 @@ def analyze_model_drift(bundle: dict[str, Any], frame: pd.DataFrame) -> dict[str
         "drift": drift,
         "performance": performance,
         "performance_note": (
-            "Predictive-performance drift is unavailable until a comparison dataset includes "
-            "the actual target labels. Unlabeled feature drift does not establish accuracy change."
+            "Predictive-performance drift cannot be measured until a comparison dataset "
+            "includes the actual target labels. Unlabeled feature drift does not establish "
+            "accuracy change."
         ),
     }
 
