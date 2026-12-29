@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 # isort: skip_file
-import json
 import shutil
 from pathlib import Path
 
