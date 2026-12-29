@@ -17,14 +17,25 @@
       }
     },
     {
-      "Sid": "RequireTheBackupKmsKeyForNewObjects",
+      "Sid": "RequireKmsAlgorithm",
       "Effect": "Deny",
       "Principal": "*",
       "Action": "s3:PutObject",
       "Resource": "arn:aws:s3:::REPLACE_WITH_BACKUP_BUCKET/bankpropensity-backups/*",
       "Condition": {
         "StringNotEquals": {
-          "s3:x-amz-server-side-encryption": "aws:kms",
+          "s3:x-amz-server-side-encryption": "aws:kms"
+        }
+      }
+    },
+    {
+      "Sid": "RequireBackupKmsKey",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": "s3:PutObject",
+      "Resource": "arn:aws:s3:::REPLACE_WITH_BACKUP_BUCKET/bankpropensity-backups/*",
+      "Condition": {
+        "StringNotEquals": {
           "s3:x-amz-server-side-encryption-aws-kms-key-id": "arn:aws:kms:ap-southeast-1:REPLACE_WITH_ACCOUNT_ID:key/REPLACE_WITH_BACKUP_KEY_ID"
         }
       }
