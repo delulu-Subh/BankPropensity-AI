@@ -50,6 +50,8 @@ def test_pillow_import_or_dynamic_imagemath_reference_is_rejected(source):
         "from openpyxl import load_workbook",
         "from reportlab.pdfgen import canvas",
         "import pandas as pd",
+        "from importlib import import_module; import_module('.io', __name__)",
+        "import importlib as loader; loader.import_module('.profiling', __name__)",
     ],
 )
 def test_non_image_dependencies_remain_allowed(source):
