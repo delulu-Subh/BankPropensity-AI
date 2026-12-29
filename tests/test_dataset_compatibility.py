@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
+from importlib import import_module
+
 import numpy as np
 import pandas as pd
 import pytest
-from sklearn.datasets import load_breast_cancer, load_diabetes, load_wine
-
 from bankpropensity.data.column_detection import is_date_like
 from bankpropensity.modeling.preprocessing import _date_to_days
 from bankpropensity.modeling.trainer import score_frame, train_models
@@ -163,7 +163,8 @@ def test_titanic_style_mixed_data_with_missing_predictors_trains_and_scores() ->
 
 def test_bundled_sklearn_benchmark_datasets_train_and_score() -> None:
     # Binary classification: local scikit-learn breast-cancer benchmark.
-    breast = load_breast_cancer(as_frame=True)
+    datasets = import_module("sklearn.datasets")
+    breast = datasets.load_breast_cancer(as_frame=True)
     binary_frame = breast.data.copy()
     binary_frame["diagnosis"] = np.where(
         breast.target.to_numpy() == 0, "malignant", "benign"
@@ -182,7 +183,7 @@ def test_bundled_sklearn_benchmark_datasets_train_and_score() -> None:
     assert binary_scores["propensity_probability"].between(0, 1).all()
 
     # Multiclass classification: local scikit-learn wine benchmark.
-    wine = load_wine(as_frame=True)
+    wine = datasets.load_wine(as_frame=True)
     multiclass_frame = wine.data.copy()
     multiclass_frame["wine_class"] = wine.target.map(
         {0: "class_0", 1: "class_1", 2: "class_2"}
@@ -201,7 +202,7 @@ def test_bundled_sklearn_benchmark_datasets_train_and_score() -> None:
     assert multiclass_scores["predicted_class"].notna().all()
 
     # Regression: local scikit-learn diabetes benchmark.
-    diabetes = load_diabetes(as_frame=True)
+    diabetes = datasets.load_diabetes(as_frame=True)
     regression_frame = diabetes.data.copy()
     regression_frame["disease_progression"] = diabetes.target
     regression_bundle = train_models(
