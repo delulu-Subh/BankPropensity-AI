@@ -23,19 +23,43 @@ def assert_axe_clean(page: Any, phase: str) -> None:
               values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22a", "wcag22aa"]
             }
           });
-          return audit.violations.map(violation => ({
-            id: violation.id,
-            impact: violation.impact,
-            help: violation.help,
-            nodes: violation.nodes.map(node => ({
-              target: node.target,
-              summary: node.failureSummary
+          return {
+            stylesheets: Array.from(document.styleSheets)
+              .map(sheet => sheet.href)
+              .filter(Boolean),
+            violations: audit.violations.map(violation => ({
+              id: violation.id,
+              impact: violation.impact,
+              help: violation.help,
+              nodes: violation.nodes.map(node => {
+                const element = document.querySelector(node.target[0]);
+                const style = element ? getComputedStyle(element) : null;
+                const parent = element?.parentElement;
+                const parentStyle = parent ? getComputedStyle(parent) : null;
+                return {
+                  target: node.target,
+                  summary: node.failureSummary,
+                  computed: style ? {
+                    color: style.color,
+                    backgroundColor: style.backgroundColor,
+                    backgroundImage: style.backgroundImage,
+                    opacity: style.opacity,
+                    fontSize: style.fontSize,
+                    fontWeight: style.fontWeight
+                  } : null,
+                  parentBackground: parentStyle ? {
+                    backgroundColor: parentStyle.backgroundColor,
+                    backgroundImage: parentStyle.backgroundImage
+                  } : null
+                };
+              })
             }))
-          }));
+          };
         }"""
     )
-    if result:
-        details = result[:25]
+    if result["violations"]:
+        details = result["violations"][:25]
         raise AssertionError(
-            f"{phase} has axe-core WCAG violations: {details!r}"
+            f"{phase} has axe-core WCAG violations: {details!r}; "
+            f"loaded stylesheets={result['stylesheets']!r}"
         )
