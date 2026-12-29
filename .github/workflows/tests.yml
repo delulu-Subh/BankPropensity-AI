@@ -194,7 +194,7 @@ jobs:
           set -euo pipefail
           mkdir -p "$POSTGRES_TLS_DIR" "$REDIS_TLS_DIR"
           docker compose config --format json > "$RUNNER_TEMP/bankpropensity-compose.json"
-          python scripts/check_compose_contract.py "$RUNNER_TEMP/bankpropensity-compose.json"
+          PYTHONPATH=src python scripts/check_compose_contract.py "$RUNNER_TEMP/bankpropensity-compose.json"
       - name: Build production Docker image
         run: docker build --pull --tag bankpropensity-ai:ci .
       - name: Boot the public demo with encrypted storage
