@@ -20,6 +20,10 @@ envVarGroups:
         generateValue: true
 
 databases:
+  # Empty means deny all external clients. This is intentional until the production
+  # web/worker outbound CIDRs are copied from their Render Connect -> Outbound panels.
+  # Keep deployments disabled until those exact CIDRs and verified-TLS external DSNs
+  # have been configured. Do not replace this with 0.0.0.0/0.
   - name: bankpropensity-production-db
     databaseName: bankpropensity
     user: bp_admin
@@ -30,6 +34,8 @@ databases:
     ipAllowList: []
 
 services:
+  # Key Value requires an explicit allowlist. Empty is fail-closed; after both
+  # services exist, add only their exact outbound CIDRs before the first deploy.
   - type: keyvalue
     name: bankpropensity-production-redis
     region: singapore
@@ -62,10 +68,12 @@ services:
         value: /etc/ssl/certs/ca-certificates.crt
       - key: BANKPROPENSITY_POSTGRES_MIGRATION_PROFILE
         value: managed-no-superuser
+      # Use the external Postgres URL, not Render's internal URL. Include
+      # sslmode=verify-full and sslrootcert=/etc/ssl/certs/ca-certificates.crt.
       - key: BANKPROPENSITY_DATABASE_URL
         sync: false
-      # Supply the Key Value external TLS URL (rediss://) from Render's Connect panel.
-      # Keep the datastore external IP allowlist restricted to the web/worker egress ranges.
+      # Use the external TLS Key Value URL (rediss://), with certificate and
+      # hostname verification. Its allowlist must include this service's egress CIDRs.
       - key: BANKPROPENSITY_RATE_LIMIT_STORAGE_URI
         sync: false
       - key: BANKPROPENSITY_WORKER_HEARTBEAT_BACKEND
@@ -82,6 +90,8 @@ services:
         sync: false
       - key: AWS_REGION
         value: ap-southeast-1
+      # Hobby-compatible fallback only: supply a restricted app IAM key through
+      # Render's secret UI. On Render Pro, prefer service-scoped AWS OIDC instead.
       - key: AWS_ACCESS_KEY_ID
         sync: false
       - key: AWS_SECRET_ACCESS_KEY
@@ -105,10 +115,12 @@ services:
         value: /etc/ssl/certs/ca-certificates.crt
       - key: BANKPROPENSITY_POSTGRES_MIGRATION_PROFILE
         value: managed-no-superuser
+      # Use the external Postgres URL, not Render's internal URL. Include
+      # sslmode=verify-full and sslrootcert=/etc/ssl/certs/ca-certificates.crt.
       - key: BANKPROPENSITY_WORKER_DATABASE_URL
         sync: false
-      # Supply the Key Value external TLS URL (rediss://) from Render's Connect panel.
-      # Keep the datastore external IP allowlist restricted to the web/worker egress ranges.
+      # Use the external TLS Key Value URL (rediss://), with certificate and
+      # hostname verification. Its allowlist must include this service's egress CIDRs.
       - key: BANKPROPENSITY_RATE_LIMIT_STORAGE_URI
         sync: false
       - key: BANKPROPENSITY_WORKER_HEARTBEAT_BACKEND
