@@ -431,7 +431,7 @@
       <div class="form-actions full"><button class="button primary" type="submit">Queue training job →</button></div>
     </form>
   {% else %}
-    <div class="empty-inline"><b>No supported target candidates detected.</b><p>Training needs a valid binary or multiclass outcome, or a numeric regression target with sufficient complete observations. Review the dataset quality notes above.</p></div>
+    <div class="empty-inline"><b>No supported training target was detected.</b><p>Supervised training requires a labelled outcome: a binary result with at least 10 examples in each class, a 3–12 class outcome with at least 10 examples per class, or a numeric regression target with at least 30 valid rows and 10 distinct values. Missing and blank target values can be omitted automatically when enough labelled rows remain. If this dataset has no outcome column, use target-free segmentation or anomaly detection instead.</p></div>
   {% endif %}
 </section>
 {% endif %}
