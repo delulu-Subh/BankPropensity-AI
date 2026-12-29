@@ -274,13 +274,15 @@ def test_postgres_tenant_rls_and_worker_role_separation():
                 "WHERE schemaname = 'public' AND policyname IN ("
                 "'users_definer_login_lookup', 'jobs_definer_queue_maintenance', "
                 "'job_outbox_definer_queue_maintenance', "
-                "'idempotency_definer_expiry_cleanup')"
+                "'idempotency_definer_expiry_cleanup', "
+                "'audit_events_definer_privacy_backfill')"
             ).fetchall()
             assert {tuple(row) for row in scoped_policies} == {
                 ("users", "users_definer_login_lookup"),
                 ("jobs", "jobs_definer_queue_maintenance"),
                 ("job_outbox", "job_outbox_definer_queue_maintenance"),
                 ("idempotency_keys", "idempotency_definer_expiry_cleanup"),
+                ("audit_events", "audit_events_definer_privacy_backfill"),
             }
 
             policies = admin.execute(
