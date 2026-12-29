@@ -67,6 +67,7 @@ from bankpropensity.data.profiling import profile_dataset
 from bankpropensity.data.request_validation import parse_prediction_record
 from bankpropensity.db import (
     Database,
+    DatabaseUnavailableError,
     json_dumps,
     json_loads,
     utcnow_iso,
@@ -2557,6 +2558,11 @@ def service_unavailable(_error):
     resp = make_response(body, code)
     resp.headers["Retry-After"] = "30"
     return resp
+
+
+@bp.app_errorhandler(DatabaseUnavailableError)
+def database_unavailable(_error):
+    return service_unavailable(_error)
 
 
 @bp.app_errorhandler(500)
