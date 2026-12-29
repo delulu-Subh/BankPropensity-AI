@@ -83,6 +83,18 @@ def _assert_responsive_layout(page, phase: str) -> None:
                 scroll,
                 scrollX: window.scrollX,
                 innerWidth: window.innerWidth,
+                screenWidth: window.screen.width,
+                devicePixelRatio: window.devicePixelRatio,
+                visualViewport: window.visualViewport ? {
+                  width: window.visualViewport.width,
+                  height: window.visualViewport.height,
+                  scale: window.visualViewport.scale
+                } : null,
+                mediaQueries: {
+                  max680: window.matchMedia("(max-width: 680px)").matches,
+                  max900: window.matchMedia("(max-width: 900px)").matches,
+                  max1120: window.matchMedia("(max-width: 1120px)").matches
+                },
                 layout,
                 offenders
               };
