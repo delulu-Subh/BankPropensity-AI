@@ -29,6 +29,120 @@ from bankpropensity.auth import record_audit_event  # noqa: E402
 from bankpropensity.db import Database, validate_postgres_runtime_role  # noqa: E402
 
 
+def _postgres_upload_child_crash_after_commit(
+    notify_pipe,
+    database_url: str,
+    data_root: str,
+    email: str,
+    password: str,
+    upload_request_key: str,
+    csv_payload: bytes,
+) -> None:
+    """Run an upload and pause after PostgreSQL commits, before app code resumes."""
+    import io
+    import os
+    import traceback
+
+    from bankpropensity.web import create_app
+
+    class CommitBarrierConnection:
+        def __init__(self, connection):
+            self.connection = connection
+            self.saw_dataset_insert = False
+
+        def cursor(self):
+            connection = self.connection
+            owner = self
+
+            class CursorProxy:
+                def __init__(self, cursor):
+                    self.cursor = cursor
+
+                def execute(self, query, params=()):
+                    result = self.cursor.execute(query, params)
+                    normalized = " ".join(str(query).lower().split())
+                    if (
+                        "insert into datasets" in normalized
+                        and "upload_request_key" in normalized
+                    ):
+                        owner.saw_dataset_insert = True
+                    return result
+
+                def __getattr__(self, name):
+                    return getattr(self.cursor, name)
+
+            return CursorProxy(connection.cursor())
+
+        def commit(self):
+            self.connection.commit()
+            if self.saw_dataset_insert:
+                notify_pipe.send(("dataset_committed", os.getpid()))
+                # The parent deliberately kills this process while it is here.
+                notify_pipe.recv()
+
+        def rollback(self):
+            return self.connection.rollback()
+
+        def close(self):
+            return self.connection.close()
+
+    app = None
+    try:
+        app = create_app(
+            {
+                "TESTING": True,
+                "ENVIRONMENT": "test",
+                "AUTO_MIGRATE": False,
+                "CSRF_ENABLED": False,
+                "SECRET_KEY": "postgres-process-crash-session-secret-0123456789",
+                "ARTIFACT_SIGNING_KEY": (
+                    "postgres-process-crash-signing-key-0123456789"
+                ),
+                "DATA_ROOT": data_root,
+                "DATABASE_URL": database_url,
+            }
+        )
+        db = app.extensions["db"]
+        db.close()
+        db._postgres_pool = None
+        original_connect = db._connect_postgres
+        db._connect_postgres = lambda: CommitBarrierConnection(original_connect())
+
+        client = app.test_client()
+        login = client.post(
+            "/login",
+            data={"email": email, "password": password},
+        )
+        if login.status_code != 302:
+            raise AssertionError(f"Child login failed: HTTP {login.status_code}")
+        response = client.post(
+            "/datasets/upload",
+            data={
+                "upload_request_key": upload_request_key,
+                "file": (io.BytesIO(csv_payload), "postgres-process-crash.csv"),
+            },
+            content_type="multipart/form-data",
+        )
+        notify_pipe.send(("unexpected_response", response.status_code))
+    except BaseException:
+        try:
+            notify_pipe.send(("child_error", traceback.format_exc()))
+        except Exception:
+            pass
+    finally:
+        if app is not None:
+            try:
+                app.extensions["db"].close()
+            except Exception:
+                pass
+        try:
+            notify_pipe.close()
+        except Exception:
+            pass
+
+
+
+
 def test_postgres_tenant_rls_and_worker_role_separation():
     org_a, org_b = uuid.uuid4(), uuid.uuid4()
     user_a, user_b = uuid.uuid4(), uuid.uuid4()
@@ -858,6 +972,175 @@ def test_postgres_security_definer_function_privileges_are_least_privilege():
             (web_login, worker_login),
         ).fetchone()
         assert forbidden_memberships == (False, False, False, False)
+
+
+
+def test_postgres_upload_reconciles_after_process_crash_post_commit(tmp_path, monkeypatch):
+    """A killed web process after COMMIT must replay one dataset and one audit row."""
+    import multiprocessing
+    import re
+
+    from bankpropensity import web
+    from bankpropensity.auth import hash_password
+    from bankpropensity.web import create_app
+
+    organization_id = uuid.uuid4()
+    user_id = uuid.uuid4()
+    suffix = uuid.uuid4().hex[:12]
+    email = f"process-crash-{suffix}@example.test"
+    password = "PostgresProcessCrash!2026"
+    request_key = uuid.uuid4().hex
+    csv_payload = (
+        b"age,segment,subscribed\n"
+        b"24,retail,yes\n"
+        b"28,small_business,no\n"
+        b"31,retail,yes\n"
+        b"35,small_business,no\n"
+    )
+    data_root = tmp_path / "postgres-process-crash"
+    process = None
+    parent_pipe = None
+    child_pipe = None
+    app = None
+
+    with psycopg.connect(ADMIN_DSN) as admin:
+        admin.execute(
+            "INSERT INTO organizations (id, name, slug) VALUES (%s, %s, %s)",
+            (organization_id, "PostgreSQL Process Crash", f"process-crash-{suffix}"),
+        )
+        admin.execute(
+            "INSERT INTO users (id, email, password_hash, display_name) "
+            "VALUES (%s, %s, %s, %s)",
+            (user_id, email, hash_password(password), "Process Crash Test"),
+        )
+        admin.execute(
+            "INSERT INTO memberships (organization_id, user_id, role) "
+            "VALUES (%s, %s, 'owner')",
+            (organization_id, user_id),
+        )
+
+    context = multiprocessing.get_context("spawn")
+    parent_pipe, child_pipe = context.Pipe(duplex=True)
+    process = context.Process(
+        target=_postgres_upload_child_crash_after_commit,
+        args=(
+            child_pipe,
+            WEB_DSN,
+            str(data_root),
+            email,
+            password,
+            request_key,
+            csv_payload,
+        ),
+    )
+
+    try:
+        process.start()
+        child_pipe.close()
+        assert parent_pipe.poll(60), "Child did not reach the PostgreSQL commit boundary."
+        message = parent_pipe.recv()
+        assert message[0] == "dataset_committed", (
+            f"Child failed before confirming the upload commit: {message!r}"
+        )
+
+        # The database has committed the dataset and audit event. Kill the process
+        # before its transaction context returns to the route or sends an HTTP reply.
+        process.kill()
+        process.join(timeout=15)
+        assert not process.is_alive()
+        assert process.exitcode is not None
+
+        app = create_app(
+            {
+                "TESTING": True,
+                "ENVIRONMENT": "test",
+                "AUTO_MIGRATE": False,
+                "CSRF_ENABLED": False,
+                "SECRET_KEY": "postgres-process-crash-session-secret-0123456789",
+                "ARTIFACT_SIGNING_KEY": (
+                    "postgres-process-crash-signing-key-0123456789"
+                ),
+                "DATA_ROOT": data_root,
+                "DATABASE_URL": WEB_DSN,
+            }
+        )
+
+        def no_automatic_jobs(_dataset_id, _frame, _profile):
+            return {
+                "version": 1,
+                "state": "profiled",
+                "profile_analysis": "completed",
+                "jobs": [],
+                "pending_decisions": [],
+                "not_applicable": [],
+                "errors": [],
+            }
+
+        monkeypatch.setattr(web, "_queue_automatic_dataset_analyses", no_automatic_jobs)
+        client = app.test_client()
+        login = client.post(
+            "/login",
+            data={"email": email, "password": password},
+        )
+        assert login.status_code == 302
+        response = client.post(
+            "/datasets/upload",
+            data={
+                "upload_request_key": request_key,
+                "file": (io.BytesIO(csv_payload), "postgres-process-crash.csv"),
+            },
+            content_type="multipart/form-data",
+        )
+        assert response.status_code == 302
+        dataset_id = response.headers["Location"].rstrip("/").split("/")[-1]
+
+        with app.extensions["db"].transaction(
+            org_id=str(organization_id), user_id=str(user_id)
+        ) as session:
+            dataset = session.fetchone(
+                "SELECT id, upload_request_key, filename FROM datasets "
+                "WHERE organization_id = ? AND created_by = ?",
+                (str(organization_id), str(user_id)),
+            )
+            assert dataset is not None
+            assert dataset["id"] == dataset_id
+            assert dataset["upload_request_key"] == request_key
+            assert dataset["filename"] == "postgres-process-crash.csv"
+            assert session.scalar(
+                "SELECT COUNT(*) FROM datasets "
+                "WHERE organization_id = ? AND created_by = ?",
+                (str(organization_id), str(user_id)),
+            ) == 1
+            assert session.scalar(
+                "SELECT COUNT(*) FROM audit_events "
+                "WHERE organization_id = ? AND actor_user_id = ? AND action = ?",
+                (str(organization_id), str(user_id), "dataset.uploaded"),
+            ) == 1
+    finally:
+        if process is not None and process.is_alive():
+            process.kill()
+            process.join(timeout=15)
+        if child_pipe is not None:
+            child_pipe.close()
+        if parent_pipe is not None:
+            parent_pipe.close()
+        if app is not None:
+            app.extensions["db"].close()
+        with psycopg.connect(ADMIN_DSN) as admin:
+            admin.execute(
+                "DELETE FROM audit_events WHERE organization_id = %s",
+                (organization_id,),
+            )
+            admin.execute(
+                "DELETE FROM datasets WHERE organization_id = %s",
+                (organization_id,),
+            )
+            admin.execute(
+                "DELETE FROM memberships WHERE organization_id = %s",
+                (organization_id,),
+            )
+            admin.execute("DELETE FROM users WHERE id = %s", (user_id,))
+            admin.execute("DELETE FROM organizations WHERE id = %s", (organization_id,))
 
 def test_postgres_dataset_upload_reconciles_after_commit_acknowledgement_loss(
     tmp_path, monkeypatch
