@@ -2437,7 +2437,7 @@ def audit_page():
 def api_job_status(job_id: str):
     job = get_job(_db(), organization_id=g.user["organization_id"], job_id=job_id)
     if not job:
-        return jsonify({"error": "not_found"}), 404
+        return _error_response(404, "The requested resource was not found.")
     return jsonify(
         {
             "id": job["id"],
