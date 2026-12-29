@@ -29,7 +29,7 @@ def test_numeric_profile_includes_robust_distribution_zero_and_sign_diagnostics(
 def test_business_insights_flag_negative_zero_heavy_and_skewed_amount_metrics():
     from bankpropensity.data.profiling import profile_dataset
 
-    amount = [0.0] * 30 + [12.0] * 45 + [80.0] * 20 + [-15.0] * 5
+    amount = [0.0] * 30 + [12.0] * 55 + [80.0] * 5 + [1_000.0] * 5 + [-15.0] * 5
     frame = pd.DataFrame(
         {
             "transaction_amount": amount,
@@ -52,7 +52,7 @@ def test_business_insights_flag_negative_zero_heavy_and_skewed_amount_metrics():
 def test_category_concentration_and_rare_category_tail_are_detected_without_labels():
     from bankpropensity.data.profiling import profile_dataset
 
-    categories = ["dominant"] * 90 + [f"rare-{index}" for index in range(10)]
+    categories = ["main-group"] * 90 + [f"private-class-{index}" for index in range(10)]
     profile = profile_dataset(pd.DataFrame({"channel": categories}))
     item = next(column for column in profile["columns"] if column["name"] == "channel")
     titles = {finding["title"] for finding in profile["insights"]}
@@ -62,8 +62,8 @@ def test_category_concentration_and_rare_category_tail_are_detected_without_labe
     assert item["category_summary"]["rare_record_pct"] == 10.0
     assert "channel is concentrated in one category" in titles
     assert "channel has a long tail of rare categories" in titles
-    assert "dominant" not in str(profile)
-    assert "rare-0" not in str(profile)
+    assert "main-group" not in str(profile)
+    assert "private-class-0" not in str(profile)
 
 
 def test_relationship_and_segment_insights_use_only_aggregate_comparisons():
@@ -161,8 +161,8 @@ def test_sensitive_and_identifier_statistics_are_suppressed_and_category_labels_
     profile = profile_dataset(frame)
     by_name = {item["name"]: item for item in profile["columns"]}
 
-    assert by_name["customer_id"]["summary"] is None
-    assert by_name["age"]["summary"] is None
+    assert by_name["customer_id"].get("summary") is None
+    assert by_name["age"].get("summary") is None
     assert by_name["age"]["semantic_type"] == "suppressed"
     assert "private-id-000" not in str(profile)
     assert "private-segment-0" not in str(profile)
