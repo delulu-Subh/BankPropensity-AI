@@ -626,3 +626,56 @@ def test_concurrent_dataset_upload_retries_create_one_dataset(tmp_path, monkeypa
             "WHERE organization_id = ? AND actor_user_id = ? AND action = 'dataset.uploaded'",
             (organization["id"], user["id"]),
         ) == 1
+
+
+def test_dataset_upload_audit_failure_rolls_back_row_and_removes_staged_artifact(
+    tmp_path, monkeypatch
+):
+    from bankpropensity import web
+
+    app = make_app(tmp_path)
+    db = app.extensions["db"]
+    organization, user = add_user(
+        db,
+        org_name="Upload Rollback Org",
+        slug="upload-rollback-org",
+        email="upload-rollback@release-gate.test",
+        role="owner",
+    )
+    client = app.test_client()
+    login(client, "upload-rollback@release-gate.test")
+    upload_request_key = upload_request_key_from_html(
+        client.get("/datasets/upload").get_data(as_text=True)
+    )
+
+    def fail_upload_audit(*_args, **_kwargs):
+        raise RuntimeError("simulated dataset upload audit failure")
+
+    monkeypatch.setattr(web, "record_audit_event", fail_upload_audit)
+
+    with pytest.raises(RuntimeError, match="simulated dataset upload audit failure"):
+        client.post(
+            "/datasets/upload",
+            data={
+                "upload_request_key": upload_request_key,
+                "file": (io.BytesIO(CSV), "rollback-upload.csv"),
+            },
+            content_type="multipart/form-data",
+        )
+
+    with db.transaction(
+        org_id=organization["id"], user_id=user["id"]
+    ) as session:
+        assert session.scalar(
+            "SELECT COUNT(*) FROM datasets WHERE organization_id = ?",
+            (organization["id"],),
+        ) == 0
+        assert session.scalar(
+            "SELECT COUNT(*) FROM audit_events "
+            "WHERE organization_id = ? AND action = 'dataset.uploaded'",
+            (organization["id"],),
+        ) == 0
+
+    dataset_directory = tmp_path / "datasets"
+    assert dataset_directory.is_dir()
+    assert list(dataset_directory.iterdir()) == []
