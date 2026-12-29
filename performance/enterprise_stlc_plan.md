@@ -39,3 +39,19 @@ Run Chromium, Firefox and WebKit. Include 400 ms RTT/slow 3G, offline upload, re
 ## Current tooling gap
 
 performance/k6_readiness_gate.js checks only /health/ready. It is useful for infrastructure smoke testing, but it does not measure login, upload, profile computation, AutoML, scoring or export throughput.
+
+
+## Executable authenticated k6 baseline
+
+The companion script `k6_authenticated_baseline.js` uses a dedicated test account to obtain one CSRF-protected session per VU, then loads the dashboard, datasets/models/jobs pages and v1 list APIs. It does not upload data or start ML jobs, so it avoids leaving test artifacts behind. Each VU authenticates once per test run to stay below the login rate limiter.
+
+Example from PowerShell:
+
+```powershell
+$env:BASE_URL = "https://YOUR-STAGING-HOST"
+$env:TEST_USER_EMAIL = "qa-load-owner@example.test"
+$env:TEST_USER_PASSWORD = "<secret-manager test password>"
+k6 run performance/k6_authenticated_baseline.js
+```
+
+Use a dedicated staging account with read permissions and no production/customer data. The default 10 VUs are deliberately at the account login limit; do not increase them without provisioning separate test identities or changing the test profile. The script's read-only workload does not validate AutoML throughput.
