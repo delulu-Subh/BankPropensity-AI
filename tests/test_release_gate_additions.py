@@ -422,3 +422,32 @@ def test_postgres_pool_size_limits_are_hard_capped_at_64():
     assert _bounded_pool_sizes(100, 200) == (64, 64)
     assert _bounded_pool_sizes(-10, 0) == (1, 1)
     assert _bounded_pool_sizes(5, 3) == (5, 5)
+
+
+
+def test_database_pool_outage_returns_retryable_api_503(tmp_path, monkeypatch):
+    from bankpropensity import web
+    from bankpropensity.db import DatabaseUnavailableError
+
+    app = make_app(tmp_path)
+    add_user(
+        app.extensions["db"],
+        org_name="Database Outage Org",
+        slug="database-outage-org",
+        email="database-outage@release-gate.test",
+        role="owner",
+    )
+    client = app.test_client()
+    login(client, "database-outage@release-gate.test")
+
+    def fail_database(*_args, **_kwargs):
+        raise DatabaseUnavailableError("private database host detail")
+
+    monkeypatch.setattr(web, "get_job", fail_database)
+    response = client.get("/api/v1/jobs/outage-test")
+    assert response.status_code == 503
+    assert response.headers["Retry-After"] == "30"
+    payload = response.get_json()
+    assert payload["code"] == 503
+    assert payload["request_id"] == response.headers["X-Request-ID"]
+    assert "private database host detail" not in response.get_data(as_text=True)
