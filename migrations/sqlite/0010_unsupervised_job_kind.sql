@@ -14,7 +14,8 @@ CREATE TABLE jobs_new (
             'batch_score',
             'report_pdf',
             'metrics_xlsx',
-            'unsupervised_analysis'
+            'unsupervised_analysis',
+            'time_series_forecast'
         )
     ),
     dataset_id TEXT,
@@ -41,7 +42,7 @@ CREATE TABLE jobs_new (
     FOREIGN KEY (organization_id, model_run_id)
         REFERENCES model_runs(organization_id, id) ON DELETE RESTRICT,
     CHECK (
-        (kind IN ('train', 'unsupervised_analysis') AND dataset_id IS NOT NULL)
+        (kind IN ('train', 'unsupervised_analysis', 'time_series_forecast') AND dataset_id IS NOT NULL)
         OR (kind IN ('batch_score', 'report_pdf', 'metrics_xlsx') AND model_run_id IS NOT NULL)
     )
 );
