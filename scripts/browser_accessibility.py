@@ -38,16 +38,39 @@ def assert_axe_clean(page: Any, phase: str) -> None:
                 const parentStyle = parent ? getComputedStyle(parent) : null;
                 return {
                   target: node.target,
+                  html: node.html,
                   summary: node.failureSummary,
+                  checkData: {
+                    any: node.any.map(check => ({
+                      message: check.message,
+                      data: check.data,
+                      relatedNodes: check.relatedNodes
+                    })),
+                    all: node.all.map(check => ({
+                      message: check.message,
+                      data: check.data,
+                      relatedNodes: check.relatedNodes
+                    })),
+                    none: node.none.map(check => ({
+                      message: check.message,
+                      data: check.data,
+                      relatedNodes: check.relatedNodes
+                    }))
+                  },
                   computed: style ? {
                     color: style.color,
                     backgroundColor: style.backgroundColor,
                     backgroundImage: style.backgroundImage,
                     opacity: style.opacity,
                     fontSize: style.fontSize,
-                    fontWeight: style.fontWeight
+                    fontWeight: style.fontWeight,
+                    beforeColor: getComputedStyle(element, "::before").color,
+                    beforeBackground: getComputedStyle(element, "::before").backgroundColor,
+                    afterColor: getComputedStyle(element, "::after").color,
+                    afterBackground: getComputedStyle(element, "::after").backgroundColor
                   } : null,
                   parentBackground: parentStyle ? {
+                    color: parentStyle.color,
                     backgroundColor: parentStyle.backgroundColor,
                     backgroundImage: parentStyle.backgroundImage
                   } : null,
