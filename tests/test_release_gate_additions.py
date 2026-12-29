@@ -679,3 +679,106 @@ def test_dataset_upload_audit_failure_rolls_back_row_and_removes_staged_artifact
     dataset_directory = tmp_path / "datasets"
     assert dataset_directory.is_dir()
     assert list(dataset_directory.iterdir()) == []
+
+
+def test_dataset_upload_replay_resumes_interrupted_automatic_analysis(tmp_path, monkeypatch):
+    from bankpropensity import web
+
+    app = make_app(tmp_path)
+    db = app.extensions["db"]
+    organization, user = add_user(
+        db,
+        org_name="Upload Resume Org",
+        slug="upload-resume-org",
+        email="upload-resume@release-gate.test",
+        role="owner",
+    )
+    client = app.test_client()
+    login(client, "upload-resume@release-gate.test")
+    upload_request_key = upload_request_key_from_html(
+        client.get("/datasets/upload").get_data(as_text=True)
+    )
+    calls = []
+
+    def interrupted_then_resumed(dataset_id, frame, profile):
+        calls.append((dataset_id, len(frame), bool(profile)))
+        if len(calls) == 1:
+            raise RuntimeError("simulated process interruption after dataset commit")
+        return {
+            "version": 1,
+            "state": "profiled",
+            "profile_analysis": "completed",
+            "jobs": [],
+            "pending_decisions": [],
+            "not_applicable": [],
+            "errors": [],
+        }
+
+    monkeypatch.setattr(
+        web,
+        "_queue_automatic_dataset_analyses",
+        interrupted_then_resumed,
+    )
+    payload = {
+        "upload_request_key": upload_request_key,
+        "file": (io.BytesIO(CSV), "resume-analysis.csv"),
+    }
+
+    with pytest.raises(RuntimeError, match="simulated process interruption"):
+        client.post(
+            "/datasets/upload",
+            data=payload,
+            content_type="multipart/form-data",
+        )
+
+    with db.transaction(
+        org_id=organization["id"], user_id=user["id"]
+    ) as session:
+        committed = session.fetchone(
+            "SELECT id, metadata FROM datasets "
+            "WHERE organization_id = ? AND created_by = ? AND upload_request_key = ?",
+            (organization["id"], user["id"], upload_request_key),
+        )
+        assert committed is not None
+        assert session.scalar(
+            "SELECT COUNT(*) FROM audit_events "
+            "WHERE organization_id = ? AND actor_user_id = ? AND action = 'dataset.uploaded'",
+            (organization["id"], user["id"]),
+        ) == 1
+
+    saved_metadata = json.loads(committed["metadata"])
+    assert "auto_analysis" not in saved_metadata
+
+    replay = client.post(
+        "/datasets/upload",
+        data={
+            "upload_request_key": upload_request_key,
+            "file": (io.BytesIO(CSV), "resume-analysis.csv"),
+        },
+        content_type="multipart/form-data",
+    )
+    assert replay.status_code == 302
+    assert replay.headers["Location"].rstrip("/").endswith(str(committed["id"]))
+    assert calls == [(str(committed["id"]), len(CSV) * 0 + 9, True)] or (
+        calls[0][0] == str(committed["id"])
+        and calls[1][0] == str(committed["id"])
+        and calls[0][1] == calls[1][1] > 0
+        and calls[0][2]
+        and calls[1][2]
+    )
+
+    with db.transaction(
+        org_id=organization["id"], user_id=user["id"]
+    ) as session:
+        rows = session.fetchall(
+            "SELECT id, metadata FROM datasets "
+            "WHERE organization_id = ? AND created_by = ?",
+            (organization["id"], user["id"]),
+        )
+        assert len(rows) == 1
+        assert json.loads(rows[0]["metadata"])["auto_analysis"]["state"] == "profiled"
+        assert session.scalar(
+            "SELECT COUNT(*) FROM audit_events "
+            "WHERE organization_id = ? AND actor_user_id = ? AND action = 'dataset.uploaded'",
+            (organization["id"], user["id"]),
+        ) == 1
