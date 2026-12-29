@@ -46,7 +46,7 @@ function hiddenValue(html, name) {
 }
 
 function trainingCsv() {
-  const rows = ["age,balance,job,contact,subscribed"];
+  const rows = ["age,balance,job,contact,outcome"];
   const jobs = ["admin", "services", "retired", "technician"];
   const contacts = ["cellular", "telephone"];
   for (let i = 0; i < 360; i += 1) {
@@ -57,7 +57,7 @@ function trainingCsv() {
     const positive = (age > 43 && balance > 2600 && i % 4 !== 0)
       || (job === "retired" && i % 3 !== 0)
       || i % 11 === 0;
-    rows.push([age, balance, job, contact, positive ? "yes" : "no"].join(","));
+    rows.push([age, balance, job, contact, positive ? "class_B" : "class_A"].join(","));
   }
   return rows.join("\n") + "\n";
 }
@@ -169,8 +169,8 @@ export default function () {
   const train = http.post(BASE_URL + "/datasets/" + datasetId + "/train", {
     csrf_token: csrf,
     idempotency_key: idempotencyKey,
-    target_column: "subscribed",
-    positive_label: "yes",
+    target_column: "outcome",
+    positive_label: "class_B",
     confirm_alternative_target: "yes",
     test_size: "0.2",
     scratch_epochs: "200",
