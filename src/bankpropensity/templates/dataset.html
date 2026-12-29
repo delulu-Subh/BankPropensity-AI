@@ -538,7 +538,7 @@
       </label>
       <div class="form-note full">
         <b>Detected features · automatic by default, user override available</b>
-        <span>Every original column is listed. Eligible predictors are selected automatically. Identifier-like and constant fields start excluded; select an identifier only when it has a justified, generalisable signal. Potentially sensitive fields remain included but are flagged for fairness and privacy review.</span>
+        <span>Every original column is listed. Eligible predictors are selected automatically. Identifier-like, constant and possible secondary outcome/label fields start excluded; select one only after confirming it will be available when new records are scored. Identifier inclusion also needs a justified, generalisable signal. Potentially sensitive fields remain included but are flagged for fairness and privacy review.</span>
         <input type="hidden" name="include_columns_present" value="yes">
         <div class="feature-selection-list">
           {% set selected_features = form_values.get('include_columns') %}
