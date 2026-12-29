@@ -139,14 +139,12 @@ def postgres_environment(dsn: str) -> tuple[dict[str, str], str]:
 
     # libpq applies URI query parameters after authority/path fields. Honor the
     # effective connection target so dump/restore cannot silently hit a different DB.
-    host = unquote(query_values.get("host") or parsed.hostname or "")
+    host = query_values.get("host") or unquote(parsed.hostname or "")
     port_text = query_values.get("port") or (str(uri_port) if uri_port else "5432")
-    username = unquote(query_values.get("user") or parsed.username or "")
-    database_name = unquote(
-        query_values.get("dbname") or parsed.path.lstrip("/")
-    )
-    password = unquote(query_values.get("password") or parsed.password or "")
-    hostaddr = unquote(query_values.get("hostaddr") or "")
+    username = query_values.get("user") or unquote(parsed.username or "")
+    database_name = query_values.get("dbname") or unquote(parsed.path.lstrip("/"))
+    password = query_values.get("password") or unquote(parsed.password or "")
+    hostaddr = query_values.get("hostaddr", "")
 
     if not host or not username or not database_name:
         raise BackupError(
@@ -166,7 +164,7 @@ def postgres_environment(dsn: str) -> tuple[dict[str, str], str]:
     ca_file = query_values.get("sslrootcert") or os.environ.get(
         "BANKPROPENSITY_POSTGRES_CA_FILE", ""
     )
-    ca_path = Path(unquote(ca_file)).expanduser()
+    ca_path = Path(ca_file).expanduser()
     if not ca_file or not ca_path.is_file() or not os.access(ca_path, os.R_OK):
         raise BackupError("Production backups require a readable PostgreSQL trusted CA file.")
 
@@ -196,9 +194,9 @@ def postgres_environment(dsn: str) -> tuple[dict[str, str], str]:
     if password:
         env["PGPASSWORD"] = password
     if "sslcert" in query_values:
-        env["PGSSLCERT"] = unquote(query_values["sslcert"])
+        env["PGSSLCERT"] = query_values["sslcert"]
     if "sslkey" in query_values:
-        env["PGSSLKEY"] = unquote(query_values["sslkey"])
+        env["PGSSLKEY"] = query_values["sslkey"]
     return env, database_name
 
 
