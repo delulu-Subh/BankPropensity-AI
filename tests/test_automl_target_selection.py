@@ -202,3 +202,30 @@ def test_regression_candidate_supports_numeric_text_and_invalid_target_rows():
     assert candidate["rows_with_target"] == 98
     assert candidate["rows_without_target"] == 2
     assert candidate["numeric_parse_pct"] == 98.99
+
+
+def test_target_copy_after_more_than_twelve_post_event_fields_is_not_truncated():
+    import numpy as np
+
+    from bankpropensity.data.automl import detect_target_leakage
+
+    rows = 60
+    target = np.where(np.arange(rows) % 3 == 0, "yes", "no")
+    frame = pd.DataFrame({"subscribed": target})
+    for index in range(13):
+        frame[f"result_after_call_{index}"] = np.where(
+            np.arange(rows) % 2 == 0,
+            "completed",
+            "pending",
+        )
+    frame["secondary_target"] = target.copy()
+
+    findings = detect_target_leakage(frame, "subscribed")
+    target_copy = next(
+        item for item in findings if item["column"] == "secondary_target"
+    )
+
+    assert len(findings) == 14
+    assert target_copy["category"] == "target_copy"
+    assert target_copy["severity"] == "critical"
+    assert target_copy["auto_exclude"] is True
