@@ -93,7 +93,10 @@ def test_relationship_and_segment_insights_use_only_aggregate_comparisons():
     ]
 
     assert relationship
-    assert any("monthly_spend" in item["title"] or "sales_value" in item["title"] for item in relationship)
+    assert any(
+        "monthly_spend" in item["title"] or "sales_value" in item["title"]
+        for item in relationship
+    )
     assert segment
     assert all("north" not in str(item) and "south" not in str(item) for item in segment)
 
