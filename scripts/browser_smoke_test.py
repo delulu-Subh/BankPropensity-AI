@@ -84,14 +84,18 @@ def _simulate_lost_upload_response(page, base_url: str) -> None:
             raise AssertionError("The upload request token changed after the lost response.")
         page.get_by_role("button", name=re.compile("Upload and profile")).click()
         if state["attempts"] != 2:
-            raise AssertionError(f"Expected the browser retry to reuse the intercepted route: {state}.")
+            raise AssertionError(
+                "Expected the browser retry to reuse the intercepted route: "
+                f"{state}."
+            )
         page.wait_for_url(re.compile(r"/datasets/[a-f0-9]{32}$"), timeout=15_000)
         if page.locator("body").inner_text().count("browser-smoke.csv") < 1:
             raise AssertionError("The idempotent retry did not reach the saved dataset page.")
         first_committed_url = str(state["upstream_url"] or "").rstrip("/")
         if first_committed_url and page.url.rstrip("/") != first_committed_url:
             raise AssertionError(
-                "Retry created or opened a different dataset instead of replaying the first commit: "
+                "Retry created or opened a different dataset instead of replaying "
+                "the first commit: "
                 f"first={first_committed_url}, retry={page.url}"
             )
     finally:
