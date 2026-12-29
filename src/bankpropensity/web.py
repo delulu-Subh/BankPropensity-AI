@@ -1188,11 +1188,11 @@ def _upload_request_fingerprint(
 ) -> str:
     """Hash the exact uploaded bytes and parsing options without buffering the full file."""
     digest = hashlib.sha256()
-    digest.update(b"bankpropensity-dataset-upload-v1\\0")
+    digest.update(b"bankpropensity-dataset-upload-v1\0")
     digest.update(filename.encode("utf-8"))
-    digest.update(b"\\0")
+    digest.update(b"\0")
     digest.update((sheet_name or "").encode("utf-8"))
-    digest.update(b"\\0")
+    digest.update(b"\0")
     try:
         stream.seek(0)
         while True:
