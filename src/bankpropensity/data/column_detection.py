@@ -48,7 +48,7 @@ def is_date_like(series: pd.Series, column_name: str) -> bool:
     # Bare month names are calendar categories, not timestamps. Pandas versions
     # that parse them as year 1 can otherwise overflow the datetime64[ns] path.
     if month_label_ratio >= 0.90:
-        return False
+        return name_suggests_date
 
     parsed = pd.to_datetime(sample, format="mixed", errors="coerce", utc=True)
     parse_ratio = float(parsed.notna().mean()) if len(parsed) else 0.0
