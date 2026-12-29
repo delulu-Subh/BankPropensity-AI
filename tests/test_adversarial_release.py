@@ -10,8 +10,6 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 
-import pytest
-
 from bankpropensity.auth import create_organization, provision_user
 from bankpropensity.db import utcnow_iso
 from bankpropensity.jobs import (
@@ -73,7 +71,7 @@ def _login(client, email: str):
 def test_cross_tenant_model_job_api_cancel_and_export_ids_return_404(tmp_path):
     app, db, org_a, user_a, dataset_id = _workspace(tmp_path)
     org_b = create_organization(db, name="Adversarial Tenant B", slug="adversarial-tenant-b")
-    user_b = provision_user(
+    provision_user(
         db,
         organization_id=org_b["id"],
         email="owner-b@adversarial-qa.test",
