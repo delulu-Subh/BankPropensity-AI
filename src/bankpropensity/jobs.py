@@ -40,6 +40,10 @@ class JobCancelledError(RuntimeError):
     """Raised cooperatively when a job receives a cancellation request."""
 
 
+class JobLeaseLostError(RuntimeError):
+    """Raised when a worker attempts to mutate a job after its lease was reclaimed."""
+
+
 def request_fingerprint(payload: dict[str, Any]) -> str:
     canonical = json_dumps(payload)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
@@ -310,6 +314,11 @@ def reclaim_stale_jobs(db: Database, *, stale_seconds: int = STALE_HEARTBEAT_SEC
                     "WHERE organization_id = ? AND id = ?",
                     (str(job["organization_id"]), str(job["id"])),
                 )
+                s.execute(
+                    "UPDATE job_outbox SET status = 'pending', dispatched_at = NULL, "
+                    "available_at = ? WHERE organization_id = ? AND job_id = ?",
+                    (now_iso, str(job["organization_id"]), str(job["id"])),
+                )
             else:
                 s.execute(
                     "UPDATE jobs SET status = 'failed', completed_at = ?, "
@@ -361,18 +370,76 @@ def claim_next_job(db: Database, *, worker_id: str) -> dict[str, Any] | None:
             return row
 
 
-def _update_job_progress(db: Database, *, organization_id: str, job_id: str, progress: int) -> None:
+def _owned_job_row(
+    session: Any,
+    db: Database,
+    *,
+    organization_id: str,
+    job_id: str,
+    worker_id: str,
+) -> dict[str, Any] | None:
+    """Lock and return a job only while this worker still owns its running lease."""
+    query = (
+        "SELECT worker_id, status, cancel_requested FROM jobs "
+        "WHERE organization_id = ? AND id = ?"
+    )
+    if db.backend == "postgres":
+        query += " FOR UPDATE"
+    row = session.fetchone(query, (organization_id, job_id))
+    if (
+        row is None
+        or row.get("status") != "running"
+        or str(row.get("worker_id") or "") != worker_id
+    ):
+        return None
+    return row
+
+
+def _discard_uncommitted_export(store: Storage, result: dict[str, Any]) -> None:
+    """Remove an export staged by a worker that did not commit its terminal job state."""
+    export_id = result.get("export_id")
+    extension = result.get("extension")
+    if not isinstance(export_id, str) or extension not in {".csv", ".pdf", ".xlsx"}:
+        return
+    try:
+        store.delete_export_file(validate_id(export_id), str(extension))
+    except Exception:
+        logger.exception("Could not remove an uncommitted export artifact.")
+
+
+def _update_job_progress(
+    db: Database,
+    *,
+    organization_id: str,
+    job_id: str,
+    worker_id: str,
+    progress: int,
+) -> None:
     with db.transaction(org_id=organization_id, immediate=True) as s:
-        cancelled = s.scalar(
-            "SELECT cancel_requested FROM jobs WHERE organization_id = ? AND id = ?",
-            (organization_id, job_id),
+        owned = _owned_job_row(
+            s,
+            db,
+            organization_id=organization_id,
+            job_id=job_id,
+            worker_id=worker_id,
         )
-        if cancelled:
+        if owned is None:
+            raise JobLeaseLostError("This worker no longer owns the job lease.")
+        if owned.get("cancel_requested"):
             raise JobCancelledError("Job cancellation was requested by the user.")
-        s.execute(
-            "UPDATE jobs SET progress = ?, heartbeat_at = ? WHERE organization_id = ? AND id = ?",
-            (max(0, min(100, int(progress))), utcnow_iso(), organization_id, job_id),
+        cursor = s.execute(
+            "UPDATE jobs SET progress = ?, heartbeat_at = ? "
+            "WHERE organization_id = ? AND id = ? AND worker_id = ? AND status = 'running'",
+            (
+                max(0, min(100, int(progress))),
+                utcnow_iso(),
+                organization_id,
+                job_id,
+                worker_id,
+            ),
         )
+        if cursor.rowcount != 1:
+            raise JobLeaseLostError("This worker no longer owns the job lease.")
 
 
 def _safe_job_error_message(error: Exception) -> str:
