@@ -16,7 +16,6 @@ from playwright.sync_api import sync_playwright
 from bankpropensity.auth import create_organization, provision_user
 from bankpropensity.db import Database
 
-
 PASSWORD = "Browser-ML-E2E-Only-2026!"
 EMAIL = f"browser-ml-{uuid.uuid4().hex[:12]}@example.test"
 
