@@ -81,10 +81,10 @@ _TARGET_WORDS = {
     "demand",
 }
 _POST_EVENT_FIELDS = {
-    "duration",
     "callduration",
     "resultaftercall",
-    "subscriptionstatus",
+    "durationaftercall",
+    "timeoncall",
 }
 _POST_EVENT_PATTERN = re.compile(
     r"(?:aftercall|postcontact|postcampaign|resultafter|outcomeafter|"
@@ -130,12 +130,29 @@ def _leakage_suspects(frame: pd.DataFrame, target_column: str) -> list[dict[str,
             continue
 
         normalized = _normalise_name(name)
+        if normalized in {"duration", "subscriptionstatus"}:
+            suspects.append(
+                {
+                    "column": name,
+                    "severity": "warning",
+                    "reason": (
+                        "This field may be a valid predictor or may be recorded after the "
+                        "outcome. Confirm its availability at prediction time."
+                    ),
+                    "auto_exclude": False,
+                    "agreement_pct": None,
+                }
+            )
+            continue
         if normalized in _POST_EVENT_FIELDS or _POST_EVENT_PATTERN.search(normalized):
             suspects.append(
                 {
                     "column": name,
                     "severity": "warning",
-                    "reason": "This field may only be available after a campaign interaction.",
+                    "reason": (
+                        "This field strongly suggests information recorded after an event "
+                        "or interaction."
+                    ),
                     "auto_exclude": True,
                     "agreement_pct": None,
                 }
@@ -186,6 +203,25 @@ def _leakage_suspects(frame: pd.DataFrame, target_column: str) -> list[dict[str,
             )
 
     return suspects[:12]
+
+
+def _numeric_values(series: pd.Series) -> pd.Series:
+    """Parse ordinary numeric text such as currency and percentages for task detection."""
+    cleaned = (
+        series.astype("string")
+        .str.strip()
+        .str.replace(r"^[£$€₹]\s*", "", regex=True)
+        .str.replace(",", "", regex=False)
+        .str.replace("%", "", regex=False)
+    )
+    return pd.to_numeric(cleaned, errors="coerce")
+
+
+def detect_target_leakage(frame: pd.DataFrame, target_column: str) -> list[dict[str, Any]]:
+    """Return evidence-based leakage warnings for a selected target."""
+    if target_column not in frame.columns:
+        raise ValueError("The selected target column is not present in the dataset.")
+    return _leakage_suspects(frame, target_column)
 
 
 def build_automl_assessment(
@@ -387,7 +423,7 @@ def build_automl_assessment(
         item for item in regression_candidates if int(item["score"]) >= 57
     ]
     for candidate in binary_candidates[:5]:
-        candidate_suspects = _leakage_suspects(frame, str(candidate["name"]))
+        candidate_suspects = detect_target_leakage(frame, str(candidate["name"]))
         candidate["leakage_suspects"] = candidate_suspects
         candidate["auto_excluded_columns"] = [
             item["column"]
@@ -458,7 +494,7 @@ def build_automl_assessment(
         "multiclass_classification",
         "regression",
     }:
-        candidate_suspects = _leakage_suspects(frame, str(recommended["name"]))
+        candidate_suspects = detect_target_leakage(frame, str(recommended["name"]))
         recommended["leakage_suspects"] = candidate_suspects
         recommended["auto_excluded_columns"] = [
             item["column"] for item in candidate_suspects if item.get("auto_exclude")
