@@ -97,7 +97,7 @@ def _split_indices(
         )
     elif strategy == "time":
         if not time_column or time_column not in X.columns:
-            raise ValueError("Choose a valid date column for chronological validation.")
+            raise ValueError("Choose a valid date/time column for chronological validation.")
         # X is already normalized: date features are numeric UTC epoch days.
         time_days = pd.to_numeric(X[time_column], errors="coerce")
         if time_days.isna().any():
@@ -588,7 +588,7 @@ def train_models(
 
     champion_name = max(estimators, key=validation_rank)
 
-    # Normalize relative_pct over ALL grouped features BEFORE truncating to top 25.
+    # Normalize relative_pct over all grouped original predictors.
     # Signed direction is meaningful for numeric/boolean linear predictors only.
     # A categorical predictor is represented by multiple one-hot coefficients; their
     # aggregate absolute importance is useful, but their net sum is not one direction.
