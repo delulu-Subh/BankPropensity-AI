@@ -232,8 +232,8 @@ def test_dataset_feature_selector_controls_background_model_predictors(tmp_path)
     assert dataset_page.status_code == 200
     page_text = dataset_page.get_data(as_text=True)
     assert 'name="include_columns_present" value="yes"' in page_text
-    assert re.search(r'name="include_columns"\\s+value="age"', page_text)
-    assert re.search(r'name="include_columns"\\s+value="job"', page_text)
+    assert re.search(r'name="include_columns"\s+value="age"', page_text)
+    assert re.search(r'name="include_columns"\s+value="job"', page_text)
 
     response = client.post(
         f"/datasets/{dataset_id}/train",
