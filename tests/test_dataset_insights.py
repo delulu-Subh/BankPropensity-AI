@@ -102,7 +102,8 @@ def test_date_insights_report_coverage_order_and_repeated_timestamps():
     from bankpropensity.data.profiling import profile_dataset
 
     days = [date(2024, 1, 1) + timedelta(days=index) for index in range(60)]
-    days[10], days[40] = days[40], days[10]
+    rng = np.random.default_rng(33)
+    days = [days[index] for index in rng.permutation(len(days))]
     days.extend(days[:10])
     frame = pd.DataFrame(
         {
@@ -159,7 +160,7 @@ def test_sensitive_and_identifier_statistics_are_suppressed_and_category_labels_
 
     assert by_name["customer_id"]["summary"] is None
     assert by_name["age"]["summary"] is None
-    assert by_name["customer_id"]["semantic_type"] if "semantic_type" in by_name["customer_id"] else True
+    assert by_name["age"]["semantic_type"] == "suppressed"
     assert "private-id-000" not in str(profile)
     assert "private-segment-0" not in str(profile)
 
