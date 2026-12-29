@@ -5,7 +5,11 @@ from __future__ import annotations
 import pytest
 
 from bankpropensity.auth import create_organization, provision_user
-from bankpropensity.model_registry import ModelRegistryError, registry_snapshot, transition_model_registry
+from bankpropensity.model_registry import (
+    ModelRegistryError,
+    registry_snapshot,
+    transition_model_registry,
+)
 from bankpropensity.web import create_app
 
 
@@ -38,16 +42,21 @@ def _seed_successful_model(db, org_id, user_id, run_id, dataset_id, *, target="o
 
     now = utcnow_iso()
     with db.transaction(org_id=org_id, user_id=user_id, immediate=True) as session:
-        session.execute(
-            "INSERT INTO datasets "
-            "(id, organization_id, created_by, filename, extension, object_key, metadata, "
-            "metadata_schema_version, row_count, column_count, size_bytes, sha256, status, created_at) "
-            "VALUES (?, ?, ?, ?, '.csv', ?, '{}', 2, 100, 3, 4096, ?, 'ready', ?)",
-            (
-                dataset_id, org_id, user_id, f"{dataset_id}.csv",
-                f"org/{org_id}/datasets/{dataset_id}.csv", "a" * 64, now,
-            ),
+        existing_dataset = session.fetchone(
+            "SELECT id FROM datasets WHERE organization_id = ? AND id = ?",
+            (org_id, dataset_id),
         )
+        if not existing_dataset:
+            session.execute(
+                "INSERT INTO datasets "
+                "(id, organization_id, created_by, filename, extension, object_key, metadata, "
+                "metadata_schema_version, row_count, column_count, size_bytes, sha256, status, created_at) "
+                "VALUES (?, ?, ?, ?, '.csv', ?, '{}', 2, 100, 3, 4096, ?, 'ready', ?)",
+                (
+                    dataset_id, org_id, user_id, f"{dataset_id}.csv",
+                    f"org/{org_id}/datasets/{dataset_id}.csv", "a" * 64, now,
+                ),
+            )
         session.execute(
             "INSERT INTO model_runs "
             "(id, organization_id, dataset_id, created_by, champion_name, target_column, "
@@ -63,8 +72,8 @@ def _seed_successful_model(db, org_id, user_id, run_id, dataset_id, *, target="o
 
 
 def test_registry_requires_approval_and_supports_promotion_and_rollback(tmp_path):
-    app, org, user = _app(tmp_path)
-    db = app.extensions["db"]
+    application, org, user = _app(tmp_path)
+    db = application.extensions["db"]
     run_a = "a" * 32
     run_b = "b" * 32
     dataset_id = "c" * 32
@@ -158,7 +167,7 @@ def test_registry_is_tenant_scoped_and_events_are_append_only(tmp_path):
     app, org_a, user_a = _app(tmp_path)
     db = app.extensions["db"]
     org_b = create_organization(db, name="Other Registry Org", slug="other-registry-org")
-    user_b = provision_user(
+    _user_b = provision_user(
         db,
         organization_id=org_b["id"],
         email="other-owner@example.test",
@@ -189,3 +198,42 @@ def test_registry_is_tenant_scoped_and_events_are_append_only(tmp_path):
                 "UPDATE model_registry_events SET note = ? WHERE organization_id = ? AND id = ?",
                 ("tampered audit note", org_a["id"], event_id),
             )
+
+
+def test_registry_endpoint_is_readable_but_lifecycle_is_admin_only(tmp_path):
+    application, org, owner = _app(tmp_path)
+    db = application.extensions["db"]
+    run_id = "f" * 32
+    _seed_successful_model(db, org["id"], owner["id"], run_id, "9" * 32)
+
+    owner_client = application.test_client()
+    response = owner_client.get(f"/models/{run_id}/registry")
+    # Authentication is required; the route is still tenant-scoped.
+    assert response.status_code == 302
+
+    analyst = provision_user(
+        db,
+        organization_id=org["id"],
+        email="registry-analyst@example.test",
+        password="RegistryAnalyst!12345",
+        display_name="Registry Analyst",
+        role="analyst",
+    )
+    analyst_client = application.test_client()
+    from tests.test_web_routes import _login as login_web_route
+
+    login_web_route(
+        analyst_client,
+        email="registry-analyst@example.test",
+        password="RegistryAnalyst!12345",
+    )
+    readable = analyst_client.get(f"/models/{run_id}/registry")
+    assert readable.status_code == 200
+    assert readable.get_json() == {"entry": None, "versions": [], "events": []}
+
+    forbidden = analyst_client.post(
+        f"/models/{run_id}/registry",
+        data={"action": "register", "note": "Analyst must not approve models"},
+    )
+    assert forbidden.status_code == 403
+
