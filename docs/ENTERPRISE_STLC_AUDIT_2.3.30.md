@@ -3,9 +3,11 @@
 Reviewed baseline: public main commit 13df9b9721a0f08641a9baeb92cc1d1831ceb94d (v2.3.29).
 Review branch: qa/enterprise-stlc-2.3.30.
 
-Latest verified CI: run [52523872528](https://github.com/delulu-Subh/BankPropensity-AI/actions/runs/52523872528), commit `7fe20e6cdc2be9b0a2bd2d56685bab56d375bb9b` — 7/7 jobs passed; Python 3.10/3.11/3.12 each 334 passed, 1 skipped; PostgreSQL integration, Chromium/Firefox/WebKit, dependency guard/audit, and Docker build passed.Stack: Python 3.10–3.12, Flask/Jinja, HTML/CSS/JavaScript, Pandas, NumPy, SciPy, scikit-learn, Joblib, SQLite/PostgreSQL, Redis/Valkey, ReportLab, openpyxl, Gunicorn, Docker/Compose, GitHub Actions, pytest, Ruff and Playwright (Chromium/Firefox/WebKit).
+Latest verified CI: run [52526736579](https://github.com/delulu-Subh/BankPropensity-AI/actions/runs/52526736579), commit `7ca15bee76976263449102a0f0150f885b49ca88` — 7/7 jobs passed; Python 3.10/3.11/3.12 each 339 passed, 1 skipped; PostgreSQL integration, Chromium/Firefox/WebKit, dependency guard/audit, and Docker build passed.
 
-**Audit decision: NOT APPROVED for production release.** The latest review-branch CI is green (7/7 jobs on `7fe20e6`, 334 passed and 1 skipped on each Python version), but durable production infrastructure and proven off-site recovery remain open P1 blockers.
+Stack: Python 3.10–3.12, Flask/Jinja, HTML/CSS/JavaScript, Pandas, NumPy, SciPy, scikit-learn, Joblib, SQLite/PostgreSQL, Redis/Valkey, ReportLab, openpyxl, Gunicorn, Docker/Compose, GitHub Actions, pytest, Ruff and Playwright (Chromium/Firefox/WebKit).
+
+**Audit decision: NOT APPROVED for production release.** The latest review-branch CI is green (7/7 jobs on `7ca15be`, 339 passed and 1 skipped on each Python version), but durable production infrastructure and proven off-site recovery remain open P1 blockers.
 
 This is a source-code, CI-configuration and deployment-specification audit. It is not a third-party penetration test, live DAST scan, production backup restore or measured capacity test. Findings distinguish observed defects from limitations and unexecuted scenarios.
 
@@ -15,7 +17,7 @@ This is a source-code, CI-configuration and deployment-specification audit. It i
 |---|---:|---|
 | P0 — Catastrophic confirmed exploit | 0 | No P0 was proven by this source review. |
 | P1 — Critical release blocker | 5 | Three code/deployment defects are corrected on this branch; durable production storage and proven off-site recovery remain open. |
-| P2 — Major | 6 | OpenAPI contract coverage is now implemented; five other major control/validation areas remain open. |
+| P2 — Major | 7 | One upload-idempotency defect is fixed on this branch; six other major control/validation areas remain open. |
 
 ### P1 findings
 
@@ -26,6 +28,12 @@ This is a source-code, CI-configuration and deployment-specification audit. It i
 | OPS-001 | Render Free uses SQLite and an ephemeral filesystem with guest access and in-memory rate limiting. It is a demonstration environment, not durable production hosting. | render.yaml; deploy/render_free_demo.sh; README.md; Render service configuration | Open. Do not process real customer data or approve production release on this service. |
 | OPS-002 | No completed encrypted off-site backup, isolated restore drill, RPO/RTO evidence or object-storage durability contract is available. Local filesystem storage is explicitly single-node. | storage.py; DEPLOYMENT.md; scripts/backup_production.py; scripts/restore_production.py | Tooling and local recovery regression tests exist; production bucket configuration and a real isolated restore remain open. |
 | REC-001 | A restore under an operator UID could publish private 0700/0600 artifacts unreadable by the Docker runtime UID 10001. | backup.py; Dockerfile; scripts/restore_production.py | Fixed on this branch: restore chowns the staged tree to configurable runtime UID/GID (default 10001:10001), preserves private modes and aborts before DB restore if ownership cannot be assigned. |
+
+### P2 finding fixed on the review branch
+
+| ID | Finding | Evidence | Status |
+|---|---|---|---|
+| DATA-001 | Dataset upload accepted repeated submissions as new datasets because every POST generated a fresh ID. A double-click/retry could create duplicate dataset records, audit entries and automatic analysis work. | web.py upload route; datasets migration; upload form; regression tests | Fixed: upload form carries a 128-bit request token; a SHA-256 fingerprint binds it to filename, sheet selection and exact bytes; a partial unique index scopes the token to organization/user; identical replay resolves to the original dataset, conflicting payloads return 409, and concurrent losing attempts remove only their own artifacts. |
 
 ## Phase 1 — Functional flows and edge-case matrix
 
@@ -41,7 +49,7 @@ The application also supports target-free clustering/anomaly analysis and foreca
 | F-02 | Logout/revocation | Logout clears cookie and increments session version | DB failure must not claim logout succeeded | Two concurrent logout requests; replay prior cookie; audit write failure after revocation |
 | F-03 | Authorization/RBAC | Owner/admin/analyst/viewer use allowed actions | Direct POST/API attempt by insufficient role | Every route by role, not just hidden UI controls; role change during active session |
 | F-04 | Tenant isolation | User reads resources inside active organization | Replay another tenant's dataset/model/job/export ID | Route, query, form and JSON IDs; encoded traversal and SQL metacharacters |
-| F-05 | CSV upload | Valid UTF-8 CSV with valid header and rows | Missing file, unsupported extension, invalid UTF-8, ragged rows | 0-byte, header-only, 50,000/50,001 rows, 200/201 columns, 4,096/4,097 chars, duplicate trimmed headers |
+| F-05 | CSV upload | Valid UTF-8 CSV with valid header and rows; same request-token replay resolves to the original dataset | Missing file, unsupported extension, invalid UTF-8, ragged rows; reuse token with different payload returns 409 | 0-byte, header-only, 50,000/50,001 rows, 200/201 columns, 4,096/4,097 chars, duplicate trimmed headers; double-click/concurrent retry yields one dataset and one upload audit event |
 | F-06 | XLSX upload | Valid workbook and selected sheet | Corrupt ZIP, invalid workbook, absent sheet | ZIP bomb ratio, 10,000/10,001 entries, expanded bytes around 128 MiB, macros/external links, formulas, hidden sheets |
 | F-07 | Dataset profiling | Numeric, categorical, boolean, date and text fields | Unsupported or malformed structure | All-null, one-row, constant columns, high cardinality, duplicate rows, leading-zero identifiers, locale-specific numbers |
 | F-08 | Automatic analysis planner | Supported classification/regression/forecast/unsupervised jobs queued | Ambiguous target/date/measure requires review | No target, multiple targets, one-class outcome, rare class, missing values, double-submit, partial job enqueue |
@@ -69,6 +77,8 @@ These are real pytest tests, not pseudocode:
 | CSRF enforcement and token rotation | test_csrf_is_required_for_login_and_mutations_and_rotates_after_login | Same |
 | Hostile CSV ingestion | test_csv_parser_rejects_ragged_duplicate_empty_and_oversized_cells | Same |
 | Idempotency replay/conflict and malicious prediction JSON | test_idempotency_and_prediction_contract_reject_replay_conflict_and_malicious_json | Same |
+| Dataset-upload replay with changed-content rejection | test_dataset_upload_replay_is_idempotent_and_payload_conflict_is_rejected | Same |
+| Concurrent dataset-upload double-submit | test_concurrent_dataset_upload_retries_create_one_dataset | Same |
 
 Run from repository root:
 
@@ -77,7 +87,7 @@ Run from repository root:
     python -m pytest -q tests/test_deployment_contracts.py tests/test_backup_recovery.py tests/test_adversarial_release.py
     python -m ruff check src tests scripts
 
-The deployment-contract suite rejects missing/mismatched secrets, heartbeat path drift, identical PostgreSQL DSNs, the same PostgreSQL login under different DSNs, missing role identities and non-shared artifact volumes. Adversarial tests also verify Tenant B cannot access Tenant A model, job, API or export IDs; race identical/conflicting idempotency submissions and concurrent worker claims; and roll back job/outbox/idempotency rows when audit persistence fails.
+The deployment-contract suite rejects missing/mismatched secrets, heartbeat path drift, identical PostgreSQL DSNs, the same PostgreSQL login under different DSNs, missing role identities and non-shared artifact volumes. Adversarial tests also verify Tenant B cannot access Tenant A model, job, API or export IDs; race identical/conflicting job idempotency submissions and concurrent worker claims; and roll back job/outbox/idempotency rows when audit persistence fails. Upload tests verify same-token replay, conflicting bytes, concurrent double-submit and single dataset/audit creation.
 
 ## Phase 2 — OWASP Top 10 security audit
 
@@ -90,7 +100,7 @@ The deployment-contract suite rejects missing/mismatched secrets, heartbeat path
 | A05 Security Misconfiguration | Security headers, secure cookies, HSTS, trusted-proxy hop configuration and production fail-closed startup exist. | Resolve Compose config; remove required keys; substitute heartbeat path; set wrong proxy count; boot with weak roles. | P1 DEP-001/002 fixed in branch; CI contract added. |
 | A06 Vulnerable Components | CI audits the resolved production dependency tree and ignores only CVE-2026-137940 while the configured index has no patched compatible Pillow wheel. A tested AST guard fails closed if upload formats or application Pillow usage changes. | Keep the temporary exception narrow; inspect every dependency refresh; verify the guard catches direct/aliased/wildcard/dynamic imports; remove the ignore when upstream ships a patched release. | P2 remains open: Pillow 13.0.0 is not patched. The guard is a reachability tripwire, not remediation or a security sandbox. |
 | A07 Identification & Authentication | Password minimum 12; login limits 10/min and 40/hour; production cookie is secure; login rotates session/CSRF token; session version checked per request. | Brute force by account/IP; unknown-user timing; fixation; old session replay after password change/logout; cookie flags; malformed next URL. | No JWT used; JWT-specific flaws do not apply. P2: enterprise SSO/MFA and recovery flows are not in scope. |
-| A08 Software & Data Integrity | Model files are integrity-checked before joblib deserialization; job and outbox share a transaction; migrations use checksums. | Tamper model bytes/manifest/tenant ID; replay upload/job; alter applied migration; fail between artifact publish and DB commit. | P2: systematic crash-injection coverage remains open. |
+| A08 Software & Data Integrity | Model files are integrity-checked before joblib deserialization; job/outbox share a transaction; migrations use checksums; dataset upload requests are fingerprinted and protected by a per-tenant/user unique key. | Tamper model bytes/manifest/tenant ID; replay upload/job; submit same upload token with a different payload; alter applied migration; fail between artifact publish and DB commit. | Upload replay/conflict/concurrent-submit regression tests pass. P2: uncertain-commit reconciliation and systematic crash-injection coverage remain open. |
 | A09 Logging & Monitoring | Request IDs, structured logs, audit events, metrics and recursive secret redaction exist. | Inject fake secrets in nested values and tracebacks; verify no password, token, DSN or customer row is logged. Test alert delivery and audit retention. | P2: SIEM retention, alert routing and incident drills not evidenced. |
 | A10 SSRF | No user-supplied URL-fetching workflow or outbound webhook/API integration was found in reviewed routes. | Add tests for import URL fields, report image fetches and future webhooks; enforce egress policy if introduced. | No current SSRF entry point identified; re-audit if outbound fetch is added. |
 
@@ -248,6 +258,6 @@ The Compose checker verifies same signing/encryption secrets, distinct web/worke
 - [ ] Extend the authenticated k6 read baseline to upload → profile → job status → scoring/export after a safe cleanup strategy is defined.
 - [ ] Establish ML model registry/lineage/drift governance before regulated decisioning use.
 
-**Additional code-level hardening on this branch:** restore validates symlinked parents, assigns the artifact tree to the container runtime UID/GID and keeps restrictive file modes; tenant-facing job errors no longer expose internal filesystem paths; API v1 errors use a consistent request-ID envelope; OpenAPI 3.1 documents all three implemented read endpoints; PostgreSQL pool exhaustion/transport failures return sanitized 503 responses with Retry-After; pool sizes are capped; SQLite rollback regressions cover enqueue and user-provisioning audit failures; and PostgreSQL tests exercise all nine tenant RLS tables, web/worker tenant-scoped reads and cross-tenant UPDATE/DELETE isolation; browser E2E verifies four responsive widths, skip-link focus order and file-input label association; and the Pillow exception guard checks the CSV/XLSX allowlist plus direct, aliased and dynamic Pillow imports while allowing existing non-image lazy imports. These controls are source/CI tested, not a live penetration test or measured production failure drill.
+**Additional code-level hardening on this branch:** upload retries are idempotent via fingerprinted request tokens and a per-user/org unique index; concurrent duplicate attempts reconcile to one dataset and remove the losing staged artifact; restore validates symlinked parents, assigns the artifact tree to the container runtime UID/GID and keeps restrictive file modes; tenant-facing job errors no longer expose internal filesystem paths; API v1 errors use a consistent request-ID envelope; OpenAPI 3.1 documents all three implemented read endpoints; PostgreSQL pool exhaustion/transport failures return sanitized 503 responses with Retry-After; pool sizes are capped; SQLite rollback regressions cover enqueue and user-provisioning audit failures; PostgreSQL tests exercise all nine tenant RLS tables, web/worker tenant-scoped reads and cross-tenant UPDATE/DELETE isolation; browser E2E verifies four responsive widths, skip-link focus order and file-input label association; and the Pillow exception guard checks the CSV/XLSX allowlist plus direct, aliased and dynamic Pillow imports while allowing existing non-image lazy imports. These controls are source/CI tested, not a live penetration test or measured production failure drill.
 
-**Final assessment:** the codebase has a stronger baseline in authentication, tenant-scoped access, bounded ingestion, model artifact integrity, job idempotency, PostgreSQL role separation and bounded dependency-failure handling. Production persistence and off-site disaster recovery remain unproven, while measured load/chaos and broader frontend tests are still outstanding. This report does not certify the application as penetration-tested or enterprise-compliant.
+**Final assessment:** the codebase has a stronger baseline in authentication, tenant-scoped access, bounded ingestion, model artifact integrity, job and dataset-upload idempotency, PostgreSQL role separation and bounded dependency-failure handling. Production persistence and off-site disaster recovery remain unproven, while measured load/chaos and broader frontend tests are still outstanding. This report does not certify the application as penetration-tested or enterprise-compliant.
