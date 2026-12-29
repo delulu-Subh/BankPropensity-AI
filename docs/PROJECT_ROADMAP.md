@@ -64,7 +64,8 @@ Categorical pairwise association is summarized with bias-corrected Cramer's V. B
 ### Phase 3 — Stronger AutoML and execution speed
 
 - [ ] Expand estimator families and add time-budgeted hyperparameter search with early stopping and a reproducible search budget.
-- [x] Compare unweighted and class-weighted binary logistic regression candidates on the same validation partition; the multiclass family also uses balanced class weighting. Resampling strategies and broader calibration analysis remain future work.
+- [x] Compare unweighted and class-weighted binary logistic regression candidates on the same validation partition; the multiclass family also uses balanced class weighting.
+- [x] Add a deterministic random-oversampled Logistic Regression candidate when the training-fit minority share is below 40%. Resampling is confined to the training-fit partition; validation/test distributions remain untouched. SMOTE-like synthetic sampling and broader calibration analysis remain future work.
 - [x] Bound fit-row sampling, encoded feature count, dense-memory estimates, and batch-scoring chunk size; use sparse matrices for supported unsupervised workflows. Broader sparse supervised estimators still need work.
 - [x] Add a fixed-seed ML estimator benchmark across public scikit-learn and synthetic imbalanced datasets, recording per-trial held-out metrics, runtime, fingerprints and software versions. Profiling, scoring, report and concurrent-worker throughput benchmarks remain future work.
 - [ ] Add job cancellation, queue back-pressure, retry visibility, and resource-aware worker limits where missing.

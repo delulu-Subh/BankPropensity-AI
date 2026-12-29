@@ -1,8 +1,8 @@
-# Model Methodology — BankPropensity AI 2.3.33
+# Model Methodology — BankPropensity AI 2.3.35
 
 ## Scope and prediction contract
 
-The application analyses structured CSV and XLSX tables across domains. It supports three supervised problem types—binary classification, multiclass classification, and regression—and two target-free row-analysis workflows—clustering and anomaly detection—plus univariate time-series forecasting.
+The application analyses structured CSV, TSV, XLSX, flat JSON, JSONL/NDJSON and optional PyArrow Parquet tables across domains. It supports three supervised problem types—binary classification, multiclass classification, and regression—and two target-free row-analysis workflows—clustering and anomaly detection—plus univariate time-series forecasting.
 
 The software does not infer causal effects. A model estimates patterns present in the supplied data under its selected validation design. Historical propensity is not incremental uplift, an anomaly score is not a verified incident, a cluster is not a ground-truth segment, and a forecast interval is not a guarantee.
 
@@ -59,7 +59,7 @@ qquad
 
 The implementation uses numerically stable sigmoid/loss calculations. Its analytical gradient is checked by finite differences in the test suite.
 
-The default champion criterion is validation ROC-AUC, with average precision as a tie-break. The balanced logistic candidate and the random-oversampled logistic candidate are compared with unweighted candidates on the same validation split; neither is automatically preferred. Random oversampling is applied only to the bounded training-fit partition after the split. Validation and test class proportions are never resampled. Both class weighting and oversampling alter the training objective/distribution and may worsen probability calibration, so threshold and probability diagnostics remain separately reported. Class weighting changes the fitted objective and may improve minority-class recall while worsening probability calibration, so threshold and probability diagnostics remain separately reported. The binary decision threshold is selected on validation predictions using either F1 or an operator-specified expected-error-cost objective. False-positive and false-negative costs are relative assumptions, not observed monetary loss. Final metrics are calculated on the held-out test data.
+The default champion criterion is validation ROC-AUC, with average precision as a tie-break. The balanced logistic candidate and the random-oversampled logistic candidate are compared with unweighted candidates on the same validation split; neither is automatically preferred. Random oversampling is applied only to the bounded training-fit partition after the split. Validation and test class proportions are never resampled. Both class weighting and oversampling can alter probability calibration, so threshold and probability diagnostics are reported separately. The binary decision threshold is selected on validation predictions using either F1 or an operator-specified expected-error-cost objective. False-positive and false-negative costs are relative assumptions, not observed monetary loss. Final metrics are calculated on the held-out test data.
 
 ## Multiclass classification
 
