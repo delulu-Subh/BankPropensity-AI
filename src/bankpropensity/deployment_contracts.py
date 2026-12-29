@@ -79,7 +79,9 @@ def _postgres_login_identity(dsn: str, service_name: str) -> str:
     username = query_user_values[0] if query_user_values else parsed.username
     if not username:
         _fail(f"Compose service '{service_name}' DSN must specify a PostgreSQL login role.")
-    return unquote(username)
+    # parse_qsl already percent-decodes query values. Authority usernames still
+    # need one decode from urlsplit, but decoding query values again changes roles.
+    return username if query_user_values else unquote(username)
 
 
 def validate_compose_contract(config: dict[str, Any]) -> None:
