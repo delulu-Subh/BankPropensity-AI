@@ -465,10 +465,11 @@ def test_date_parser_treats_bare_month_labels_as_non_dates():
 def test_training_keeps_bank_campaign_month_as_categorical():
     frame = make_frame(420)
     frame["day"] = np.resize(np.arange(1, 32), len(frame))
-    frame["month"] = np.resize(
-        ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"],
-        len(frame),
-    )
+    month_labels = [
+        "jan", "feb", "mar", "apr", "may", "jun",
+        "jul", "aug", "sep", "oct", "nov", "dec",
+    ]
+    frame["month"] = np.resize(month_labels, len(frame))
 
     bundle = train_models(
         frame,
