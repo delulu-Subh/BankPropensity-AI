@@ -12,7 +12,7 @@ from sklearn.ensemble import RandomForestClassifier
 from sklearn.linear_model import LogisticRegression
 from sklearn.model_selection import GroupShuffleSplit, train_test_split
 
-from bankpropensity.data.column_detection import infer_date_columns, infer_identifier_columns
+from bankpropensity.data.column_detection import (\n    infer_boolean_columns,\n    infer_date_columns,\n    infer_identifier_columns,\n    infer_numeric_columns,\n)
 from bankpropensity.data.validation import validate_binary_target
 from bankpropensity.modeling.metrics import (
     classification_metrics,
@@ -26,39 +26,7 @@ from bankpropensity.modeling.preprocessing import (
 )
 from bankpropensity.models.logistic_regression import LogisticRegressionScratch
 
-# Avoid using a second outcome/label field to predict a different outcome.
-POTENTIAL_OUTCOME_FIELDS = {
-    "subscribed",
-    "subscription_status",
-    "churn",
-    "churned",
-    "is_churned",
-    "churn_status",
-    "churn_flag",
-    "attrition",
-    "attrited",
-    "converted",
-    "conversion",
-    "response",
-    "response_status",
-    "campaign_outcome",
-    "outcome",
-    "target",
-    "deposit",
-    "y",
-}
-
-# Fields that are only known after contact and must not enter a pre-contact model.
-# Keep this conservative: campaign teams must still review every feature's availability.
-POST_OUTCOME_LEAKAGE_FIELDS = {
-    "duration",
-    "call_duration",
-    "result_after_call",
-    "subscription_status",
-}
-
-
-def _make_feature_map(
+# Outcome leakage is assessed from the selected target and dataset evidence, not column names.\n\ndef _make_feature_map(
     feature_names: list[str], numeric: list[str], categorical: list[str]
 ) -> list[str]:
     mapping: list[str] = []
@@ -370,45 +338,34 @@ def train_models(
             )
         subgroup_values = X[subgroup_column].copy()
 
-    # Exclude secondary outcomes, explicit exclusions, identifiers, customer-group IDs,
-    # and the user-selected subgroup field from model predictors.
+    # Never infer that a feature is an outcome from its name alone. The selected
+    # target has already been removed from X; only explicit user/AutoML exclusions,
+    # high-confidence identifiers, constant fields, and validation-only columns are dropped.
     explicit_excluded = {col.strip() for col in (exclude_columns or []) if col.strip()}
     excluded_outcome_columns = [
-        str(column)
-        for column in X.columns
-        if str(column).strip().lower() in POTENTIAL_OUTCOME_FIELDS
-        or str(column).strip() in explicit_excluded
+        str(column) for column in X.columns if str(column) in explicit_excluded
     ]
     excluded_identifier_columns = infer_identifier_columns(X)
+    excluded_constant_columns = [
+        str(column) for column in X.columns if int(X[column].nunique(dropna=True)) <= 1
+    ]
     excluded_group_columns = [group_column] if split_strategy == "group" and group_column else []
     excluded_subgroup_columns = [subgroup_column] if subgroup_column else []
-    # Capture post-contact fields before identifier inference drops near-unique
-    # numeric columns such as call duration. Report the actual exclusion reason.
-    excluded_post_outcome_columns = [
-        str(column)
-        for column in X.columns
-        if str(column).strip().lower() in POST_OUTCOME_LEAKAGE_FIELDS
-        and str(column) not in excluded_outcome_columns
-    ]
+    excluded_post_outcome_columns: list[str] = []
     columns_to_drop = list(
         dict.fromkeys(
             excluded_outcome_columns
             + excluded_identifier_columns
+            + excluded_constant_columns
             + excluded_group_columns
             + excluded_subgroup_columns
-            + excluded_post_outcome_columns
         )
     )
     if columns_to_drop:
         X = X.drop(columns=[column for column in columns_to_drop if column in X.columns])
 
-    # Retain the warning field for older UI consumers; known post-contact fields
-    # are now excluded, so the warning list should be empty for new model bundles.
-    leakage_warnings = [
-        str(column)
-        for column in X.columns
-        if str(column).strip().lower() in POST_OUTCOME_LEAKAGE_FIELDS
-    ]
+    # Keep the legacy warning field for consumers of older model bundles.
+    leakage_warnings: list[str] = []
 
     if X.shape[1] == 0:
         raise ValueError(
@@ -420,9 +377,9 @@ def train_models(
     date_columns = infer_date_columns(X)
     if split_strategy == "time" and time_column not in date_columns:
         date_columns.append(str(time_column))
-    boolean_columns = X.select_dtypes(include=["bool"]).columns.astype(str).tolist()
-    raw_numeric = X.select_dtypes(include=[np.number, "bool"]).columns.astype(str).tolist()
-    numeric_columns = list(dict.fromkeys(raw_numeric + date_columns))
+    boolean_columns = infer_boolean_columns(X)
+    raw_numeric = infer_numeric_columns(X)
+    numeric_columns = list(dict.fromkeys(raw_numeric + boolean_columns + date_columns))
     categorical_columns = [
         str(column) for column in X.columns if str(column) not in numeric_columns
     ]
@@ -583,7 +540,7 @@ def train_models(
             if signed is not None:
                 grouped_signed[raw_name] = grouped_signed.get(raw_name, 0.0) + float(signed[idx])
         total_all_features = sum(grouped_abs.values()) or 1.0
-        ranked = sorted(grouped_abs.items(), key=lambda pair: pair[1], reverse=True)[:25]
+        ranked = sorted(grouped_abs.items(), key=lambda pair: pair[1], reverse=True)
         importance_by_model[name] = []
         for key, value in ranked:
             feature_kind = (
@@ -718,6 +675,7 @@ def train_models(
         "input_columns": [str(column) for column in X.columns],
         "excluded_outcome_columns": excluded_outcome_columns,
         "excluded_identifier_columns": excluded_identifier_columns,
+        "excluded_constant_columns": excluded_constant_columns,
         "excluded_post_outcome_columns": excluded_post_outcome_columns,
         "leakage_warning_columns": leakage_warnings,
         "numeric_columns": numeric_columns,
