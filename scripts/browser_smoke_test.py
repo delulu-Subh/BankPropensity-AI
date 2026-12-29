@@ -198,7 +198,10 @@ def _simulate_lost_upload_response(page, base_url: str, csv_data: bytes) -> None
               };
             }"""
         )
-        if not submit_state["disabledAfterFirstClick"] or not submit_state["disabledAfterSecondClick"]:
+        if (
+            not submit_state["disabledAfterFirstClick"]
+            or not submit_state["disabledAfterSecondClick"]
+        ):
             raise AssertionError(
                 f"The upload button was not locked synchronously: {submit_state}."
             )
