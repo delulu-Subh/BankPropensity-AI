@@ -430,3 +430,25 @@ def test_restore_fails_closed_when_runtime_ownership_cannot_be_assigned(tmp_path
     assert not database_restore_called
     assert not target.exists()
     assert not list(tmp_path.glob(".restore-target.restore-*"))
+
+
+
+def test_runtime_ownership_rejects_symlinked_restore_root(tmp_path):
+    import os
+
+    from bankpropensity.backup import _apply_runtime_ownership
+
+    if os.name != "posix":
+        pytest.skip("Symlink ownership validation is exercised on POSIX CI.")
+
+    actual = tmp_path / "actual"
+    actual.mkdir()
+    protected = actual / "protected.txt"
+    protected.write_text("leave unchanged", encoding="utf-8")
+    alias = tmp_path / "restore-root"
+    alias.symlink_to(actual, target_is_directory=True)
+
+    with pytest.raises(BackupError, match="regular directory"):
+        _apply_runtime_ownership(alias, 10001, 10001)
+
+    assert protected.read_text(encoding="utf-8") == "leave unchanged"
