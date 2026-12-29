@@ -105,8 +105,9 @@ def test_50k_bank_marketing_shape_trains_and_scores_with_month_as_category() -> 
     assert "month" not in bundle["date_columns"]
     assert "month" in bundle["categorical_columns"]
     assert "day" in bundle["numeric_columns"]
-    assert "duration" not in bundle["input_columns"]
-    assert "duration" in bundle["excluded_post_outcome_columns"]
+    # Generic duration fields are context-dependent, not excluded by name alone.
+    assert "duration" in bundle["input_columns"]
+    assert "duration" not in bundle["excluded_post_outcome_columns"]
     assert bundle["training_sample"]["sampled"] is True
     assert bundle["training_sample"]["fit_rows"] == 1_500
     assert bundle["champion_test_metrics"]["roc_auc"] is not None
