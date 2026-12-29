@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
-import calendar
 import re
 
 import numpy as np
 import pandas as pd
 
-_MONTH_CATEGORY_LABELS = frozenset(
-    label.casefold()
-    for label in (*calendar.month_name, *calendar.month_abbr, "sept")
-    if label
+from bankpropensity.data.dates import parse_datetime_value
+
+_MONTH_NAME_LABELS = frozenset(
+    {
+        "jan", "january", "feb", "february", "mar", "march", "apr", "april",
+        "may", "jun", "june", "jul", "july", "aug", "august", "sep", "sept",
+        "september", "oct", "october", "nov", "november", "dec", "december",
+    }
 )
 
 _IDENTIFIER_NAME_PATTERN = re.compile(
@@ -22,38 +25,53 @@ _IDENTIFIER_NAME_PATTERN = re.compile(
 )
 
 
+def _is_month_label_column(values: pd.Series, column_name: str) -> bool:
+    """Keep month names and month numbers categorical instead of parsing them as dates."""
+    if pd.api.types.is_numeric_dtype(values.dtype):
+        return False
+
+    labels = values.astype("string").str.strip().str.casefold().str.rstrip(".").dropna()
+    if labels.empty or labels.nunique() > 12:
+        return False
+    if set(labels.unique()).issubset(_MONTH_NAME_LABELS):
+        return True
+
+    name_is_month = bool(
+        re.search(r"(?:^|[_\\W])month(?:$|[_\\W])", str(column_name), re.IGNORECASE)
+    )
+    return name_is_month and bool(labels.str.fullmatch(r"(?:0?[1-9]|1[0-2])").all())
+
+
 def is_date_like(series: pd.Series, column_name: str) -> bool:
-    """Identify date columns without treating arbitrary numeric measures as dates."""
+    """Identify real date columns without Pandas nanosecond timestamp parsing."""
     if pd.api.types.is_datetime64_any_dtype(series.dtype):
         return True
 
     name_suggests_date = bool(
         re.search(
-            r"(?:^|[_\W])(?:date|datetime|timestamp|created_at|updated_at|"
-            r"signup_date|registration_date|joined_date|birth_date)(?:$|[_\W])",
+            r"(?:^|[_\\W])(?:date|datetime|timestamp|created_at|updated_at|"
+            r"signup_date|registration_date|joined_date|birth_date)(?:$|[_\\W])",
             str(column_name),
             re.IGNORECASE,
         )
     )
-    if pd.api.types.is_numeric_dtype(series.dtype):
-        return name_suggests_date
-
     values = series.dropna()
-    if values.empty or values.nunique(dropna=True) < 3:
+    if values.empty:
         return name_suggests_date
+    if _is_month_label_column(values, column_name):
+        return False
+    if name_suggests_date:
+        return True
+    if pd.api.types.is_numeric_dtype(series.dtype) or values.nunique(dropna=True) < 3:
+        return False
 
     sample = values.astype(str).str.strip().head(256)
-    normalized_sample = sample.astype("string").str.rstrip(".").str.casefold()
-    month_label_ratio = float(normalized_sample.isin(_MONTH_CATEGORY_LABELS).mean())
-    # Bare month names are calendar categories, not timestamps. Pandas versions
-    # that parse them as year 1 can otherwise overflow the datetime64[ns] path.
-    if month_label_ratio >= 0.90:
-        return name_suggests_date
-
-    parsed = pd.to_datetime(sample, format="mixed", errors="coerce", utc=True)
-    parse_ratio = float(parsed.notna().mean()) if len(parsed) else 0.0
-    return name_suggests_date or parse_ratio >= 0.90
-
+    parse_ratio = (
+        float(sample.map(lambda value: parse_datetime_value(value) is not None).mean())
+        if len(sample)
+        else 0.0
+    )
+    return parse_ratio >= 0.90
 
 def infer_date_columns(frame: pd.DataFrame) -> list[str]:
     """Return date-like source fields in their original order."""
