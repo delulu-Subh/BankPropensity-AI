@@ -27,7 +27,7 @@ def _assert_responsive_layout(page, phase: str) -> None:
 
 def _simulate_lost_upload_response(page, base_url: str) -> None:
     """Commit an upload server-side, drop its browser response, then retry the same form."""
-    state: dict[str, int | None] = {"attempts": 0, "upstream_status": None}
+    state: dict[str, object] = {"attempts": 0, "upstream_status": None, "upstream_url": None}
 
     def drop_first_response(route) -> None:
         if route.request.method != "POST":
@@ -39,6 +39,7 @@ def _simulate_lost_upload_response(page, base_url: str) -> None:
             # the original browser fetch simulates a lost response after the DB commit.
             response = route.fetch()
             state["upstream_status"] = response.status
+            state["upstream_url"] = response.url
             route.abort("internetdisconnected")
             return
         route.continue_()
@@ -46,6 +47,9 @@ def _simulate_lost_upload_response(page, base_url: str) -> None:
     route_pattern = f"{base_url}/datasets/upload"
     page.route(route_pattern, drop_first_response)
     try:
+        original_token = page.locator('input[name="upload_request_key"]').input_value()
+        if not original_token or len(original_token) != 32:
+            raise AssertionError("Upload request token is missing or malformed before submission.")
         request_result = page.evaluate(
             """async () => {
               const form = document.querySelector("form.upload-panel");
@@ -76,14 +80,20 @@ def _simulate_lost_upload_response(page, base_url: str) -> None:
 
         # A lost response must not force the user to obtain a new idempotency key.
         token = page.locator('input[name="upload_request_key"]').input_value()
-        if not token or len(token) != 32:
-            raise AssertionError("Upload request token is missing or malformed after response loss.")
+        if token != original_token:
+            raise AssertionError("The upload request token changed after the lost response.")
         page.get_by_role("button", name=re.compile("Upload and profile")).click()
         if state["attempts"] != 2:
             raise AssertionError(f"Expected the browser retry to reuse the intercepted route: {state}.")
         page.wait_for_url(re.compile(r"/datasets/[a-f0-9]{32}$"), timeout=15_000)
         if page.locator("body").inner_text().count("browser-smoke.csv") < 1:
             raise AssertionError("The idempotent retry did not reach the saved dataset page.")
+        first_committed_url = str(state["upstream_url"] or "").rstrip("/")
+        if first_committed_url and page.url.rstrip("/") != first_committed_url:
+            raise AssertionError(
+                "Retry created or opened a different dataset instead of replaying the first commit: "
+                f"first={first_committed_url}, retry={page.url}"
+            )
     finally:
         page.unroute(route_pattern, drop_first_response)
 
