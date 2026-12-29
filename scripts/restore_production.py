@@ -24,6 +24,18 @@ def main() -> int:
         required=True,
         help="Exact database name from the target BANKPROPENSITY_ADMIN_DATABASE_URL.",
     )
+    parser.add_argument(
+        "--runtime-uid",
+        type=int,
+        default=10001,
+        help="Application container UID that must own restored artifacts (default: 10001).",
+    )
+    parser.add_argument(
+        "--runtime-gid",
+        type=int,
+        default=10001,
+        help="Application container GID that must own restored artifacts (default: 10001).",
+    )
     args = parser.parse_args()
 
     dsn = os.environ.get("BANKPROPENSITY_ADMIN_DATABASE_URL", "").strip()
@@ -40,6 +52,8 @@ def main() -> int:
             target_instance=args.target_instance,
             confirmed_database=args.confirm_database_name,
             encryption_secret=secret,
+            runtime_uid=args.runtime_uid,
+            runtime_gid=args.runtime_gid,
         )
     except BackupError as exc:
         print(f"Restore failed: {exc}", file=sys.stderr)
