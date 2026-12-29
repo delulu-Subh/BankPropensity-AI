@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+import re
 from io import BytesIO
 from math import isfinite
 from typing import Any
@@ -104,7 +105,9 @@ def _aggregate_history(
 
     if aggregated.empty:
         raise ValueError("No time periods remain after date aggregation.")
-    missing_periods = int(aggregated.isna().sum())
+    missing_mask = aggregated.isna().to_numpy()
+    missing_positions = np.flatnonzero(missing_mask).astype(int).tolist()
+    missing_periods = int(len(missing_positions))
     if missing_periods:
         # Only short interior gaps are interpolated. Long gaps are not silently
         # fabricated, and the final/initial observations are never extrapolated.
@@ -134,6 +137,7 @@ def _aggregate_history(
         "invalid_target_rows": invalid_targets,
         "periods": int(len(aggregated)),
         "imputed_periods": missing_periods,
+        "imputed_period_positions": missing_positions,
     }
     return aggregated.astype(float), diagnostics
 
@@ -505,15 +509,11 @@ def run_time_series_forecast(
             "timestamp": history.index,
             "observed_or_imputed": values,
             "was_interpolated": [
-                bool(index < len(history) and history.iloc[index] is not None)
-                and index in set(np.flatnonzero(history.isna()))
+                index in set(diagnostics["imputed_period_positions"])
                 for index in range(len(history))
             ],
         }
     )
-    # The series was interpolated above, so use its original missing-period count
-    # as a simple auditable history-level diagnostic.
-    history_frame["imputed_periods_in_series"] = int(diagnostics["imputed_periods"])
 
     summary = {
         "selected_method": champion,
