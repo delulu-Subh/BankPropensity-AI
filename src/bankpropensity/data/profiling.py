@@ -942,9 +942,12 @@ def _build_workflow_recommendations(
 
     date_candidates = []
     for name in sorted(date_columns):
+        lowered = str(name).casefold()
+        if any(token in lowered for token in ("birth", "dob", "birthday")):
+            continue
         summary = by_name.get(name, {}).get("date_summary") or {}
         if int(summary.get("unique_dates") or 0) >= 20:
-            date_candidates.append(name)
+            date_candidates.append(str(name))
 
     measure_candidates = []
     for name in numeric_columns:
@@ -952,19 +955,59 @@ def _build_workflow_recommendations(
         lowered = str(name).casefold()
         if (
             str(name) in identifier_columns
+            or bool(by_name.get(str(name), {}).get("sensitive"))
             or any(term in lowered for term in POST_OUTCOME_TERMS)
+            or is_post_call_duration(frame, str(name))
         ):
             continue
         if len(series) >= 20 and int(series.nunique()) >= 10:
             measure_candidates.append(str(name))
 
-    if date_candidates and measure_candidates:
-        forecast_status = "recommended"
-        forecast_reason = (
-            "Candidate date and numeric measure fields are available. Select the "
-            "business measure and aggregation; the forecast worker then verifies "
-            "at least 20 aggregated periods and chronological backtest feasibility."
+    def date_semantic_score(name: str) -> int:
+        lowered = name.casefold()
+        return sum(
+            2
+            for token in (
+                "date", "time", "timestamp", "created", "updated", "transaction",
+                "order", "event", "recorded", "admission", "enrollment", "visit",
+                "attendance", "period", "month",
+            )
+            if token in lowered
         )
+
+    ranked_dates = sorted(
+        ((date_semantic_score(name), name) for name in date_candidates),
+        reverse=True,
+    )
+    ambiguous_date_axis = (
+        len(ranked_dates) > 1 and ranked_dates[0][0] == ranked_dates[1][0]
+    )
+    semantic_measures = [
+        name
+        for name in measure_candidates
+        if by_name.get(name, {}).get("semantic_type") != "generic_numeric"
+    ]
+
+    if date_candidates and measure_candidates:
+        if ambiguous_date_axis:
+            forecast_status = "review"
+            forecast_reason = (
+                "Multiple date fields are equally plausible time axes. Choose the event "
+                "date before a forecast is queued."
+            )
+        elif not semantic_measures or len(measure_candidates) > 5:
+            forecast_status = "review"
+            forecast_reason = (
+                "Numeric fields exist, but a defensible measure/aggregation is not clear "
+                "or more than five measures are eligible. Choose the measure explicitly."
+            )
+        else:
+            forecast_status = "recommended"
+            forecast_reason = (
+                "A defensible date axis and named numeric measure(s) are available. "
+                "The forecast worker verifies at least 20 aggregated periods and "
+                "chronological backtest feasibility."
+            )
     elif date_columns and measure_candidates:
         forecast_status = "review"
         forecast_reason = (
