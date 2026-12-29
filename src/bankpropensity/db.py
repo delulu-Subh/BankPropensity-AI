@@ -479,7 +479,15 @@ class Database:
 
             results.append({"version": version, "status": "applied", "checksum": checksum})
         if not dry_run:
-            self._backfill_legacy_source_ip_hashes()
+            # Migration 0013 performs this one-time privacy backfill through a
+            # narrowly scoped SECURITY DEFINER function under forced RLS. A
+            # managed database owner must not attempt a direct cross-tenant update.
+            managed_postgres = (
+                self.backend == "postgres"
+                and migration_profile == MANAGED_POSTGRES_MIGRATION_PROFILE
+            )
+            if not managed_postgres:
+                self._backfill_legacy_source_ip_hashes()
         return results
 
     def _backfill_legacy_source_ip_hashes(self) -> int:
