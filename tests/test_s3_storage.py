@@ -328,3 +328,12 @@ def test_s3_backup_materialization_rejects_unsafe_remote_keys(tmp_path):
     with pytest.raises(ArtifactIntegrityError, match="unsafe object key"):
         store.materialize_backup_snapshot(snapshot)
     assert not (tmp_path / "escape.bin").exists()
+
+
+def test_s3_backup_snapshot_accepts_empty_artifact_prefix(tmp_path):
+    store = build_store(tmp_path / "empty", FakeS3Client())
+    snapshot = tmp_path / "empty-snapshot"
+
+    assert store.materialize_backup_snapshot(snapshot) == 0
+    assert snapshot.is_dir()
+    assert list(snapshot.iterdir()) == []
