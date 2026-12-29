@@ -127,6 +127,9 @@ def test_unsupervised_dataset_job_runs_and_download_is_tenant_scoped(tmp_path):
     assert result["rows_analyzed"] == len(_analysis_frame())
     assert result["cluster_count"] == 2
     assert result["feature_count"] == 3
+    assert result["cluster_stability"]["method"] == "adjusted_rand_index"
+    assert result["cluster_stability"]["refit_count"] == 3
+    assert 0.0 <= result["cluster_stability"]["mean_score"] <= 1.0
 
     downloaded = client_a.get(f"/exports/{result['export_id']}")
     assert downloaded.status_code == 200
@@ -163,3 +166,29 @@ def test_viewer_cannot_enqueue_unsupervised_analysis(tmp_path):
         "/datasets/00000000000000000000000000000000/unsupervised",
         data={"analysis_method": "kmeans"},
     ).status_code == 403
+
+
+def test_anomaly_summary_compares_isolation_forest_with_robust_numeric_baseline():
+    import numpy as np
+    import pandas as pd
+
+    from bankpropensity.modeling.unsupervised import run_unsupervised_analysis
+
+    rng = np.random.default_rng(93)
+    frame = pd.DataFrame({
+        "amount": rng.normal(100.0, 5.0, 120),
+        "visits": rng.normal(4.0, 1.0, 120),
+        "region": np.where(np.arange(120) % 2, "north", "south"),
+    })
+    frame.loc[[3, 17, 49], "amount"] = [450.0, -300.0, 800.0]
+    summary, workbook = run_unsupervised_analysis(
+        frame, method="isolation_forest", contamination=0.05
+    )
+
+    assert summary["baseline_comparison"]["available"] is True
+    assert summary["baseline_comparison"]["method"] == (
+        "max_absolute_median_mad_robust_z_score"
+    )
+    assert 0.0 <= summary["baseline_comparison"]["top_k_overlap_pct"] <= 100.0
+    assert workbook.startswith(b"PK")
+

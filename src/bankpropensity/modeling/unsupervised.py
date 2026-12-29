@@ -17,7 +17,7 @@ from sklearn.cluster import MiniBatchKMeans
 from sklearn.compose import ColumnTransformer
 from sklearn.ensemble import IsolationForest
 from sklearn.impute import SimpleImputer
-from sklearn.metrics import silhouette_score
+from sklearn.metrics import adjusted_rand_score, silhouette_score
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
@@ -291,6 +291,117 @@ def _silhouette(
         return None
 
 
+
+def _cluster_stability(
+    matrix: sparse.csr_matrix, cluster_count: int
+) -> dict[str, Any]:
+    """Measure label repeatability using adjusted Rand scores across fixed-seed refits."""
+    seeds = (RANDOM_STATE, RANDOM_STATE + 17, RANDOM_STATE + 37)
+    label_runs = []
+    for seed in seeds:
+        estimator = MiniBatchKMeans(
+            n_clusters=cluster_count,
+            random_state=seed,
+            n_init=3,
+            max_iter=80,
+            batch_size=min(1_024, matrix.shape[0]),
+            reassignment_ratio=0.01,
+        )
+        label_runs.append(estimator.fit_predict(matrix))
+    pairwise = [
+        float(adjusted_rand_score(label_runs[left], label_runs[right]))
+        for left in range(len(label_runs))
+        for right in range(left + 1, len(label_runs))
+    ]
+    mean_score = float(np.mean(pairwise))
+    if mean_score < 0.50:
+        interpretation = "low repeatability; assignments are sensitive to initialization"
+    elif mean_score < 0.75:
+        interpretation = "moderate repeatability; review segments before interpretation"
+    else:
+        interpretation = "high repeatability across tested initializations"
+    return {
+        "method": "adjusted_rand_index",
+        "refit_count": len(seeds),
+        "pairwise_scores": [round(score, 4) for score in pairwise],
+        "mean_score": round(mean_score, 4),
+        "minimum_score": round(float(np.min(pairwise)), 4),
+        "interpretation": interpretation,
+        "note": (
+            "Internal initialization-stability diagnostic on a deterministic sample; "
+            "not evidence of temporal stability, population validity or business usefulness."
+        ),
+    }
+
+
+def _robust_numeric_anomaly_baseline(
+    frame: pd.DataFrame,
+    numeric_columns: list[str],
+    isolation_scores: np.ndarray,
+    contamination: float,
+) -> dict[str, Any]:
+    """Compare Isolation Forest ranking with a robust numeric median/MAD baseline."""
+    score_columns = []
+    for column in numeric_columns[:20]:
+        values = pd.to_numeric(frame[column], errors="coerce").replace(
+            [np.inf, -np.inf], np.nan
+        )
+        median = float(values.median()) if values.notna().any() else 0.0
+        deviations = (values - median).abs()
+        mad = float(deviations.median()) if deviations.notna().any() else 0.0
+        scale = 1.4826 * mad
+        if not np.isfinite(scale) or scale <= 1e-12:
+            std = float(values.std(ddof=0)) if values.notna().any() else 0.0
+            scale = std if np.isfinite(std) and std > 1e-12 else 0.0
+        if scale <= 1e-12:
+            continue
+        z_scores = ((values - median).abs() / scale).replace(
+            [np.inf, -np.inf], np.nan
+        ).fillna(0.0)
+        score_columns.append(z_scores.to_numpy(dtype=float))
+    if not score_columns:
+        return {
+            "available": False,
+            "reason": "No numeric features with measurable spread were available for the robust z-score baseline.",
+        }
+    baseline_scores = np.max(np.column_stack(score_columns), axis=1)
+    iso = np.asarray(isolation_scores, dtype=float)
+    valid = np.isfinite(iso) & np.isfinite(baseline_scores)
+    if (
+        int(valid.sum()) < 3
+        or np.unique(iso[valid]).size < 2
+        or np.unique(baseline_scores[valid]).size < 2
+    ):
+        return {
+            "available": False,
+            "reason": "There was insufficient score variation for a rank comparison.",
+        }
+    top_count = max(1, int(np.ceil(float(contamination) * int(valid.sum()))))
+    positions = np.flatnonzero(valid)
+    isolation_top = set(positions[np.argsort(iso[valid])[-top_count:]].tolist())
+    baseline_top = set(positions[np.argsort(baseline_scores[valid])[-top_count:]].tolist())
+    correlation = pd.Series(iso[valid]).corr(
+        pd.Series(baseline_scores[valid]), method="spearman"
+    )
+    return {
+        "available": True,
+        "method": "max_absolute_median_mad_robust_z_score",
+        "numeric_features_compared": len(score_columns),
+        "records_compared": int(valid.sum()),
+        "spearman_rank_correlation": (
+            round(float(correlation), 4) if pd.notna(correlation) else None
+        ),
+        "top_k_overlap_pct": round(
+            100.0 * len(isolation_top & baseline_top) / top_count, 2
+        ),
+        "top_k_count": int(top_count),
+        "note": (
+            "A univariate numeric baseline cannot detect all multivariate or categorical anomalies. "
+            "Agreement is descriptive, not ground truth or a fraud finding."
+        ),
+    }
+
+
 def _safe_excel_value(value: Any) -> Any:
     if value is None:
         return None
@@ -504,6 +615,7 @@ def run_unsupervised_analysis(
         final_silhouette = _silhouette(evaluation_matrix, sample_labels)
         if final_silhouette is None and chosen_k in silhouette_by_k:
             final_silhouette = silhouette_by_k[chosen_k]
+        stability = _cluster_stability(evaluation_matrix, chosen_k)
 
         cluster_column = "bp_cluster_id"
         suffix = 2
@@ -546,6 +658,7 @@ def run_unsupervised_analysis(
                 "silhouette_score": (
                     round(final_silhouette, 4) if final_silhouette is not None else None
                 ),
+                "cluster_stability": stability,
                 "cluster_column": cluster_column,
                 "cluster_sizes": {
                     str(int(key)): int(value) for key, value in counts.items()
@@ -564,6 +677,9 @@ def run_unsupervised_analysis(
         labels = model.fit_predict(matrix)
         _notify(progress_callback, 70)
         anomaly_scores = -np.asarray(model.decision_function(matrix), dtype=float)
+        baseline_comparison = _robust_numeric_anomaly_baseline(
+            frame, numeric_columns, anomaly_scores, float(contamination)
+        )
         anomaly_percentile = (
             pd.Series(anomaly_scores).rank(method="average", pct=True).to_numpy() * 100.0
         )
@@ -600,6 +716,7 @@ def run_unsupervised_analysis(
                 "normal_count": int(len(frame) - anomaly_count),
                 "anomaly_score_median": round(float(np.median(anomaly_scores)), 6),
                 "anomaly_score_p95": round(float(np.quantile(anomaly_scores, 0.95)), 6),
+                "baseline_comparison": baseline_comparison,
                 "anomaly_flag_column": anomaly_column,
                 "anomaly_score_column": score_column,
                 "anomaly_percentile_column": percentile_column,
