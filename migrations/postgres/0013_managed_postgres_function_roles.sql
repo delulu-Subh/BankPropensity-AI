@@ -1,4 +1,4 @@
--- Replace the legacy all-table BYPASSRLS function owner with a NOLOGIN,
+-- Replace the legacy all-table RLS-exempt function owner with a NOLOGIN,
 -- NOBYPASSRLS owner governed by table-specific RLS policies.
 --
 -- This migration is compatible with managed PostgreSQL services that do not grant
@@ -77,7 +77,7 @@ DECLARE
     affected_rows integer;
 BEGIN
     UPDATE public.audit_events
-       SET source_ip_hash = encode(public.digest(source_ip, 'sha256'), 'hex'),
+       SET source_ip_hash = encode(public.digest(convert_to(source_ip::text, 'UTF8'), 'sha256'), 'hex'),
            source_ip = NULL
      WHERE source_ip IS NOT NULL;
     GET DIAGNOSTICS affected_rows = ROW_COUNT;
