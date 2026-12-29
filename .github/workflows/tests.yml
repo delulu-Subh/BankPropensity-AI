@@ -241,7 +241,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -e ".[prod,dev]" playwright
-          python -m playwright install --with-deps chromium
+          python -m playwright install --with-deps chromium firefox webkit
       - name: Start isolated local application
         env:
           BANKPROPENSITY_ENV: development
@@ -261,8 +261,12 @@ jobs:
           done
           cat "$RUNNER_TEMP/gunicorn-e2e.log"
           exit 1
-      - name: Exercise browser upload, profile, and deletion workflow
-        run: python scripts/browser_smoke_test.py http://127.0.0.1:8000
+      - name: Exercise upload, profile and deletion in Chromium, Firefox and WebKit
+        run: |
+          set -euo pipefail
+          for browser in chromium firefox webkit; do
+            python scripts/browser_smoke_test.py http://127.0.0.1:8000 "$browser"
+          done
       - name: Stop local application
         if: always()
         run: |
