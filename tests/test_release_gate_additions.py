@@ -63,10 +63,30 @@ def login(client, email: str):
     assert response.status_code == 302
 
 
-def upload_csv(client, filename: str = "release-gate.csv") -> str:
+def upload_request_key_from_html(html: str) -> str:
+    match = re.search(
+        r'name="upload_request_key"\\s+value="([a-f0-9]{32})"',
+        html,
+    )
+    assert match, "Expected a 128-bit upload request token in the form."
+    return match.group(1)
+
+
+def upload_csv(
+    client,
+    filename: str = "release-gate.csv",
+    *,
+    upload_request_key: str | None = None,
+) -> str:
+    if upload_request_key is None:
+        form_html = client.get("/datasets/upload").get_data(as_text=True)
+        upload_request_key = upload_request_key_from_html(form_html)
     response = client.post(
         "/datasets/upload",
-        data={"file": (io.BytesIO(CSV), filename)},
+        data={
+            "upload_request_key": upload_request_key,
+            "file": (io.BytesIO(CSV), filename),
+        },
         content_type="multipart/form-data",
     )
     assert response.status_code == 302
@@ -183,9 +203,9 @@ def test_csrf_is_required_for_login_and_mutations_and_rotates_after_login(tmp_pa
     )
     assert accepted_login.status_code == 302
 
-    post_auth_token = _csrf_from_html(
-        client.get("/datasets/upload").get_data(as_text=True)
-    )
+    upload_form_html = client.get("/datasets/upload").get_data(as_text=True)
+    post_auth_token = _csrf_from_html(upload_form_html)
+    upload_request_key = upload_request_key_from_html(upload_form_html)
     assert post_auth_token != pre_auth_token
     denied_upload = client.post(
         "/datasets/upload",
@@ -197,6 +217,7 @@ def test_csrf_is_required_for_login_and_mutations_and_rotates_after_login(tmp_pa
         "/datasets/upload",
         data={
             "csrf_token": post_auth_token,
+            "upload_request_key": upload_request_key,
             "file": (io.BytesIO(CSV), "valid-csrf.csv"),
         },
         content_type="multipart/form-data",
@@ -454,3 +475,151 @@ def test_database_pool_outage_returns_retryable_api_503(tmp_path, monkeypatch):
     assert payload["code"] == 503
     assert payload["request_id"] == response.headers["X-Request-ID"]
     assert "private database host detail" not in response.get_data(as_text=True)
+
+
+def test_dataset_upload_replay_is_idempotent_and_payload_conflict_is_rejected(tmp_path):
+    app = make_app(tmp_path)
+    db = app.extensions["db"]
+    organization, user = add_user(
+        db,
+        org_name="Upload Idempotency Org",
+        slug="upload-idempotency-org",
+        email="upload-idempotency@release-gate.test",
+        role="owner",
+    )
+    client = app.test_client()
+    login(client, "upload-idempotency@release-gate.test")
+    upload_request_key = upload_request_key_from_html(
+        client.get("/datasets/upload").get_data(as_text=True)
+    )
+
+    first = client.post(
+        "/datasets/upload",
+        data={
+            "upload_request_key": upload_request_key,
+            "file": (io.BytesIO(CSV), "same-upload.csv"),
+        },
+        content_type="multipart/form-data",
+    )
+    replay = client.post(
+        "/datasets/upload",
+        data={
+            "upload_request_key": upload_request_key,
+            "file": (io.BytesIO(CSV), "same-upload.csv"),
+        },
+        content_type="multipart/form-data",
+    )
+    assert first.status_code == replay.status_code == 302
+    assert first.headers["Location"] == replay.headers["Location"]
+
+    with db.transaction(
+        org_id=organization["id"], user_id=user["id"]
+    ) as session:
+        dataset_count = session.scalar(
+            "SELECT COUNT(*) FROM datasets "
+            "WHERE organization_id = ? AND created_by = ?",
+            (organization["id"], user["id"]),
+        )
+        upload_audit_count = session.scalar(
+            "SELECT COUNT(*) FROM audit_events "
+            "WHERE organization_id = ? AND actor_user_id = ? AND action = 'dataset.uploaded'",
+            (organization["id"], user["id"]),
+        )
+        jobs_before_conflict = session.scalar(
+            "SELECT COUNT(*) FROM jobs WHERE organization_id = ?",
+            (organization["id"],),
+        )
+
+    assert dataset_count == 1
+    assert upload_audit_count == 1
+
+    changed_csv = CSV.replace(b"24,retail,yes", b"25,retail,yes")
+    conflict = client.post(
+        "/datasets/upload",
+        data={
+            "upload_request_key": upload_request_key,
+            "file": (io.BytesIO(changed_csv), "same-upload.csv"),
+        },
+        content_type="multipart/form-data",
+    )
+    assert conflict.status_code == 409
+
+    with db.transaction(
+        org_id=organization["id"], user_id=user["id"]
+    ) as session:
+        assert session.scalar(
+            "SELECT COUNT(*) FROM datasets "
+            "WHERE organization_id = ? AND created_by = ?",
+            (organization["id"], user["id"]),
+        ) == 1
+        assert session.scalar(
+            "SELECT COUNT(*) FROM audit_events "
+            "WHERE organization_id = ? AND actor_user_id = ? AND action = 'dataset.uploaded'",
+            (organization["id"], user["id"]),
+        ) == 1
+        assert session.scalar(
+            "SELECT COUNT(*) FROM jobs WHERE organization_id = ?",
+            (organization["id"],),
+        ) == jobs_before_conflict
+
+
+def test_concurrent_dataset_upload_retries_create_one_dataset(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from bankpropensity import web
+
+    app = make_app(tmp_path)
+    db = app.extensions["db"]
+    organization, user = add_user(
+        db,
+        org_name="Concurrent Upload Org",
+        slug="concurrent-upload-org",
+        email="concurrent-upload@release-gate.test",
+        role="owner",
+    )
+    token_client = app.test_client()
+    login(token_client, "concurrent-upload@release-gate.test")
+    upload_request_key = upload_request_key_from_html(
+        token_client.get("/datasets/upload").get_data(as_text=True)
+    )
+
+    barrier = Barrier(2)
+    original_profile = web.profile_dataset
+
+    def synchronized_profile(frame):
+        barrier.wait(timeout=15)
+        return original_profile(frame)
+
+    monkeypatch.setattr(web, "profile_dataset", synchronized_profile)
+
+    def submit_same_upload():
+        client = app.test_client()
+        login(client, "concurrent-upload@release-gate.test")
+        return client.post(
+            "/datasets/upload",
+            data={
+                "upload_request_key": upload_request_key,
+                "file": (io.BytesIO(CSV), "concurrent-upload.csv"),
+            },
+            content_type="multipart/form-data",
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = list(pool.map(lambda _index: submit_same_upload(), range(2)))
+
+    assert [response.status_code for response in responses] == [302, 302]
+    assert responses[0].headers["Location"] == responses[1].headers["Location"]
+    with db.transaction(
+        org_id=organization["id"], user_id=user["id"]
+    ) as session:
+        assert session.scalar(
+            "SELECT COUNT(*) FROM datasets "
+            "WHERE organization_id = ? AND created_by = ?",
+            (organization["id"], user["id"]),
+        ) == 1
+        assert session.scalar(
+            "SELECT COUNT(*) FROM audit_events "
+            "WHERE organization_id = ? AND actor_user_id = ? AND action = 'dataset.uploaded'",
+            (organization["id"], user["id"]),
+        ) == 1
