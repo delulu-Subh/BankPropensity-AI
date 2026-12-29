@@ -1,7 +1,9 @@
 from datetime import date, timedelta
 from io import BytesIO
+import json
 
 import numpy as np
+import pandas as pd
 from openpyxl import load_workbook
 
 
@@ -158,9 +160,8 @@ def test_forecast_job_runs_and_export_download_is_tenant_scoped(tmp_path):
 
 def test_forecast_route_rejects_non_numeric_targets_and_invalid_horizons(tmp_path):
     from bankpropensity.auth import create_organization, provision_user
-    from bankpropensity.data.io import read_dataset
+    from bankpropensity.data.profiling import profile_dataset
     from bankpropensity.storage import Storage, new_id
-    from bankpropensity.web import _db
 
     app = _make_app(tmp_path)
     db = app.extensions["db"]
@@ -180,11 +181,9 @@ def test_forecast_route_rejects_non_numeric_targets_and_invalid_horizons(tmp_pat
     client = app.test_client()
     _login(client, "validation@forecast.test", "ForecastValidate!123")
 
-    import pandas as pd
-
     frame = pd.DataFrame(_forecast_frame())
     dataset_id = new_id()
-    profile = __import__("bankpropensity.data.profiling", fromlist=["profile_dataset"]).profile_dataset(frame)
+    profile = profile_dataset(frame)
     store = Storage(tmp_path, signing_key=app.config["ARTIFACT_SIGNING_KEY"])
     metadata = {
         "schema_version": 2,
@@ -211,7 +210,7 @@ def test_forecast_route_rejects_non_numeric_targets_and_invalid_horizons(tmp_pat
                 "validation.csv",
                 ".csv",
                 f"datasets/{dataset_id}/data.csv",
-                __import__("json").dumps(saved),
+                json.dumps(saved),
                 len(frame),
                 len(frame.columns),
                 saved.get("size_bytes", 0),
