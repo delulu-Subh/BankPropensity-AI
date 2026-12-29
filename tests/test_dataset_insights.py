@@ -340,3 +340,27 @@ def test_analysis_plan_marks_small_constant_datasets_unavailable():
     assert workflows["clustering"]["status"] == "unavailable"
     assert workflows["anomaly"]["status"] == "unavailable"
     assert workflows["forecast"]["status"] == "unavailable"
+
+
+def test_profile_excludes_plausible_secondary_outcomes_but_keeps_continuous_measures():
+    from bankpropensity.data.profiling import profile_dataset
+
+    rows = 120
+    profile = profile_dataset(
+        pd.DataFrame(
+            {
+                "account_age": np.arange(rows) + 18,
+                "subscribed": np.where(np.arange(rows) % 5 == 0, "yes", "no"),
+                "churn": np.where(np.arange(rows) % 3 == 0, "yes", "no"),
+                "revenue": np.linspace(100.0, 12_000.0, rows),
+            }
+        )
+    )
+    by_name = {item["name"]: item for item in profile["columns"]}
+
+    assert by_name["churn"]["feature_role"] == "outcome_candidate"
+    assert by_name["churn"]["training_action"] == "excluded"
+    assert "prediction-time availability" in by_name["churn"]["training_reason"]
+    assert by_name["subscribed"]["training_action"] == "excluded"
+    assert by_name["revenue"]["training_action"] == "included"
+    assert profile["automl"]["recommended_target"] is None
