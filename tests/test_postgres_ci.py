@@ -236,7 +236,8 @@ def test_postgres_tenant_rls_and_worker_role_separation():
                         for row in session.fetchall("SELECT idempotency_key FROM idempotency_keys")
                     ],
                     "audit_events": [
-                        row["action"] for row in session.fetchall("SELECT action FROM audit_events ORDER BY action")
+                        row["action"]
+                        for row in session.fetchall("SELECT action FROM audit_events ORDER BY action")
                     ],
                 }
 
