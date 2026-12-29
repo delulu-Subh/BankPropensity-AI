@@ -39,7 +39,7 @@ def test_profile_reports_missing_duplicates_sensitive_and_id_warnings():
         }
     )
     profile = profile_dataset(frame)
-    assert profile["schema_version"] == 5
+    assert profile["schema_version"] == 6
     assert profile["rows"] == 4
     assert profile["missing_cells"] == 2
     assert profile["duplicate_rows"] == 1
