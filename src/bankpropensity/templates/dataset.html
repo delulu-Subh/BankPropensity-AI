@@ -190,6 +190,16 @@
       </ul>
     </div>
   {% endif %}
+  {% if auto_analysis.get('not_applicable') %}
+    <div class="notice">
+      <b>Analyses not applicable to this dataset</b>
+      <ul class="warning-list">
+        {% for item in auto_analysis.not_applicable %}
+          <li><b>{{ item.task|replace('_', ' ')|title }}</b> — {{ item.reason }}</li>
+        {% endfor %}
+      </ul>
+    </div>
+  {% endif %}
   {% if auto_analysis.get('errors') %}
     <div class="notice warn-notice">
       <b>Some analyses could not be queued</b>
