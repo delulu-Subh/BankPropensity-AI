@@ -90,12 +90,8 @@ services:
         sync: false
       - key: AWS_REGION
         value: ap-southeast-1
-      # Hobby-compatible fallback only: supply a restricted app IAM key through
-      # Render's secret UI. On Render Pro, prefer service-scoped AWS OIDC instead.
-      - key: AWS_ACCESS_KEY_ID
-        sync: false
-      - key: AWS_SECRET_ACCESS_KEY
-        sync: false
+      # Configure AWS_ROLE_ARN for Render Pro OIDC, or add a restricted
+      # AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY pair manually on Hobby.
 
   - type: worker
     name: bankpropensity-production-worker
@@ -137,7 +133,5 @@ services:
         sync: false
       - key: AWS_REGION
         value: ap-southeast-1
-      - key: AWS_ACCESS_KEY_ID
-        sync: false
-      - key: AWS_SECRET_ACCESS_KEY
-        sync: false
+      # Configure AWS_ROLE_ARN for Render Pro OIDC, or add a restricted
+      # AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY pair manually on Hobby.
