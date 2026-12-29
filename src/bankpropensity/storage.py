@@ -933,14 +933,17 @@ class S3Storage(Storage):
         *,
         dataset_id: str | None = None,
     ) -> str:
+        final_id = validate_id(dataset_id) if dataset_id is not None else new_id()
         try:
-            return super().save_dataset(frame, metadata, dataset_id=dataset_id)
+            return super().save_dataset(frame, metadata, dataset_id=final_id)
         except Exception:
-            if dataset_id is not None:
-                try:
-                    self._delete_prefix(f"datasets/{validate_id(dataset_id)}")
-                except Exception:
-                    logger.exception("Could not clean incomplete S3 dataset upload dataset_id=%s", dataset_id)
+            try:
+                self._delete_prefix(f"datasets/{final_id}")
+            except Exception:
+                logger.exception(
+                    "Could not clean incomplete S3 dataset upload dataset_id=%s",
+                    final_id,
+                )
             raise
 
     def save_model(
@@ -965,6 +968,10 @@ class S3Storage(Storage):
                 self._delete_prefix(f"models/{validate_id(run_id)}")
             except Exception:
                 logger.exception("Could not clean incomplete S3 model upload run_id=%s", run_id)
+            try:
+                super().delete_model_files(run_id)
+            except Exception:
+                logger.exception("Could not clean local model staging run_id=%s", run_id)
             raise
 
     def load_model(
@@ -1039,7 +1046,8 @@ class S3Storage(Storage):
         super().delete_model_files(run_id)
 
     def delete_export_file(self, export_id: str, extension: str) -> None:
-        key = self._object_key(PurePosixPath("exports") / f"{validate_id(export_id)}{extension.lower()}")
+        path = self.export_path(export_id, extension)
+        key = self._object_key(self._relative_path(path))
         self._delete_object_keys([key])
         super().delete_export_file(export_id, extension)
 
