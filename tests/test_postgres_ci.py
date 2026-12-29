@@ -145,7 +145,8 @@ def test_postgres_tenant_rls_and_worker_role_separation():
                     ],
                     "users": [row["id"] for row in session.fetchall("SELECT id FROM users")],
                     "memberships": [
-                        row["user_id"] for row in session.fetchall("SELECT user_id FROM memberships")
+                        row["user_id"]
+                        for row in session.fetchall("SELECT user_id FROM memberships")
                     ],
                     "datasets": [
                         row["id"].strip() for row in session.fetchall("SELECT id FROM datasets")
