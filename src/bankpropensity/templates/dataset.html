@@ -288,17 +288,15 @@
                 value="{{ column.name }}"
                 {% if selected_features is not none %}
                   {% if column.name in selected_features %}checked{% endif %}
-                {% elif not column.identifier_like and column.unique > 1 %}
+                {% elif not column.identifier_like and column.get('feature_role') != 'sensitive' and column.unique > 1 %}
                   checked
                 {% endif %}
               >
               <span>
                 <b>{{ column.name }}</b>
                 <small>{{ column.get('detected_type', column.dtype) }} · {{ column.unique }} distinct values</small>
-                {% if column.identifier_like or column.unique <= 1 %}
+                {% if column.identifier_like or column.unique <= 1 or column.get('feature_role') == 'sensitive' %}
                   <small>Excluded by default: {{ column.get('training_reason', 'Review this field before inclusion.') }}</small>
-                {% elif column.sensitive %}
-                  <small>Potentially sensitive. Review legal basis and fairness implications.</small>
                 {% endif %}
               </span>
             </label>
