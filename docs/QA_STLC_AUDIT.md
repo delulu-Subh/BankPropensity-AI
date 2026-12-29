@@ -4,6 +4,11 @@ Reviewed PR branch head: `7605159f95b6c49d68cdaeec7bb0a610f713ed31` (version 2.3
 Pull request: #27, enterprise STLC and release hardening.
 Decision: the public Free Render deployment remains a demo and is not approved for production use.
 
+## Current deployment evidence — 2026-12-30
+
+A read-only Render workspace inventory found no PostgreSQL instances or projects, no paid production web/worker/Key Value resources, and one Free BankPropensity Key Value test instance that is suspended with persistence disabled. The public BankPropensity service remains Free. It is configured for the `main` branch with `checksPass` auto-deploy, but its latest live deployment serves `20117f3` while GitHub `main` is at `13df9b9`; no later Render deployment event is recorded. No redeploy, billing change, service creation or allowlist change was made. This discrepancy requires investigation separately from PR #27.
+
+
 ## Reviewed architecture
 
 Flask/Jinja and browser JavaScript; SQLite and PostgreSQL database adapter; tenant/RLS migrations; authentication, RBAC and CSRF; CSV/XLSX parser; training, forecasting, clustering, anomaly detection and scoring; signed/encrypted local artifacts; database-backed job queue and worker; export routes; health/readiness endpoints; GitHub Actions CI.
