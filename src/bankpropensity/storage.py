@@ -1071,6 +1071,14 @@ class S3Storage(Storage):
         self._delete_prefix(f"models/{validate_id(run_id)}")
         super().delete_model_files(run_id)
 
+    def atomic_json(self, path: Path, payload: dict[str, Any]) -> None:
+        target = Path(path)
+        if not target.is_absolute():
+            target = self.root / target
+        self._relative_path(target)
+        Storage.atomic_json(target, payload)
+        self._upload_local_file(target)
+
     def delete_export_file(self, export_id: str, extension: str) -> None:
         path = self.export_path(export_id, extension)
         key = self._object_key(self._relative_path(path))
