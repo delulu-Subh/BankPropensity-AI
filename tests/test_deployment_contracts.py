@@ -118,3 +118,36 @@ def test_production_compose_allows_distinct_percent_encoded_postgres_roles():
         "postgresql://worker%2Drole:password@postgres:5432/bankpropensity"
     )
     validate_compose_contract(config)
+
+
+def test_production_compose_rejects_shared_effective_libpq_user_query_override():
+    config = compose_config()
+    config["services"]["web"]["environment"]["BANKPROPENSITY_DATABASE_URL"] = (
+        "postgresql://web-role@postgres:5432/bankpropensity?user=shared-role"
+    )
+    config["services"]["worker"]["environment"]["BANKPROPENSITY_WORKER_DATABASE_URL"] = (
+        "postgresql://worker-role@postgres:5432/bankpropensity?user=shared-role"
+    )
+    with pytest.raises(ComposeContractError, match="distinct PostgreSQL login roles"):
+        validate_compose_contract(config)
+
+
+def test_production_compose_accepts_distinct_effective_libpq_user_query_overrides():
+    config = compose_config()
+    config["services"]["web"]["environment"]["BANKPROPENSITY_DATABASE_URL"] = (
+        "postgresql://authority-web@postgres:5432/bankpropensity?user=effective-web"
+    )
+    config["services"]["worker"]["environment"]["BANKPROPENSITY_WORKER_DATABASE_URL"] = (
+        "postgresql://authority-worker@postgres:5432/bankpropensity?user=effective-worker"
+    )
+    validate_compose_contract(config)
+
+
+def test_production_compose_rejects_duplicate_libpq_user_query_parameters():
+    config = compose_config()
+    config["services"]["worker"]["environment"]["BANKPROPENSITY_WORKER_DATABASE_URL"] = (
+        "postgresql://worker-role@postgres:5432/bankpropensity"
+        "?user=worker-role&user=shared-role"
+    )
+    with pytest.raises(ComposeContractError, match="must not specify the PostgreSQL user more than once"):
+        validate_compose_contract(config)
