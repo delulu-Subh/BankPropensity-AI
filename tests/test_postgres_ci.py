@@ -1419,14 +1419,14 @@ def test_postgres_worker_process_crash_reclaims_and_retries_claimed_job(
                 "WHERE organization_id = ? AND job_id = ?",
                 (str(organization_id), str(job_id)),
             )
-        assert current == (
-            "running",
-            0,
-            2,
-            "ci-replacement-worker-B",
-            None,
-            None,
-        )
+        assert current == {
+            "status": "running",
+            "progress": 0,
+            "attempt_count": 2,
+            "worker_id": "ci-replacement-worker-B",
+            "error_code": None,
+            "error_message": None,
+        }
         assert outbox is not None and outbox["status"] == "dispatched"
     finally:
         if process is not None and process.is_alive():
