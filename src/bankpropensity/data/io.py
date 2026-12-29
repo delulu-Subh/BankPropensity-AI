@@ -42,10 +42,15 @@ def validate_and_sanitize_filename(raw_filename: str | None) -> tuple[str, str]:
     """
     original = (raw_filename or "").strip()
     if not original:
-        raise DatasetReadError("Choose a supported CSV, TSV, XLSX, JSON, JSONL/NDJSON, or Parquet file to upload.")
+        raise DatasetReadError(
+            "Choose a supported CSV, TSV, XLSX, JSON, JSONL/NDJSON, or Parquet file to upload."
+        )
     extension = Path(original).suffix.lower()
     if extension not in ALLOWED_EXTENSIONS:
-        raise DatasetReadError("Unsupported file type. Upload CSV, TSV, XLSX, JSON, JSONL/NDJSON, or Parquet (with the parquet extra installed).")
+        raise DatasetReadError(
+            "Unsupported file type. Upload CSV, TSV, XLSX, JSON, JSONL/NDJSON, or Parquet "
+            "(with the parquet extra installed)."
+        )
 
     sanitized = secure_filename(original)
     # If secure_filename stripped all non-ASCII characters (e.g., '客户.csv' -> 'csv'),
@@ -436,10 +441,13 @@ def _json_records_to_frame(records: list[object]) -> pd.DataFrame:
             if not name:
                 raise DatasetReadError("Every column must have a non-empty name.")
             if name in clean_row:
-                raise DatasetReadError("JSON column names must be unique after trimming whitespace.")
+                raise DatasetReadError(
+                    "JSON column names must be unique after trimming whitespace."
+                )
             if isinstance(value, (dict, list)):
                 raise DatasetReadError(
-                    f"Nested JSON values are not supported in column '{name}'. Flatten the field first."
+                    f"Nested JSON values are not supported in column '{name}'. "
+                    "Flatten the field first."
                 )
             if value is not None and not isinstance(value, (str, int, float, bool)):
                 raise DatasetReadError(f"Column '{name}' contains an unsupported JSON value.")
@@ -448,12 +456,15 @@ def _json_records_to_frame(records: list[object]) -> pd.DataFrame:
             if isinstance(value, str):
                 if len(value) > MAX_CELL_CHARS:
                     raise DatasetReadError(
-                        f"Column '{name}' contains a cell exceeding the {MAX_CELL_CHARS:,}-character limit."
+                        f"Column '{name}' contains a cell exceeding the "
+                        f"{MAX_CELL_CHARS:,}-character limit."
                     )
                 text_bytes += len(value.encode("utf-8"))
             text_bytes += len(name.encode("utf-8"))
             if text_bytes > MAX_TEXT_BYTES:
-                raise DatasetReadError("The dataset text content exceeds the permitted memory safety limit.")
+                raise DatasetReadError(
+                    "The dataset text content exceeds the permitted memory safety limit."
+                )
             clean_row[name] = value
             if name not in columns:
                 columns.append(name)
@@ -506,7 +517,8 @@ def _read_parquet_bounded(source: str | Path | BinaryIO) -> pd.DataFrame:
         import pyarrow.parquet as parquet
     except ImportError as exc:
         raise DatasetReadError(
-            "Parquet support is optional. Install the application with 'pip install bankpropensity-ai[parquet]' and retry."
+            "Parquet support is optional. Install the application with "
+            "'pip install bankpropensity-ai[parquet]' and retry."
         ) from exc
     _reset_source(source)
     try:
@@ -535,7 +547,9 @@ def _read_parquet_bounded(source: str | Path | BinaryIO) -> pd.DataFrame:
         for batch in parquet_file.iter_batches(batch_size=2_000):
             expanded_bytes += int(batch.nbytes)
             if expanded_bytes > MAX_XLSX_EXPANDED_BYTES:
-                raise DatasetReadError("The Parquet data expands beyond the 128 MiB processing limit.")
+                raise DatasetReadError(
+                    "The Parquet data expands beyond the 128 MiB processing limit."
+                )
             chunk = batch.to_pandas()
             if chunk.columns.duplicated().any():
                 raise DatasetReadError("Parquet column names must be unique.")
@@ -544,7 +558,8 @@ def _read_parquet_bounded(source: str | Path | BinaryIO) -> pd.DataFrame:
                     lambda value: isinstance(value, (dict, list, tuple, set))
                 ).any():
                     raise DatasetReadError(
-                        f"Nested values in Parquet column '{column}' are not supported. Flatten the field first."
+                        f"Nested values in Parquet column '{column}' are not supported. "
+                        "Flatten the field first."
                     )
             text_bytes = _check_chunk_cell_limits(chunk, text_bytes)
             chunks.append(chunk)

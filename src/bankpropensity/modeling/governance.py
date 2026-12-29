@@ -44,7 +44,9 @@ def dataset_fingerprint(frame: pd.DataFrame) -> dict[str, Any]:
             frame, index=True, categorize=True
         ).to_numpy(dtype=np.uint64, copy=False)
     except (TypeError, ValueError) as exc:
-        raise ValueError("Dataset contains non-scalar values that cannot be fingerprinted.") from exc
+        raise ValueError(
+            "Dataset contains non-scalar values that cannot be fingerprinted."
+        ) from exc
     digest = hashlib.sha256(b"bankpropensity-data-v1\0" + schema_bytes + hashes.tobytes())
     return {
         "algorithm": "sha256/pandas-hash-v1",
@@ -56,7 +58,10 @@ def dataset_fingerprint(frame: pd.DataFrame) -> dict[str, Any]:
     }
 
 
-def build_model_card(bundle: dict[str, Any], metadata: dict[str, Any] | None = None) -> dict[str, Any]:
+def build_model_card(
+    bundle: dict[str, Any],
+    metadata: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Create a conservative, portable model card from recorded training evidence."""
     metadata = metadata or {}
     task = str(bundle.get("task_type") or "binary_classification")
@@ -73,30 +78,47 @@ def build_model_card(bundle: dict[str, Any], metadata: dict[str, Any] | None = N
     )
     excluded = sorted({str(v) for key in exclusion_keys for v in (bundle.get(key) or [])})
     limitations = [
-        "The model describes associations in historical data; it does not estimate causal effects or incremental uplift.",
+        (
+            "The model describes associations in historical data; it does not estimate "
+            "causal effects or incremental uplift."
+        ),
         "Held-out metrics come from one internal test partition and are not external validation.",
         "Performance can change under population, process, feature or outcome drift.",
         "Feature importance describes model reliance, not causal effects.",
         "This model is not certified for regulated or consequential automated decisions.",
     ]
     if split.get("method") == "random":
-        limitations.append("Random holdout assumes sufficiently independent rows; repeated entities or time dependence may need group or chronological validation.")
+        limitations.append(
+            "Random holdout assumes sufficiently independent rows; repeated entities or time "
+            "dependence may need group or chronological validation."
+        )
     if bundle.get("leakage_warning_columns"):
-        limitations.append("Potential post-outcome fields remain in predictors and require prediction-time availability review.")
+        limitations.append(
+            "Potential post-outcome fields remain in predictors and require "
+            "prediction-time availability review."
+        )
     if bundle.get("included_sensitive_columns"):
-        limitations.append("Potentially sensitive predictors were included and require privacy, legal and fairness review.")
+        limitations.append(
+            "Potentially sensitive predictors were included and require privacy, legal "
+            "and fairness review."
+        )
     return _native({
         "model_card_version": "1.0",
         "model": {
             "name": bundle.get("champion_name"),
             "task_type": task,
             "target_column": bundle.get("target_column"),
-            "positive_class": bundle.get("positive_label") if task == "binary_classification" else None,
+            "positive_class": (
+                bundle.get("positive_label") if task == "binary_classification" else None
+            ),
             "created_at": bundle.get("created_at"),
             "model_run_id": metadata.get("model_run_id"),
         },
         "intended_use": {
-            "primary": "Exploratory decision support for structured tabular data matching the training population and prediction-time feature contract.",
+            "primary": (
+                "Exploratory decision support for structured tabular data matching the "
+                "training population and prediction-time feature contract."
+            ),
             "not_intended_for": [
                 "Autonomous decisions about individuals",
                 "Creditworthiness, lending approval, fraud determination or causal uplift claims",
@@ -168,7 +190,10 @@ def attach_reproducibility_metadata(
         "configuration": clean_configuration,
         "library_versions": versions,
         "created_at": bundle.get("created_at"),
-        "note": "Fingerprint identifies ordered input rows, schema, configuration and library versions; cross-hardware numerical identity is not guaranteed.",
+        "note": (
+            "Fingerprint identifies ordered input rows, schema, configuration and library "
+            "versions; cross-hardware numerical identity is not guaranteed."
+        ),
     }
     bundle["lineage"] = {
         "parent_model_run_id": None,
