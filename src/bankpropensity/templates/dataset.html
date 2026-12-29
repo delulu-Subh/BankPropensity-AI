@@ -18,6 +18,54 @@
   <article class="stat-card"><span>DUPLICATE ROWS</span><strong>{{ metadata.profile.duplicate_rows }}</strong><small>Exact duplicates</small></article>
 </section>
 
+{% if analysis_jobs %}
+<section class="panel" id="automatic-analysis">
+  <div class="panel-heading">
+    <div>
+      <p class="eyebrow">AUTONOMOUS ANALYSIS / LIVE JOBS</p>
+      <h2>Analysis performed on this dataset</h2>
+      <p class="panel-subtitle">Suitable workflows are queued automatically after upload. Each report or trained model is available from its job record.</p>
+    </div>
+    <span class="pill">{{ analysis_jobs|length }} jobs</span>
+  </div>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th scope="col">Analysis</th><th scope="col">Status</th><th scope="col">Progress</th><th scope="col">Result</th></tr>
+      </thead>
+      <tbody>
+        {% for job in analysis_jobs %}
+          <tr>
+            <td>
+              <b>
+                {% if job.kind == 'train' %}Supervised model training
+                {% elif job.kind == 'unsupervised_analysis' and job.result.get('analysis_method') == 'kmeans' %}Segmentation
+                {% elif job.kind == 'unsupervised_analysis' and job.result.get('analysis_method') == 'isolation_forest' %}Anomaly detection
+                {% elif job.kind == 'unsupervised_analysis' %}Unsupervised analysis
+                {% elif job.kind == 'time_series_forecast' %}Time-series forecast
+                {% else %}{{ job.kind|replace('_', ' ')|title }}{% endif %}
+              </b>
+              <small>{{ job.created_at }}</small>
+            </td>
+            <td><span class="pill {% if job.status == 'succeeded' %}status-succeeded{% elif job.status == 'failed' %}status-failed{% elif job.status == 'running' %}status-pending{% else %}status-pending{% endif %}">{{ job.status|title }}</span>
+              {% if job.error_message %}<small>{{ job.error_message }}</small>{% endif %}
+            </td>
+            <td>{{ job.progress }}%</td>
+            <td>
+              {% if job.status == 'succeeded' and job.result.get('model_run_id') %}
+                <a href="{{ url_for('main.model_detail', run_id=job.result.model_run_id) }}">Open trained model</a>
+              {% else %}
+                <a href="{{ url_for('main.job_detail', job_id=job.id) }}">Open analysis report</a>
+              {% endif %}
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endif %}
+
 {% if metadata.profile.get('observations') %}
 <section class="panel">
   <div class="panel-heading"><div><p class="eyebrow">AUTOMATED DATA INTELLIGENCE</p><h2>Quick dataset observations</h2><p class="panel-subtitle">Rule-based statistical checks generated during upload; they describe structure, not causal effects or guaranteed predictive signal.</p></div><span class="pill">{{ metadata.profile.observations|length }} observations</span></div>
