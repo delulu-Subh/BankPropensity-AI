@@ -83,7 +83,9 @@ def _assert_responsive_layout(page, phase: str) -> None:
               function walkRules(rules, conditions, href) {
                 for (const rule of Array.from(rules || [])) {
                   if (rule.cssRules) {
-                    const condition = rule.conditionText || rule.media?.mediaText || rule.cssText.slice(0, 100);
+                    const condition = rule.conditionText
+                      || rule.media?.mediaText
+                      || rule.cssText.slice(0, 100);
                     const nextConditions = [...conditions, condition];
                     walkRules(rule.cssRules, nextConditions, href);
                   } else if (
