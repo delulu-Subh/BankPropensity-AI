@@ -8,6 +8,7 @@
 </div>
 <form class="upload-panel" method="post" enctype="multipart/form-data">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <input type="hidden" name="upload_request_key" value="{{ upload_request_key }}">
   <label class="dropzone" for="dataset-file">
     <span class="upload-symbol" aria-hidden="true">↑</span>
     <b>Drag &amp; drop or choose a customer dataset</b>
