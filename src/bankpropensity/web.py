@@ -1072,15 +1072,6 @@ def train_dataset(dataset_id: str):
         if selected_target_assessment
         else any(str(item.get("name")) == target_column for item in target_options)
     )
-    automatic_leakage_exclusions = (
-        selected_target_assessment.get("auto_excluded_columns", [])
-        if selected_target_assessment
-        else []
-    )
-    exclude_columns = list(
-        dict.fromkeys(exclude_columns + [str(column) for column in automatic_leakage_exclusions])
-    )
-
     form_values = {
         "target_column": target_column,
         "task_type": task_type,
