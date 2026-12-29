@@ -55,3 +55,22 @@ k6 run performance/k6_authenticated_baseline.js
 ```
 
 Use a dedicated staging account with read permissions and no production/customer data. The default 10 VUs are deliberately at the account login limit; do not increase them without provisioning separate test identities or changing the test profile. The script's read-only workload does not validate AutoML throughput.
+
+## Authenticated upload-to-model performance profile
+
+The companion `k6_authenticated_ml_flow.js` measures an actual authenticated workflow using a deterministic synthetic binary-classification dataset. Each VU logs in once, uploads and profiles a dataset, submits one training job with an idempotency key, polls the real job-status API until terminal, performs one single-record prediction, downloads the metrics workbook, and logs out.
+
+Run this only against isolated HTTPS staging with a dedicated test account and synthetic data. The test creates one dataset and one model per VU; delete those test records after the run. It is deliberately not wired to the public Free Render demo.
+
+PowerShell example:
+
+```powershell
+$env:BASE_URL = "https://YOUR-ISOLATED-STAGING-HOST"
+$env:TEST_USER_EMAIL = "qa-load-owner@example.test"
+$env:TEST_USER_PASSWORD = "<secret-manager test password>"
+$env:VUS = "3"
+$env:JOB_TIMEOUT_SECONDS = "300"
+k6 run performance/k6_authenticated_ml_flow.js
+```
+
+Start with one VU. Increase to 3–5 only after confirming worker capacity and ensuring the test account's login and per-user limits will not be exceeded. Each VU submits one training job; this is a workload benchmark, not a read-only smoke test. The script has explicit p95 gates for upload/profile, job submission, prediction and metrics export, plus a training-job duration gate. Treat those values as proposed staging acceptance targets until measured. It does not exercise batch-scoring or PDF throughput; the Playwright authenticated ML E2E continues to cover those features functionally.
