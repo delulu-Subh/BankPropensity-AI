@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import codecs
 import csv
+import json
+import math
 import re
 import zipfile
 from contextlib import contextmanager
@@ -15,7 +17,9 @@ import pandas as pd
 from openpyxl import load_workbook
 from werkzeug.utils import secure_filename
 
-ALLOWED_EXTENSIONS = {".csv", ".xlsx"}
+ALLOWED_EXTENSIONS = {".csv", ".tsv", ".xlsx", ".json", ".jsonl", ".ndjson", ".parquet"}
+MAX_STRUCTURED_FILE_BYTES = 32 * 1024 * 1024
+MAX_PARQUET_FILE_BYTES = 128 * 1024 * 1024
 MAX_ROWS = 50_000
 MAX_COLUMNS = 200
 MAX_CSV_HEADER_BYTES = 1_048_576
@@ -38,10 +42,10 @@ def validate_and_sanitize_filename(raw_filename: str | None) -> tuple[str, str]:
     """
     original = (raw_filename or "").strip()
     if not original:
-        raise DatasetReadError("Choose a CSV or XLSX file to upload.")
+        raise DatasetReadError("Choose a supported CSV, TSV, XLSX, JSON, JSONL/NDJSON, or Parquet file to upload.")
     extension = Path(original).suffix.lower()
     if extension not in ALLOWED_EXTENSIONS:
-        raise DatasetReadError("Unsupported file type. Upload a .csv or .xlsx file.")
+        raise DatasetReadError("Unsupported file type. Upload CSV, TSV, XLSX, JSON, JSONL/NDJSON, or Parquet (with the parquet extra installed).")
 
     sanitized = secure_filename(original)
     # If secure_filename stripped all non-ASCII characters (e.g., '客户.csv' -> 'csv'),
@@ -164,11 +168,11 @@ def _open_csv_text(source: str | Path | BinaryIO):
         _reset_source(source)
 
 
-def _validate_csv_structure(source: str | Path | BinaryIO) -> list[str]:
+def _validate_csv_structure(source: str | Path | BinaryIO, *, delimiter: str = ",") -> list[str]:
     """Reject ragged CSV records before pandas can reinterpret extra fields as an index."""
     try:
         with _open_csv_text(source) as handle:
-            reader = csv.reader(handle, strict=True)
+            reader = csv.reader(handle, strict=True, delimiter=delimiter)
             try:
                 header = next(reader)
             except StopIteration as exc:
@@ -216,8 +220,8 @@ def _validate_csv_structure(source: str | Path | BinaryIO) -> list[str]:
         ) from exc
 
 
-def _read_csv_bounded(source: str | Path | BinaryIO) -> pd.DataFrame:
-    _validate_csv_structure(source)
+def _read_csv_bounded(source: str | Path | BinaryIO, *, delimiter: str = ",") -> pd.DataFrame:
+    _validate_csv_structure(source, delimiter=delimiter)
     _reset_source(source)
     reader = pd.read_csv(
         source,
@@ -225,6 +229,7 @@ def _read_csv_bounded(source: str | Path | BinaryIO) -> pd.DataFrame:
         low_memory=False,
         on_bad_lines="error",
         encoding="utf-8-sig",
+        sep=delimiter,
     )
     chunks: list[pd.DataFrame] = []
     row_count = 0
@@ -377,22 +382,213 @@ def _read_xlsx_bounded(
         _reset_source(source)
 
 
+
+def _read_bounded_bytes(source: str | Path | BinaryIO, limit: int) -> bytes:
+    _reset_source(source)
+    try:
+        if isinstance(source, (str, Path)):
+            with Path(source).open("rb") as handle:
+                payload = handle.read(limit + 1)
+        else:
+            payload = source.read(limit + 1)
+        if isinstance(payload, str):
+            payload = payload.encode("utf-8")
+        if len(payload) > limit:
+            raise DatasetReadError("The structured dataset exceeds the permitted upload size.")
+        return bytes(payload)
+    except DatasetReadError:
+        raise
+    except Exception as exc:
+        raise DatasetReadError("Could not read the structured dataset file.") from exc
+    finally:
+        _reset_source(source)
+
+
+def _json_object_without_duplicate_keys(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise DatasetReadError(f"JSON object contains duplicate key '{key}'.")
+        result[key] = value
+    return result
+
+
+def _reject_json_constant(value: str):
+    raise DatasetReadError(f"JSON numeric constant '{value}' is not finite and is not supported.")
+
+
+def _json_records_to_frame(records: list[object]) -> pd.DataFrame:
+    if not isinstance(records, list) or not records:
+        raise DatasetReadError("JSON datasets must contain a non-empty array of row objects.")
+    if len(records) > MAX_ROWS:
+        raise DatasetReadError(f"The dataset exceeds the {MAX_ROWS:,}-row limit.")
+    columns: list[str] = []
+    normalized: list[dict[str, object]] = []
+    text_bytes = 0
+    for row_number, record in enumerate(records, start=1):
+        if not isinstance(record, dict):
+            raise DatasetReadError(f"JSON row {row_number} must be an object with named fields.")
+        clean_row: dict[str, object] = {}
+        for raw_name, value in record.items():
+            if not isinstance(raw_name, str):
+                raise DatasetReadError("JSON column names must be strings.")
+            name = raw_name.strip()
+            if not name:
+                raise DatasetReadError("Every column must have a non-empty name.")
+            if name in clean_row:
+                raise DatasetReadError("JSON column names must be unique after trimming whitespace.")
+            if isinstance(value, (dict, list)):
+                raise DatasetReadError(
+                    f"Nested JSON values are not supported in column '{name}'. Flatten the field first."
+                )
+            if value is not None and not isinstance(value, (str, int, float, bool)):
+                raise DatasetReadError(f"Column '{name}' contains an unsupported JSON value.")
+            if isinstance(value, float) and not math.isfinite(value):
+                raise DatasetReadError(f"Column '{name}' contains a non-finite number.")
+            if isinstance(value, str):
+                if len(value) > MAX_CELL_CHARS:
+                    raise DatasetReadError(
+                        f"Column '{name}' contains a cell exceeding the {MAX_CELL_CHARS:,}-character limit."
+                    )
+                text_bytes += len(value.encode("utf-8"))
+            text_bytes += len(name.encode("utf-8"))
+            if text_bytes > MAX_TEXT_BYTES:
+                raise DatasetReadError("The dataset text content exceeds the permitted memory safety limit.")
+            clean_row[name] = value
+            if name not in columns:
+                columns.append(name)
+                if len(columns) > MAX_COLUMNS:
+                    raise DatasetReadError(f"The dataset exceeds the {MAX_COLUMNS}-column limit.")
+        normalized.append(clean_row)
+    if not columns:
+        raise DatasetReadError("JSON records do not contain any named columns.")
+    return pd.DataFrame.from_records(normalized, columns=columns)
+
+
+def _read_json_bounded(source: str | Path | BinaryIO, *, lines: bool = False) -> pd.DataFrame:
+    payload = _read_bounded_bytes(source, MAX_STRUCTURED_FILE_BYTES)
+    try:
+        text = payload.decode("utf-8-sig")
+        if lines:
+            records: list[object] = []
+            for line_number, line in enumerate(text.splitlines(), start=1):
+                if not line.strip():
+                    continue
+                try:
+                    records.append(json.loads(
+                        line,
+                        object_pairs_hook=_json_object_without_duplicate_keys,
+                        parse_constant=_reject_json_constant,
+                    ))
+                except DatasetReadError:
+                    raise
+                except (json.JSONDecodeError, RecursionError) as exc:
+                    raise DatasetReadError(f"Invalid JSON on line {line_number}.") from exc
+                if len(records) > MAX_ROWS:
+                    raise DatasetReadError(f"The dataset exceeds the {MAX_ROWS:,}-row limit.")
+        else:
+            records = json.loads(
+                text,
+                object_pairs_hook=_json_object_without_duplicate_keys,
+                parse_constant=_reject_json_constant,
+            )
+    except DatasetReadError:
+        raise
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
+        raise DatasetReadError(
+            "Could not parse JSON. Use UTF-8 JSON records with one object per row."
+        ) from exc
+    return _json_records_to_frame(records)
+
+
+def _read_parquet_bounded(source: str | Path | BinaryIO) -> pd.DataFrame:
+    try:
+        import pyarrow.parquet as parquet
+    except ImportError as exc:
+        raise DatasetReadError(
+            "Parquet support is optional. Install the application with 'pip install bankpropensity-ai[parquet]' and retry."
+        ) from exc
+    _reset_source(source)
+    try:
+        if isinstance(source, (str, Path)):
+            size = Path(source).stat().st_size
+            parquet_source = str(source)
+        else:
+            position = source.tell()
+            source.seek(0, 2)
+            size = source.tell()
+            source.seek(position)
+            parquet_source = source
+        if size > MAX_PARQUET_FILE_BYTES:
+            raise DatasetReadError("The Parquet file exceeds the 128 MiB compressed-file limit.")
+        parquet_file = parquet.ParquetFile(parquet_source)
+        metadata = parquet_file.metadata
+        if metadata.num_rows <= 0:
+            raise DatasetReadError("The uploaded Parquet file contains no data rows.")
+        if metadata.num_rows > MAX_ROWS:
+            raise DatasetReadError(f"The dataset exceeds the {MAX_ROWS:,}-row limit.")
+        if metadata.num_columns > MAX_COLUMNS:
+            raise DatasetReadError(f"The dataset exceeds the {MAX_COLUMNS}-column limit.")
+        chunks = []
+        text_bytes = 0
+        expanded_bytes = 0
+        for batch in parquet_file.iter_batches(batch_size=2_000):
+            expanded_bytes += int(batch.nbytes)
+            if expanded_bytes > MAX_XLSX_EXPANDED_BYTES:
+                raise DatasetReadError("The Parquet data expands beyond the 128 MiB processing limit.")
+            chunk = batch.to_pandas()
+            if chunk.columns.duplicated().any():
+                raise DatasetReadError("Parquet column names must be unique.")
+            for column in chunk.columns:
+                if chunk[column].map(
+                    lambda value: isinstance(value, (dict, list, tuple, set))
+                ).any():
+                    raise DatasetReadError(
+                        f"Nested values in Parquet column '{column}' are not supported. Flatten the field first."
+                    )
+            text_bytes = _check_chunk_cell_limits(chunk, text_bytes)
+            chunks.append(chunk)
+        if not chunks:
+            raise DatasetReadError("The uploaded Parquet file contains no data rows.")
+        frame = pd.concat(chunks, ignore_index=True)
+        if len(frame) != metadata.num_rows:
+            raise DatasetReadError("The Parquet row count changed while reading the file.")
+        return frame
+    except DatasetReadError:
+        raise
+    except Exception as exc:
+        raise DatasetReadError(
+            "Could not read Parquet. Check that it is a valid, supported Parquet file."
+        ) from exc
+    finally:
+        _reset_source(source)
+
+
 def read_dataset(
     source: str | Path | BinaryIO,
     filename: str | None = None,
     *,
     sheet_name: str | None = None,
 ) -> pd.DataFrame:
-    """Read CSV/XLSX data while enforcing bounds before building a full DataFrame."""
+    """Read supported tabular formats with row, column, cell and expansion limits."""
     name = filename or (str(source) if isinstance(source, (str, Path)) else "")
     suffix = Path(name).suffix.lower()
     if suffix not in ALLOWED_EXTENSIONS:
-        raise DatasetReadError("Unsupported file type. Upload a .csv or .xlsx file.")
-
+        raise DatasetReadError(
+            "Unsupported file type. Upload CSV, TSV, XLSX, JSON, JSONL/NDJSON, or Parquet."
+        )
     if suffix == ".csv":
         frame = _read_csv_bounded(source)
-    else:
+    elif suffix == ".tsv":
+        frame = _read_csv_bounded(source, delimiter="\\t")
+    elif suffix == ".xlsx":
         frame = _read_xlsx_bounded(source, sheet_name=sheet_name)
+    elif suffix == ".json":
+        frame = _read_json_bounded(source)
+    elif suffix in {".jsonl", ".ndjson"}:
+        frame = _read_json_bounded(source, lines=True)
+    else:
+        frame = _read_parquet_bounded(source)
 
     if frame.empty:
         raise DatasetReadError("The uploaded dataset contains no non-empty records.")

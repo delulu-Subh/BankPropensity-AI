@@ -214,3 +214,52 @@ def test_automl_detects_supported_regression_and_multiclass_targets():
     )
     assert candidate["classes"] == ["high", "low", "medium"]
 
+
+
+def test_tsv_reader_uses_tab_delimiter_and_shared_structural_limits():
+    frame = read_dataset(BytesIO(b"age\\toutcome\\n25\\tyes\\n30\\tno\\n"), "students.tsv")
+    assert frame.to_dict(orient="records") == [
+        {"age": 25, "outcome": "yes"}, {"age": 30, "outcome": "no"}
+    ]
+
+
+def test_json_array_reader_preserves_missing_fields_as_null():
+    frame = read_dataset(
+        BytesIO(b'[{"age":25,"region":"east"},{"age":30,"outcome":"yes"}]'),
+        "customers.json",
+    )
+    assert list(frame.columns) == ["age", "region", "outcome"]
+    assert pd.isna(frame.loc[1, "region"])
+    assert frame.loc[1, "outcome"] == "yes"
+
+
+def test_ndjson_reader_accepts_one_object_per_line():
+    frame = read_dataset(
+        BytesIO(b'{"age":25,"outcome":"yes"}\\n{"age":30,"outcome":"no"}\\n'),
+        "customers.ndjson",
+    )
+    assert frame["outcome"].tolist() == ["yes", "no"]
+
+
+@pytest.mark.parametrize(
+    "payload,filename,match",
+    [
+        (b'[{"age":1,"age":2}]', "bad.json", "duplicate key"),
+        (b'[{"age":{"nested":1}}]', "nested.json", "Nested JSON"),
+        (b'{"age":25}', "object.json", "array of row objects"),
+        (b'[{"age":NaN}]', "nan.json", "not finite"),
+    ],
+)
+def test_json_reader_rejects_ambiguous_or_nested_records(payload, filename, match):
+    with pytest.raises(DatasetReadError, match=match):
+        read_dataset(BytesIO(payload), filename)
+
+
+def test_parquet_reader_requires_optional_engine_with_actionable_error(monkeypatch):
+    import sys
+
+    monkeypatch.setitem(sys.modules, "pyarrow", None)
+    monkeypatch.setitem(sys.modules, "pyarrow.parquet", None)
+    with pytest.raises(DatasetReadError, match="parquet extra"):
+        read_dataset(BytesIO(b"not parquet"), "data.parquet")
+
