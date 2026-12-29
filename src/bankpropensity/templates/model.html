@@ -12,6 +12,83 @@
   <p>{{ metadata.filename }} · {{ bundle.get('task_type', 'binary_classification')|replace('_', ' ')|title }} · target <b>{{ metadata.target_column }}</b>{% if bundle.get('task_type', 'binary_classification') == 'binary_classification' %} · positive class <b>{{ metadata.positive_label }}</b>{% endif %}</p>
 </div>
 {% set model_task = bundle.get('task_type', 'binary_classification') %}
+<section class="panel" aria-labelledby="model-registry-heading">
+  <div class="panel-heading">
+    <div>
+      <p class="eyebrow">MODEL GOVERNANCE / VERSION CONTROL</p>
+      <h2 id="model-registry-heading">Versioned model registry</h2>
+      <p class="panel-subtitle">Registration preserves version history. Promotion requires explicit approval, and rollback selects a previously approved version.</p>
+    </div>
+    {% if registry.entry %}<span class="pill">{{ registry.entry.lifecycle_state|replace("_", " ")|title }} · v{{ registry.entry.version }}</span>{% else %}<span class="pill">Not registered</span>{% endif %}
+  </div>
+  {% if registry.entry %}
+    <div class="metric-pair"><span>Registry version</span><b>v{{ registry.entry.version }}</b></div>
+    <div class="metric-pair"><span>Lifecycle state</span><b>{{ registry.entry.lifecycle_state|replace("_", " ")|title }}</b></div>
+    <div class="metric-pair"><span>Registered</span><b>{{ registry.entry.created_at }}</b></div>
+    {% if registry.entry.approved_at %}<div class="metric-pair"><span>Approved</span><b>{{ registry.entry.approved_at }}</b></div>{% endif %}
+    {% if registry.entry.promoted_at %}<div class="metric-pair"><span>Promoted</span><b>{{ registry.entry.promoted_at }}</b></div>{% endif %}
+  {% else %}
+    <p>This model is not in a version registry yet.</p>
+  {% endif %}
+  {% if can("manage_models") %}
+    {% if not registry.entry %}
+      <form method="post" action="{{ url_for("main.update_model_registry", run_id=run_id) }}" class="form-stack">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="action" value="register">
+        <label for="registry-register-note">Registration reason</label>
+        <input id="registry-register-note" name="note" minlength="8" maxlength="500" required>
+        <button class="button secondary" type="submit">Register model version</button>
+      </form>
+    {% elif registry.entry.lifecycle_state == "registered" %}
+      <form method="post" action="{{ url_for("main.update_model_registry", run_id=run_id) }}" class="form-stack">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="action" value="approve">
+        <label for="registry-approve-note">Approval evidence / review reason</label>
+        <input id="registry-approve-note" name="note" minlength="8" maxlength="500" required>
+        <button class="button secondary" type="submit">Approve version</button>
+      </form>
+    {% elif registry.entry.lifecycle_state == "approved" %}
+      <form method="post" action="{{ url_for("main.update_model_registry", run_id=run_id) }}" class="form-stack">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="action" value="promote">
+        <label for="registry-promote-note">Promotion reason</label>
+        <input id="registry-promote-note" name="note" minlength="8" maxlength="500" required>
+        <button class="button secondary" type="submit">Promote to production</button>
+      </form>
+      <form method="post" action="{{ url_for("main.update_model_registry", run_id=run_id) }}" class="form-stack">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="action" value="retire">
+        <label for="registry-retire-note">Retirement reason</label>
+        <input id="registry-retire-note" name="note" minlength="8" maxlength="500" required>
+        <button class="button secondary" type="submit">Retire version</button>
+      </form>
+    {% elif registry.entry.lifecycle_state == "production" %}
+      {% for version in registry.versions if version.lifecycle_state == "approved" and version.model_run_id != run_id %}
+        <form method="post" action="{{ url_for("main.update_model_registry", run_id=run_id) }}" class="form-stack">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <input type="hidden" name="action" value="rollback">
+          <input type="hidden" name="target_model_run_id" value="{{ version.model_run_id }}">
+          <label>Rollback to approved version v{{ version.version }}</label>
+          <input name="note" minlength="8" maxlength="500" placeholder="Reason for rollback" required>
+          <button class="button secondary" type="submit">Rollback to v{{ version.version }}</button>
+        </form>
+      {% endfor %}
+      <p class="footnote">A production model must be replaced or rolled back before retirement.</p>
+    {% endif %}
+  {% endif %}
+  {% if registry.events %}
+    <details>
+      <summary>Lifecycle audit history ({{ registry.events|length }} events)</summary>
+      <ol>
+        {% for event in registry.events %}
+          <li><b>{{ event.action|replace("_", " ")|title }}</b> · {{ event.from_state or "new" }} → {{ event.to_state }} · {{ event.created_at }}<br><small>{{ event.note }}</small></li>
+        {% endfor %}
+      </ol>
+    </details>
+  {% endif %}
+  <p class="footnote">Registry approval is an organization-level governance record, not an external certification. It does not override model-card limitations or legal/fairness review requirements.</p>
+</section>
+
 {% if bundle.get('target_rows_dropped', 0)|int > 0 %}
 <section class="notice" aria-label="Target coverage summary">
   <b>Rows without a usable target were excluded</b>
