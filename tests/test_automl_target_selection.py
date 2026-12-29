@@ -134,3 +134,71 @@ def test_legacy_profile_without_automl_keeps_backward_compatible_target_hint():
     ]
 
     assert _training_recommended_target({}, options) == "subscribed"
+
+
+def test_binary_target_candidate_keeps_usable_rows_when_some_labels_are_missing():
+    from bankpropensity.data.profiling import profile_dataset
+
+    frame = pd.DataFrame(
+        {"churn": ["yes"] * 24 + ["no"] * 24 + [None, "", "   ", None]}
+    )
+
+    profile = profile_dataset(frame)
+    candidate = next(
+        item for item in profile["binary_targets"] if item["name"] == "churn"
+    )
+    assessment_candidate = next(
+        item
+        for item in profile["automl"]["target_candidates"]
+        if item["name"] == "churn"
+    )
+
+    assert candidate["rows_with_target"] == 48
+    assert candidate["rows_without_target"] == 4
+    assert candidate["classes"] == ["no", "yes"]
+    assert assessment_candidate["rows_with_target"] == 48
+    assert assessment_candidate["rows_without_target"] == 4
+    assert "4 rows with missing/blank targets will be omitted" in assessment_candidate["reason"]
+
+
+def test_multiclass_target_candidate_allows_missing_labels_and_reports_coverage():
+    from bankpropensity.data.profiling import profile_dataset
+
+    frame = pd.DataFrame(
+        {"risk_grade": ["low"] * 20 + ["medium"] * 20 + ["high"] * 20 + [None] * 6}
+    )
+    profile = profile_dataset(frame)
+    candidate = next(
+        item
+        for item in profile["automl"]["target_candidates"]
+        if item["name"] == "risk_grade"
+    )
+
+    assert candidate["task_type"] == "multiclass_classification"
+    assert candidate["rows_with_target"] == 60
+    assert candidate["rows_without_target"] == 6
+    assert candidate["target_coverage_pct"] == round(60 / 66 * 100, 2)
+
+
+def test_regression_candidate_supports_numeric_text_and_invalid_target_rows():
+    from bankpropensity.data.profiling import profile_dataset
+
+    frame = pd.DataFrame(
+        {
+            "account_age": list(range(100)),
+            "revenue": [str(125.5 + index * 3.75) for index in range(100)],
+        }
+    )
+    frame.loc[0, "revenue"] = None
+    frame.loc[1, "revenue"] = "not-reported"
+    profile = profile_dataset(frame)
+    candidate = next(
+        item
+        for item in profile["automl"]["target_candidates"]
+        if item["name"] == "revenue"
+    )
+
+    assert candidate["task_type"] == "regression"
+    assert candidate["rows_with_target"] == 98
+    assert candidate["rows_without_target"] == 2
+    assert candidate["numeric_parse_pct"] == 99.0
