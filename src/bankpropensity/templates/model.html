@@ -256,13 +256,28 @@
   <section class="notice warn-notice"><b>Copied target fields excluded automatically</b><p>{{ bundle.excluded_target_proxy_columns|join(', ') }} matched the selected target on at least 99.5% of comparable rows and were excluded from model predictors.</p></section>
 {% endif %}
 {% if bundle.get('excluded_identifier_columns') %}
-  <section class="notice"><b>Identifier-like fields excluded automatically</b><p>{{ bundle.excluded_identifier_columns|join(', ') }} were removed from the predictor set because identifiers are not customer behaviour signals.</p></section>
+  <section class="notice"><b>Identifier-like fields excluded by default</b><p>{{ bundle.excluded_identifier_columns|join(', ') }} were removed to reduce memorization and potential leakage.</p></section>
+{% endif %}
+{% if bundle.get('excluded_user_columns') %}
+  <section class="notice"><b>Features excluded by your selection</b><p>{{ bundle.excluded_user_columns|join(', ') }} were not included in this training run.</p></section>
+{% endif %}
+{% if bundle.get('excluded_constant_columns') %}
+  <section class="notice"><b>Constant fields excluded</b><p>{{ bundle.excluded_constant_columns|join(', ') }} had no variation in the uploaded data.</p></section>
+{% endif %}
+{% if bundle.get('excluded_identifier_columns') %}
+  <section class="notice"><b>Identifier-like fields excluded by default</b><p>{{ bundle.excluded_identifier_columns|join(', ') }} were removed to reduce memorization and potential leakage. You can deliberately include an identifier from the dataset feature selector, but doing so may cause overfitting.</p></section>
+{% endif %}
+{% if bundle.get('included_identifier_columns') %}
+  <section class="notice warn-notice"><b>Identifier fields included by explicit selection</b><p>{{ bundle.included_identifier_columns|join(', ') }} were retained because you explicitly selected them. Review the risk of memorization and poor generalization.</p></section>
+{% endif %}
+{% if bundle.get('excluded_time_columns') %}
+  <section class="notice"><b>Validation-only date fields</b><p>{{ bundle.excluded_time_columns|join(', ') }} were used to create chronological partitions but were not included as model predictors.</p></section>
 {% endif %}
 {% if bundle.get('date_columns') %}
   <section class="notice"><b>Date fields parsed as temporal predictors</b><p>{{ bundle.date_columns|join(', ') }} were converted to numeric time values and standardized using training data only.</p></section>
 {% endif %}
 {% if bundle.get('excluded_group_columns') %}
-  <section class="notice"><b>Group identifiers excluded</b><p>{{ bundle.excluded_group_columns|join(', ') }} were used only to keep customer groups separate across validation partitions.</p></section>
+  <section class="notice"><b>Group identifiers excluded</b><p>{{ bundle.excluded_group_columns|join(', ') }} were used only to keep related records together across validation partitions.</p></section>
 {% endif %}
 {% if bundle.get('excluded_subgroup_columns') %}
   <section class="notice"><b>Subgroup field excluded from predictors</b><p>{{ bundle.excluded_subgroup_columns|join(', ') }} was excluded from model inputs for descriptive subgroup evaluation.</p></section>
