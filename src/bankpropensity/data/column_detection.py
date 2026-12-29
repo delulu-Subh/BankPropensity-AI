@@ -31,7 +31,7 @@ def _is_month_label_column(values: pd.Series, column_name: str) -> bool:
         return False
 
     labels = values.astype("string").str.strip().str.casefold().str.rstrip(".").dropna()
-    if labels.empty or labels.nunique() > 12:
+    if labels.empty or labels.nunique() > 13:
         return False
     month_name_ratio = float(labels.isin(_MONTH_NAME_LABELS).mean())
     if month_name_ratio >= 0.90:
