@@ -264,6 +264,39 @@ def test_postgres_tenant_rls_and_worker_role_separation():
             )
             assert cursor.rowcount == 0
 
+        # Exercise cross-tenant UPDATE and DELETE across every tenant-owned table.
+        # A zero-row RLS result or an explicit privilege denial is acceptable;
+        # any changed row or successful cross-tenant mutation is a release failure.
+        cross_tenant_mutation_targets = (
+            ("organizations", "name", "id", str(org_b)),
+            ("users", "display_name", "id", str(user_b)),
+            ("memberships", "role", "organization_id", str(org_b)),
+            ("datasets", "filename", "organization_id", str(org_b)),
+            ("model_runs", "status", "organization_id", str(org_b)),
+            ("jobs", "status", "organization_id", str(org_b)),
+            ("job_outbox", "status", "organization_id", str(org_b)),
+            ("idempotency_keys", "expires_at", "organization_id", str(org_b)),
+            ("audit_events", "action", "organization_id", str(org_b)),
+        )
+        for table, column, tenant_column, foreign_tenant_id in cross_tenant_mutation_targets:
+            statements = (
+                f"UPDATE {table} SET {column} = {column} WHERE {tenant_column} = ?",
+                f"DELETE FROM {table} WHERE {tenant_column} = ?",
+            )
+            for statement in statements:
+                try:
+                    with web_db.transaction(
+                        org_id=str(org_a), user_id=str(user_a)
+                    ) as session:
+                        cursor = session.execute(statement, (foreign_tenant_id,))
+                        assert cursor.rowcount == 0, (
+                            f"Cross-tenant mutation unexpectedly affected {table}: "
+                            f"{statement}"
+                        )
+                except psycopg.errors.InsufficientPrivilege:
+                    # The role may be denied the mutation entirely; that is also safe.
+                    continue
+
         with web_db.transaction(org_id=str(org_a), user_id=str(user_a)) as session:
             session.execute(
                 "UPDATE model_runs SET status = 'deleting' "
