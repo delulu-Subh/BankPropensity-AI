@@ -151,5 +151,9 @@ def test_sqlite_upgrade_preserves_jobs_outbox_and_idempotency_and_accepts_new_ki
 
     with sqlite3.connect(database_path) as connection:
         violations = connection.execute("PRAGMA foreign_key_check").fetchall()
+        index_names = {
+            row[1] for row in connection.execute("PRAGMA index_list('jobs')").fetchall()
+        }
     assert violations == []
+    assert "jobs_export_lookup_idx" in index_names
     db.close()
