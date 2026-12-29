@@ -20,7 +20,7 @@ from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
 from bankpropensity.data.column_detection import infer_date_columns, infer_identifier_columns
 from bankpropensity.data.dates import date_value_to_epoch_days
-from bankpropensity.data.profiling import profile_dataset
+from bankpropensity.data.profiling import POST_OUTCOME_TERMS, profile_dataset
 from bankpropensity.modeling.preprocessing import normalize_input_features
 
 MIN_CLUSTER_ROWS = 10
@@ -97,6 +97,9 @@ def _feature_schema(
             continue
         if name in target_names or lowered in _OUTCOME_FIELD_NAMES:
             excluded[name] = "potential outcome or target field"
+            continue
+        if any(term in lowered for term in POST_OUTCOME_TERMS):
+            excluded[name] = "post-outcome or campaign-interaction field"
             continue
         if int(series.nunique(dropna=True)) <= 1:
             excluded[name] = "constant or entirely missing"
@@ -301,6 +304,14 @@ def _workbook_bytes(
         ("Features used", summary["feature_count"]),
         ("Feature columns", ", ".join(summary["features_used"])),
         ("Features excluded", summary["excluded_feature_count"]),
+        (
+            "Exclusion reasons",
+            "; ".join(
+                f"{item['column']}: {item['reason']}"
+                for item in summary.get("features_excluded", [])
+            )
+            or "No fields were excluded.",
+        ),
     ]
     for key, value in summary.items():
         if key not in {
@@ -310,6 +321,7 @@ def _workbook_bytes(
             "feature_count",
             "features_used",
             "excluded_feature_count",
+            "features_excluded",
             "cluster_sizes",
         }:
             overview_rows.append((key.replace("_", " ").title(), value))
@@ -394,6 +406,10 @@ def run_unsupervised_analysis(
         "feature_count": int(len(selected)),
         "features_used": selected,
         "excluded_feature_count": int(len(excluded)),
+        "features_excluded": [
+            {"column": name, "reason": reason}
+            for name, reason in sorted(excluded.items())
+        ],
     }
 
     if method == "kmeans":
