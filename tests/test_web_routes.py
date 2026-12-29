@@ -98,6 +98,54 @@ def _csrf_token(client, path="/"):
     return match.group(1) if match else ""
 
 
+def test_upload_automatically_queues_and_executes_supported_analyses(tmp_path):
+    app, org, _user = _make_app_and_user(tmp_path, csrf_enabled=False)
+    client = _login(app.test_client())
+    store = Storage(tmp_path, signing_key=app.config["ARTIFACT_SIGNING_KEY"])
+
+    uploaded = client.post(
+        "/datasets/upload",
+        data={"file": (BytesIO(sample_csv()), "autonomous-analysis.csv")},
+        content_type="multipart/form-data",
+    )
+    assert uploaded.status_code == 302
+    dataset_url = uploaded.headers["Location"]
+    dataset_id = dataset_url.rstrip("/").split("/")[-1]
+
+    page = client.get(dataset_url)
+    assert page.status_code == 200
+    html = page.get_data(as_text=True)
+    assert "Analyses started automatically" in html
+    assert "Automatic binary classification" in html
+
+    with app.extensions["db"].transaction(org_id=org["id"]) as session:
+        rows = session.fetchall(
+            "SELECT id, kind, status, dataset_id, payload FROM jobs "
+            "WHERE organization_id = ? AND dataset_id = ? ORDER BY created_at, id",
+            (org["id"], dataset_id),
+        )
+    kinds = [row["kind"] for row in rows]
+    assert "train" in kinds
+    assert "unsupervised_analysis" in kinds
+    assert kinds.count("unsupervised_analysis") == 2
+    assert all(row["dataset_id"] == dataset_id for row in rows)
+    assert all(json.loads(row["payload"]).get("auto_triggered") is True for row in rows)
+
+    completed = {}
+    for row in rows:
+        completed[row["id"]] = _run_until_job_terminal(
+            app, client, store, row["id"], max_steps=8
+        )
+        assert completed[row["id"]]["status"] == "succeeded"
+
+    refreshed = client.get(dataset_url)
+    assert refreshed.status_code == 200
+    refreshed_html = refreshed.get_data(as_text=True)
+    assert "Succeeded" in refreshed_html
+    assert "Automatic record segmentation" in refreshed_html
+    assert "Automatic anomaly detection" in refreshed_html
+
+
 def test_upload_train_predict_batch_and_exports(tmp_path):
     app, _org, _user = _make_app_and_user(tmp_path, csrf_enabled=False)
     client = _login(app.test_client())
