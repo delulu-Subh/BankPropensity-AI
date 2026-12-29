@@ -351,7 +351,8 @@ def train_models(
     # A provided include list is an explicit user selection. This enables a deliberate
     # identifier override while preserving automatic removal of copied targets and strong leakage.
     explicit_included = (
-        {str(col).strip() for col in include_columns if str(col).strip()}
+        {str(col).strip() for col in include_columns
+         if str(col).strip() and str(col).strip() != target_column}
         if include_columns is not None
         else None
     )
