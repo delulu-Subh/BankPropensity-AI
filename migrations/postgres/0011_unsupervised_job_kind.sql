@@ -14,6 +14,8 @@ ALTER TABLE jobs
         )
     );
 
+-- Replace the original resource-kind constraint with one that accepts dataset-scoped
+-- supervised training and dataset-scoped unsupervised analysis jobs.
 ALTER TABLE jobs
     DROP CONSTRAINT IF EXISTS jobs_check;
 
