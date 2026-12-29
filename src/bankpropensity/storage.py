@@ -818,7 +818,8 @@ class S3Storage(Storage):
             return True
         except Exception as exc:
             if self._missing_object(exc):
-                path.unlink(missing_ok=True)
+                # Keep any previously published cache entry intact for requests that
+                # already opened it. Callers still receive False and must fail closed.
                 return False
             raise ArtifactIntegrityError(
                 "Could not retrieve the requested artifact from S3 storage."
@@ -944,7 +945,8 @@ class S3Storage(Storage):
         target = Path(path)
         if not target.is_absolute():
             target = self.root / target
-        self._download_remote_file(target)
+        if not self._download_remote_file(target):
+            raise FileNotFoundError("Stored artifact was not found.")
         return super().read_secure_file(target, migrate_legacy=migrate_legacy)
 
     def save_dataset(
