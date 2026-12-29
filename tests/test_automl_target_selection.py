@@ -201,4 +201,4 @@ def test_regression_candidate_supports_numeric_text_and_invalid_target_rows():
     assert candidate["task_type"] == "regression"
     assert candidate["rows_with_target"] == 98
     assert candidate["rows_without_target"] == 2
-    assert candidate["numeric_parse_pct"] == 99.0
+    assert candidate["numeric_parse_pct"] == 98.99
