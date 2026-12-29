@@ -19,7 +19,7 @@ from bankpropensity.jobs import (
     reclaim_stale_jobs,
 )
 from bankpropensity.logging_utils import configure_logging
-from bankpropensity.storage import Storage
+from bankpropensity.storage import Storage, create_storage
 from bankpropensity.worker_health import write_worker_heartbeat
 
 logger = logging.getLogger("bankpropensity.worker")
@@ -79,7 +79,7 @@ def build_worker_dependencies() -> tuple[Database, Storage]:
         )
     if environment == "production":
         validate_postgres_runtime_role(db, worker=True)
-    return db, Storage(
+    return db, create_storage(
         data_root,
         signing_key=signing_key,
         encryption_key=encryption_key,
