@@ -956,7 +956,17 @@ def _queue_automatic_dataset_analyses(
                 kind=kind,
                 dataset_id=dataset_id,
                 payload={**payload, "auto_triggered": True},
-                idempotency_key=secrets.token_hex(16),
+                idempotency_key=hashlib.sha256(
+                    (
+                        "bankpropensity-auto-analysis-v1\\0"
+                        + dataset_id
+                        + "\\0"
+                        + kind
+                        + "\\0"
+                        + json.dumps(payload, sort_keys=True, separators=(",", ":"))
+                    ).encode("utf-8")
+                ).hexdigest(),
+                idempotency_ttl_hours=24 * 365 * 10,
                 request_id=getattr(g, "request_id", None),
                 source_ip=request.remote_addr,
             )
@@ -1180,6 +1190,53 @@ def _queue_automatic_dataset_analyses(
     return state
 
 
+def _resume_automatic_dataset_analyses(dataset_row: dict[str, Any]) -> bool:
+    """Resume upload-triggered analysis after a crash or transient enqueue failure."""
+    metadata = json_loads(dataset_row.get("metadata"), {})
+    if not isinstance(metadata, dict):
+        metadata = {}
+    prior_state = metadata.get("auto_analysis")
+    if isinstance(prior_state, dict) and not prior_state.get("errors"):
+        return True
+
+    dataset_id = str(dataset_row.get("id") or "")
+    if not dataset_id:
+        return False
+    try:
+        frame = _storage().load_dataset(dataset_id)
+        profile = metadata.get("profile")
+        if not isinstance(profile, dict):
+            profile = profile_dataset(frame)
+            metadata["profile"] = profile
+        resumed_state = _queue_automatic_dataset_analyses(
+            dataset_id,
+            frame,
+            profile,
+        )
+        metadata["auto_analysis"] = resumed_state
+        with _db().transaction(
+            org_id=g.user["organization_id"],
+            user_id=g.user["user_id"],
+        ) as session:
+            updated = session.execute(
+                "UPDATE datasets SET metadata = ? WHERE organization_id = ? AND id = ?",
+                (
+                    json_dumps(metadata),
+                    g.user["organization_id"],
+                    dataset_id,
+                ),
+            )
+            if getattr(updated, "rowcount", 1) == 0:
+                raise RuntimeError("Dataset disappeared during automatic-analysis recovery.")
+        return True
+    except Exception:
+        current_app.logger.exception(
+            "Could not resume automatic dataset analysis dataset_id=%s",
+            dataset_id,
+        )
+        return False
+
+
 def _upload_request_fingerprint(
     stream: Any,
     *,
@@ -1255,7 +1312,7 @@ def upload_dataset():
             org_id=g.user["organization_id"], user_id=g.user["user_id"]
         ) as check:
             existing = check.fetchone(
-                "SELECT id, upload_request_fingerprint, status FROM datasets "
+                "SELECT id, upload_request_fingerprint, status, metadata FROM datasets "
                 "WHERE organization_id = ? AND created_by = ? AND upload_request_key = ?",
                 (
                     g.user["organization_id"],
@@ -1269,6 +1326,12 @@ def upload_dataset():
                 upload_fingerprint,
             )
             if same_payload and existing.get("status") == "ready":
+                if not _resume_automatic_dataset_analyses(existing):
+                    return _render_upload_error(
+                        "The dataset was saved, but automatic analysis recovery failed. "
+                        "Retry this same upload token to resume it.",
+                        503,
+                    )
                 return redirect(
                     url_for("main.dataset_detail", dataset_id=str(existing["id"]))
                 )
@@ -1384,6 +1447,12 @@ def upload_dataset():
                     upload_fingerprint,
                 )
                 if same_payload and existing.get("status") == "ready":
+                    if not _resume_automatic_dataset_analyses(existing):
+                        return _render_upload_error(
+                            "The dataset was saved, but automatic analysis recovery failed. "
+                            "Retry this same upload token to resume it.",
+                            503,
+                        )
                     return redirect(
                         url_for("main.dataset_detail", dataset_id=str(existing["id"]))
                     )
