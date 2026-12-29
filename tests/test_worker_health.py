@@ -30,6 +30,13 @@ def test_worker_and_web_default_to_the_same_instance_volume(monkeypatch, tmp_pat
     assert not list(tmp_path.glob("*.tmp"))
 
 
+def test_worker_heartbeat_falls_back_to_instance_directory(monkeypatch, tmp_path):
+    monkeypatch.delenv("BANKPROPENSITY_INSTANCE", raising=False)
+    monkeypatch.delenv("BANKPROPENSITY_WORKER_HEARTBEAT_FILE", raising=False)
+    monkeypatch.chdir(tmp_path)
+    assert heartbeat_path() == tmp_path / "instance" / ".worker-heartbeat"
+
+
 def test_worker_heartbeat_override_is_honored(monkeypatch, tmp_path):
     override = tmp_path / "shared" / "worker-health" / "heartbeat"
     monkeypatch.setenv("BANKPROPENSITY_WORKER_HEARTBEAT_FILE", str(override))
