@@ -685,9 +685,9 @@ def test_postgres_dataset_upload_reconciles_after_commit_acknowledgement_loss(
     import re
     from contextlib import contextmanager
 
+    from bankpropensity import web
     from bankpropensity.auth import hash_password
     from bankpropensity.web import create_app
-    from bankpropensity import web
 
     organization_id = uuid.uuid4()
     user_id = uuid.uuid4()
