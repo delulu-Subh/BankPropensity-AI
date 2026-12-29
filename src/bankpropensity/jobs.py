@@ -19,6 +19,7 @@ from bankpropensity.db import Database, json_dumps, json_loads, utcnow_iso
 from bankpropensity.metrics_obs import metrics
 from bankpropensity.modeling.exports import csv_bytes, metrics_xlsx_bytes
 from bankpropensity.modeling.trainer import score_frame, train_models
+from bankpropensity.modeling.unsupervised import run_unsupervised_analysis
 from bankpropensity.reporting import build_decision_report
 from bankpropensity.storage import Storage, new_id, validate_id
 from bankpropensity.worker_health import write_worker_heartbeat
@@ -58,7 +59,7 @@ def enqueue_job(
     source_ip: str | None = None,
 ) -> dict[str, Any]:
     """Create a job AND its transactional outbox event in one ACID commit."""
-    if kind not in {"train", "batch_score", "report_pdf", "metrics_xlsx"}:
+    if kind not in {"train", "batch_score", "report_pdf", "metrics_xlsx", "unsupervised_analysis"}:
         raise ValueError(f"Unsupported job kind: {kind}")
 
     clean_key = (idempotency_key or "").strip()[:128] or None
@@ -516,6 +517,53 @@ def _execute_job_inner(
                 "missing_input_columns": list(
                     scored.attrs.get("missing_input_columns") or []
                 ),
+            }
+
+        elif kind == "unsupervised_analysis":
+            dataset_id = str(job.get("dataset_id") or "")
+            with db.transaction(org_id=org_id) as s:
+                ds = s.fetchone(
+                    "SELECT id, filename, deleted_at FROM datasets "
+                    "WHERE organization_id = ? AND id = ?",
+                    (org_id, dataset_id),
+                )
+            if not ds or ds.get("deleted_at"):
+                raise FileNotFoundError("Dataset was not found for this organization.")
+            frame = store.load_dataset(dataset_id)
+            dataset_metadata = store.dataset_metadata(dataset_id)
+            _update_job_progress(db, organization_id=org_id, job_id=job_id, progress=10)
+            analysis_summary, workbook_bytes = run_unsupervised_analysis(
+                frame,
+                method=str(payload.get("method", "")),
+                cluster_count=payload.get("cluster_count"),
+                contamination=float(payload.get("contamination", 0.05)),
+                dataset_profile=dataset_metadata.get("profile"),
+                progress_callback=lambda percent: _update_job_progress(
+                    db,
+                    organization_id=org_id,
+                    job_id=job_id,
+                    progress=min(95, 10 + int(percent * 0.85)),
+                ),
+            )
+            export_id = new_id()
+            store.save_export(export_id, ".xlsx", workbook_bytes)
+            method_label = str(analysis_summary["method_label"])
+            result = {
+                "export_id": export_id,
+                "extension": ".xlsx",
+                "download_name": (
+                    f"bankpropensity_{analysis_summary['method']}_{job_id[:8]}.xlsx"
+                ),
+                "analysis_method": str(analysis_summary["method"]),
+                "method_label": method_label,
+                "rows_analyzed": int(analysis_summary["rows_analyzed"]),
+                "feature_count": int(analysis_summary["feature_count"]),
+                "features_excluded": int(analysis_summary["excluded_feature_count"]),
+                "features_used": list(analysis_summary["features_used"]),
+                "cluster_count": analysis_summary.get("cluster_count"),
+                "silhouette_score": analysis_summary.get("silhouette_score"),
+                "anomaly_count": analysis_summary.get("anomaly_count"),
+                "anomaly_pct": analysis_summary.get("anomaly_pct"),
             }
 
         elif kind == "report_pdf":
