@@ -33,6 +33,9 @@ allowed_upload_extensions = GUARD["_allowed_upload_extensions"]
         "from builtins import __import__ as dynamic_import; "
         "dynamic_import('PIL.ImageMath')",
         "importlib.import_module('PIL' + '.' + 'ImageMath')",
+        "loader = __import__('importlib'); loader.import_module('PIL.' + 'ImageMath')",
+        "import builtins as runtime; loader = runtime.__import__('importlib'); "
+        "loader.import_module('PIL.ImageMath')",
         "__import__(module_name)",
         "__import__('PIL.Image')",
         "module = importlib.import_module('PIL'); getattr(module, 'ImageMath')",
@@ -50,6 +53,7 @@ def test_pillow_import_or_dynamic_imagemath_reference_is_rejected(source):
         "from openpyxl import load_workbook",
         "from reportlab.pdfgen import canvas",
         "import pandas as pd",
+        "loader = __import__('importlib'); loader.import_module('.io', __name__)",
         "from importlib import import_module; import_module('.io', __name__)",
         "import importlib as loader; loader.import_module('.profiling', __name__)",
     ],
