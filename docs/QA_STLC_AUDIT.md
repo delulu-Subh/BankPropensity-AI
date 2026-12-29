@@ -1,7 +1,8 @@
 # BankPropensity AI — QA / STLC Release Audit
 
-Reviewed PR branch head: `7605159f95b6c49d68cdaeec7bb0a610f713ed31` (version 2.3.30), based on `main` at `13df9b9721a0f08641a9baeb92cc1d1831ceb94d`.
+Reviewed PR branch head: `4fce8aea8fa978fe2f48a545522fc6a07daa38f0` (version 2.3.30), based on `main` at `13df9b9721a0f08641a9baeb92cc1d1831ceb94d`.
 Pull request: #27, enterprise STLC and release hardening.
+Latest verified CI: [run 52620886833](https://github.com/delulu-Subh/BankPropensity-AI/actions/runs/52620886833) passed 7/7 jobs on the reviewed head. Python 3.10/3.11/3.12 each reported 435 passed and 1 skipped; 9 dedicated PostgreSQL TLS/RLS/role tests passed. The browser job passed Chromium/Firefox/WebKit upload/profile/delete and responsive checks, plus authenticated ML training, job polling, single/batch scoring, XLSX/PDF exports, offline polling recovery, logout session revocation, anonymous denial and cross-tenant isolation.
 Decision: the public Free Render deployment remains a demo and is not approved for production use.
 
 ## Current deployment evidence — 2026-12-30
@@ -83,7 +84,7 @@ The k6 script in performance/k6_readiness_gate.js is readiness-only, not an auth
 
 ## Remaining release gates
 
-- [x] GitHub Actions pass across Python 3.10/3.11/3.12, PostgreSQL/RLS, browser, dependency audit and Docker (run 52609671904; 435 passed and 1 skipped per Python version; 9 live PostgreSQL tests).
+- [x] GitHub Actions pass across Python 3.10/3.11/3.12, PostgreSQL/RLS, Chromium/Firefox/WebKit and authenticated ML browser E2E, dependency audit and Docker (run 52620886833; 435 passed and 1 skipped per Python version; 9 dedicated PostgreSQL integration tests).
 - [ ] Confirm production web/worker processes share the heartbeat volume.
 - [ ] Configure durable storage and encrypted off-site backups, then execute a real restore drill.
 - [x] Extend PostgreSQL RLS, concurrent idempotency/worker-claim races and transaction-boundary recovery across tenant-owned tables (dedicated PostgreSQL CI).
