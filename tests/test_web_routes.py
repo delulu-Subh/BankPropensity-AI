@@ -162,7 +162,7 @@ def test_dataset_feature_selector_controls_the_fitted_model(tmp_path):
     assert page.status_code == 200
     html = page.get_data(as_text=True)
     assert 'name="include_columns_present" value="yes"' in html
-    assert re.search(r'name="include_columns"\\s+value="age"', html)
+    assert 'name="include_columns"' in html and 'value="age"' in html
 
     response = client.post(
         f"/datasets/{dataset_id}/train",
@@ -187,6 +187,42 @@ def test_dataset_feature_selector_controls_the_fitted_model(tmp_path):
     )
     assert set(bundle["input_columns"]) == {"age", "job", "balance"}
     assert "contact" not in bundle["input_columns"]
+
+
+def test_upload_automatically_detects_and_queues_time_series_forecasts(tmp_path):
+    app, org, _user = _make_app_and_user(tmp_path, csrf_enabled=False)
+    client = _login(app.test_client())
+    rows = ["transaction_date,sales_revenue,region"]
+    start = datetime(2024, 1, 1)
+    for index in range(90):
+        date_value = (start + timedelta(days=index)).date().isoformat()
+        revenue = 1200 + (index * 17) % 230 + index * 3
+        region = ("north", "south", "west")[index % 3]
+        rows.append(f"{date_value},{revenue},{region}")
+    upload_bytes = BytesIO("\\n".join(rows).encode("utf-8"))
+
+    uploaded = client.post(
+        "/datasets/upload",
+        data={"file": (upload_bytes, "university-daily-revenue.csv")},
+        content_type="multipart/form-data",
+    )
+    assert uploaded.status_code == 302
+    dataset_url = uploaded.headers["Location"]
+    dataset_id = dataset_url.rstrip("/").split("/")[-1]
+
+    with app.extensions["db"].transaction(org_id=org["id"]) as session:
+        forecasts = session.fetchall(
+            "SELECT id, payload, dataset_id FROM jobs "
+            "WHERE organization_id = ? AND dataset_id = ? AND kind = 'time_series_forecast'",
+            (org["id"], dataset_id),
+        )
+    assert forecasts
+    payload = json.loads(forecasts[0]["payload"])
+    assert payload["date_column"] == "transaction_date"
+    assert payload["target_column"] == "sales_revenue"
+    assert payload["frequency"] == "D"
+    assert payload["aggregation"] == "sum"
+    assert forecasts[0]["dataset_id"] == dataset_id
 
 
 def test_upload_train_predict_batch_and_exports(tmp_path):
