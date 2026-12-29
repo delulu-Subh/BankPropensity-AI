@@ -34,6 +34,7 @@ from sklearn.metrics import (
 )
 from sklearn.model_selection import GroupShuffleSplit, train_test_split
 
+from bankpropensity.data.automl import detect_target_leakage
 from bankpropensity.data.column_detection import (
     infer_boolean_columns,
     infer_date_columns,
@@ -537,10 +538,20 @@ def train_multitask_models(
         for column in (exclude_columns or [])
         if str(column).strip()
     }
+    leakage_assessment = detect_target_leakage(frame, target_column)
+    excluded_target_proxy_columns = [
+        str(item["column"])
+        for item in leakage_assessment
+        if item.get("severity") == "critical" and item.get("auto_exclude")
+    ]
+    excluded_post_outcome_columns = [
+        str(item["column"])
+        for item in leakage_assessment
+        if item.get("severity") == "warning" and item.get("auto_exclude")
+    ]
     excluded_outcome_columns = [
         str(column) for column in X.columns if str(column) in explicit_excluded
     ]
-    excluded_target_proxy_columns = _target_copy_columns(frame, target_column)
     excluded_identifier_columns = infer_identifier_columns(X)
     excluded_constant_columns = [
         str(column) for column in X.columns if int(X[column].nunique(dropna=True)) <= 1
@@ -550,13 +561,13 @@ def train_multitask_models(
         if split_strategy == "group" and group_column
         else []
     )
-    # Generic labels such as "duration" or "status" are not excluded by name alone.
-    # Selected-target leakage checks and explicit user exclusions handle that risk.
-    excluded_post_outcome_columns: list[str] = []
+    # Generic labels such as "duration" or "status" remain review warnings; only strong
+    # post-event signals and copied outcomes are excluded automatically.
     columns_to_drop = list(
         dict.fromkeys(
             excluded_outcome_columns
             + excluded_target_proxy_columns
+            + excluded_post_outcome_columns
             + excluded_identifier_columns
             + excluded_constant_columns
             + excluded_group_columns
