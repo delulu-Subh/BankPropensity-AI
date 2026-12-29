@@ -179,3 +179,20 @@ def test_s3_production_rejects_plain_http_custom_endpoint(tmp_path, monkeypatch)
             encryption_key="s3-test-encryption-key-with-more-than-32-characters",
             s3_client=FakeS3Client(),
         )
+
+
+def test_s3_cache_refuses_symlinked_ancestor_before_writing(tmp_path):
+    client = FakeS3Client()
+    store = build_store(tmp_path, client)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    linked = store.root / "linked"
+    try:
+        linked.symlink_to(outside, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("Symlink creation is not available on this platform.")
+
+    with pytest.raises(ArtifactIntegrityError, match="symlinked path component"):
+        store.write_secure_file(linked / "stolen.bin", b"must not be written")
+    assert list(outside.iterdir()) == []
+    assert not client.objects
