@@ -97,7 +97,7 @@ def _assert_upload_accessibility(page) -> None:
 
 
 def _simulate_lost_upload_response(page, base_url: str, csv_data: bytes) -> None:
-    """Commit an upload, discard its acknowledgement, then retry through the real browser form."""
+    """Exercise offline failure and post-commit lost-response retries in a real browser."""
     original_token = page.locator('input[name="upload_request_key"]').input_value()
     csrf_token = page.locator('form.upload-panel input[name="csrf_token"]').input_value()
     if not original_token or len(original_token) != 32:
@@ -131,12 +131,41 @@ def _simulate_lost_upload_response(page, base_url: str, csv_data: bytes) -> None
             f"The first upload did not resolve to a saved dataset: {first_committed_url}."
         )
 
+    # Simulate a genuine browser-offline submission while the user still has the
+    # original form open. The request must fail before reaching the server; reconnecting
+    # must leave the request token and selected file intact for a safe retry.
+    page.context.set_offline(True)
+    try:
+        offline_result = page.evaluate(
+            """async () => {
+              const form = document.querySelector("form.upload-panel");
+              if (!form) throw new Error("Upload form is missing.");
+              try {
+                const response = await fetch(form.action || window.location.href, {
+                  method: "POST",
+                  body: new FormData(form),
+                  credentials: "same-origin"
+                });
+                return {networkError: false, status: response.status};
+              } catch (error) {
+                return {networkError: true, name: error?.name || "Error"};
+              }
+            }"""
+        )
+    finally:
+        page.context.set_offline(False)
+    if not offline_result.get("networkError"):
+        raise AssertionError(
+            "A browser-offline upload unexpectedly reached the server: "
+            f"{offline_result}."
+        )
+
     # The browser remains on the original form and must retry with exactly the same key.
     if not page.url.endswith("/datasets/upload"):
         raise AssertionError("The simulated lost acknowledgement unexpectedly navigated the UI.")
     token = page.locator('input[name="upload_request_key"]').input_value()
     if token != original_token:
-        raise AssertionError("The upload request token changed after the discarded response.")
+        raise AssertionError("The upload request token changed after a failed or discarded upload response.")
 
     page.get_by_role("button", name=re.compile("Upload and profile")).click()
     page.wait_for_url(re.compile(r"/datasets/[a-f0-9]{32}$"), timeout=15_000)
