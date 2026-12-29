@@ -794,11 +794,15 @@ def test_job_idempotency_retention_is_bounded_and_supports_recovery_keys(tmp_pat
         email="long-idempotency@release-gate.test",
         role="owner",
     )
+    client = app.test_client()
+    login(client, "long-idempotency@release-gate.test")
+    dataset_id = upload_csv(client)
     job = enqueue_job(
         db,
         organization_id=organization["id"],
         requested_by=user["id"],
         kind="unsupervised_analysis",
+        dataset_id=dataset_id,
         payload={"analysis": "profile"},
         idempotency_key="durable-auto-analysis-key",
         idempotency_ttl_hours=24 * 365 * 10,
@@ -822,6 +826,7 @@ def test_job_idempotency_retention_is_bounded_and_supports_recovery_keys(tmp_pat
             organization_id=organization["id"],
             requested_by=user["id"],
             kind="unsupervised_analysis",
+            dataset_id=dataset_id,
             payload={"analysis": "invalid-ttl"},
             idempotency_key="invalid-retention-key",
             idempotency_ttl_hours=0,
