@@ -314,7 +314,7 @@ def test_metrics_workbook_has_readable_tables_and_correct_feature_direction_labe
     workbook.close()
 
 
-def test_other_outcome_columns_are_excluded_from_predictors():
+def test_unrelated_outcome_like_columns_remain_predictors_without_leakage_evidence():
     frame = make_frame(520)
     rng = np.random.default_rng(9)
 
@@ -333,8 +333,8 @@ def test_other_outcome_columns_are_excluded_from_predictors():
         rf_estimators=25,
     )
 
-    assert "subscribed" in bundle["excluded_outcome_columns"]
-    assert "subscribed" not in bundle["input_columns"]
+    assert "subscribed" in bundle["input_columns"]
+    assert "subscribed" not in bundle["excluded_outcome_columns"]
 
     scored = score_frame(
         bundle,
