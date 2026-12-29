@@ -6,7 +6,6 @@ PostgreSQL RLS active; this command intentionally cannot enumerate other tenants
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 import uuid
