@@ -1089,6 +1089,18 @@ def _render_dataset_detail(
                     )
         except FileNotFoundError:
             target_options = []
+    organization_id = str(dataset_row.get("organization_id") or g.user["organization_id"])
+    with _db().transaction(org_id=organization_id) as session_db:
+        analysis_jobs = session_db.fetchall(
+            "SELECT id, kind, status, progress, error_message, created_at, result "
+            "FROM jobs WHERE organization_id = ? AND dataset_id = ? "
+            "AND kind IN ('train', 'unsupervised_analysis', 'time_series_forecast') "
+            "ORDER BY created_at DESC, id DESC LIMIT 12",
+            (organization_id, str(dataset_row["id"])),
+        )
+    for analysis_job in analysis_jobs:
+        analysis_job["result"] = json_loads(analysis_job.get("result"), {})
+
     automl_assessment = profile.get("automl")
     if automl_assessment:
         candidates = automl_assessment.get("target_candidates") or []
@@ -1127,6 +1139,7 @@ def _render_dataset_detail(
             idempotency_key=secrets.token_hex(16),
             analysis_idempotency_key=secrets.token_hex(16),
             forecast_idempotency_key=secrets.token_hex(16),
+            analysis_jobs=analysis_jobs,
         ),
         status_code,
     )
