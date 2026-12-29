@@ -759,13 +759,11 @@ def test_dataset_upload_replay_resumes_interrupted_automatic_analysis(tmp_path, 
     )
     assert replay.status_code == 302
     assert replay.headers["Location"].rstrip("/").endswith(str(committed["id"]))
-    assert calls == [(str(committed["id"]), len(CSV) * 0 + 9, True)] or (
-        calls[0][0] == str(committed["id"])
-        and calls[1][0] == str(committed["id"])
-        and calls[0][1] == calls[1][1] > 0
-        and calls[0][2]
-        and calls[1][2]
-    )
+    assert len(calls) == 2
+    assert calls[0][0] == calls[1][0] == str(committed["id"])
+    assert calls[0][1] == calls[1][1] > 0
+    assert calls[0][2] is True
+    assert calls[1][2] is True
 
     with db.transaction(
         org_id=organization["id"], user_id=user["id"]
