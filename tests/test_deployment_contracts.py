@@ -40,7 +40,9 @@ def compose_config():
                     "BANKPROPENSITY_WORKER_HEARTBEAT_FILE": HEARTBEAT,
                     "BANKPROPENSITY_ARTIFACT_SIGNING_KEY": SIGNING_KEY,
                     "BANKPROPENSITY_STORAGE_ENCRYPTION_KEY": ENCRYPTION_KEY,
-                    "BANKPROPENSITY_WORKER_DATABASE_URL": "postgresql://worker-role@postgres/bankpropensity",
+                    "BANKPROPENSITY_WORKER_DATABASE_URL": (
+                        "postgresql://worker-role@postgres/bankpropensity"
+                    ),
                 },
                 "volumes": [
                     {"type": "volume", "source": "bankpropensity_artifacts", "target": INSTANCE}
