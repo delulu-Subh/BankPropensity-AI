@@ -777,11 +777,11 @@ def test_postgres_dataset_upload_reconciles_after_commit_acknowledgement_loss(
         monkeypatch.setattr(db, "transaction", transaction_with_lost_post_commit_ack)
         monkeypatch.setattr(web, "_queue_automatic_dataset_analyses", no_automatic_jobs)
         csv_payload = (
-            b"age,segment,subscribed\\n"
-            b"24,retail,yes\\n"
-            b"28,small_business,no\\n"
-            b"31,retail,yes\\n"
-            b"35,small_business,no\\n"
+            b"age,segment,subscribed\n"
+            b"24,retail,yes\n"
+            b"28,small_business,no\n"
+            b"31,retail,yes\n"
+            b"35,small_business,no\n"
         )
         response = client.post(
             "/datasets/upload",
