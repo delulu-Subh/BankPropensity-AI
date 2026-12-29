@@ -1132,15 +1132,21 @@ def forecast_dataset(dataset_id: str):
         profile = (dataset_row.get("metadata") or {}).get("profile") or {}
         date_columns = set(profile.get("date_columns") or [])
         numeric_columns = set(profile.get("numeric_columns") or [])
+        known_columns = {
+            str(column.get("name"))
+            for column in (profile.get("columns") or [])
+            if isinstance(column, dict) and column.get("name")
+        }
         if not date_column:
             raise ValueError("Choose a date/time column for the forecast.")
         if not target_column:
             raise ValueError("Choose a numeric target to forecast.")
+        if known_columns and date_column not in known_columns:
+            raise ValueError("Choose a date/time column from this dataset.")
         if date_columns and date_column not in date_columns:
-            raise ValueError(
-                f"'{date_column}' is not recognized as a date/time column. "
-                "Review its date format in the dataset profile."
-            )
+            # Manual selection is allowed for non-standard date formats. The worker
+            # validates every value and refuses to fabricate an unusable series.
+            pass
         if numeric_columns and target_column not in numeric_columns:
             raise ValueError(
                 f"'{target_column}' is not a numeric feature. Forecasting requires "
