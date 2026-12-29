@@ -22,7 +22,7 @@ The backup scripts use the standard boto3 credential chain. For a local operator
 
 ## Render OIDC versus IAM access keys
 
-Preferred: use Render's AWS OIDC integration and an IAM role trust policy restricted to the exact Render workspace, environment and service subjects. Render injects the web-identity token path when `AWS_ROLE_ARN` is set. OIDC requires a Render Pro workspace. After the web and worker resources exist, obtain their exact service IDs and create a trust policy that names only those IDs. Do not use a wildcard subject.
+Preferred: use Render's AWS OIDC integration. In AWS IAM, add an OIDC provider with URL `oidc.render.com/<WORKSPACE_ID>` and audience `sts.amazonaws.com`. Create separate application roles for web and worker with trust policies restricted to each exact subject: `workspace:<WORKSPACE_ID>:environment:<ENVIRONMENT_ID>:service:<SERVICE_ID>`. For services outside an environment, Render uses `default` as the environment ID. Set the matching role ARN as `AWS_ROLE_ARN` on each Render service. Render automatically sets and rotates `AWS_WEB_IDENTITY_TOKEN_FILE`; do not set that path yourself. Remove static AWS key variables if switching to OIDC so the SDK selects web identity. OIDC requires a Render Pro workspace or higher. Do not use a wildcard subject.
 
 Fallback for a Hobby workspace: create a dedicated IAM user with only the application policy above, create an access key, and enter the access key ID and secret only in Render's Environment UI for the production web and worker. Rotate it regularly. Never put it in YAML, source control, issue comments or chat. Use separate operator credentials for backup/restore.
 
