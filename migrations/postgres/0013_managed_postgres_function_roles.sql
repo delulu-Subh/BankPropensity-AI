@@ -72,7 +72,7 @@ RETURNS integer
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = pg_catalog, public, pg_temp
-AS $
+AS $bp$
 DECLARE
     affected_rows integer;
 BEGIN
@@ -83,7 +83,7 @@ BEGIN
     GET DIAGNOSTICS affected_rows = ROW_COUNT;
     RETURN affected_rows;
 END
-$;
+$bp$;
 
 REVOKE ALL ON FUNCTION bankpropensity_backfill_legacy_audit_source_ip_hashes() FROM PUBLIC;
 
