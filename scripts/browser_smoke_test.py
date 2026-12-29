@@ -41,7 +41,45 @@ def _assert_responsive_layout(page, phase: str) -> None:
                 .filter(item => item.right > client + 1 && item.width > 0)
                 .sort((a, b) => b.right - a.right)
                 .slice(0, 12);
-              return {client, scroll, offenders};
+              const selectors = [
+                "html",
+                "body",
+                ".app-layout",
+                ".app-main",
+                ".app-content",
+                ".app-footer",
+                ".app-sidebar"
+              ];
+              const layout = selectors.map(selector => {
+                const element = document.querySelector(selector);
+                if (!element) return {selector, present: false};
+                const rect = element.getBoundingClientRect();
+                const style = getComputedStyle(element);
+                return {
+                  selector,
+                  left: Math.round(rect.left),
+                  right: Math.round(rect.right),
+                  width: Math.round(rect.width),
+                  scrollWidth: element.scrollWidth,
+                  clientWidth: element.clientWidth,
+                  minWidth: style.minWidth,
+                  maxWidth: style.maxWidth,
+                  marginLeft: style.marginLeft,
+                  paddingLeft: style.paddingLeft,
+                  paddingRight: style.paddingRight,
+                  flex: style.flex,
+                  position: style.position,
+                  overflowX: style.overflowX
+                };
+              });
+              return {
+                client,
+                scroll,
+                scrollX: window.scrollX,
+                innerWidth: window.innerWidth,
+                layout,
+                offenders
+              };
             }"""
         )
         if dimensions["scroll"] > dimensions["client"] + 1:
