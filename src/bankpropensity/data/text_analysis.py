@@ -12,9 +12,9 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-TOKEN_PATTERN = re.compile(r"[^\\W_]+", flags=re.UNICODE)
-EMAIL_PATTERN = re.compile(r"\\b[^\\s@]+@[^\\s@]+\\.[^\\s@]+\\b", flags=re.IGNORECASE)
-URL_PATTERN = re.compile(r"(?:https?://|www\\.)\\S+", flags=re.IGNORECASE)
+TOKEN_PATTERN = re.compile(r"[^\W_]+", flags=re.UNICODE)
+EMAIL_PATTERN = re.compile(r"\b[^\s@]+@[^\s@]+\.[^\s@]+\b", flags=re.IGNORECASE)
+URL_PATTERN = re.compile(r"(?:https?://|www\.)\S+", flags=re.IGNORECASE)
 PLACEHOLDERS = frozenset(
     {"na", "n/a", "none", "null", "unknown", "not available", "not applicable", "-", "--"}
 )
@@ -78,7 +78,7 @@ def summarize_text_columns(
             len(set(all_tokens)) / len(all_tokens) * 100.0 if all_tokens else 0.0
         )
         placeholder_mask = non_empty.str.casefold().isin(PLACEHOLDERS)
-        numeric_only = non_empty.str.fullmatch(r"[\\d\\W_]+", na=False)
+        numeric_only = non_empty.str.fullmatch(r"[\d\W_]+", na=False)
         email_like = non_empty.str.contains(EMAIL_PATTERN, na=False)
         url_like = non_empty.str.contains(URL_PATTERN, na=False)
         sentence_counts = non_empty.str.count(r"[.!?]+").to_numpy(dtype=float) + 1.0
