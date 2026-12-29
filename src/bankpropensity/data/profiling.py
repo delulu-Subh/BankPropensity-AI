@@ -15,6 +15,7 @@ from bankpropensity.data.column_detection import (
     infer_date_columns,
     infer_identifier_columns,
     infer_numeric_columns,
+    is_sensitive_column_name,
     is_text_like,
 )
 
@@ -224,12 +225,16 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
             else "identifier"
             if column_name in identifier_columns
             else "sensitive"
-            if bool(SENSITIVE_PATTERN.search(column_name))
+            if is_sensitive_column_name(column_name)
             else "feature"
         )
         training_action = (
             "excluded"
-            if constant_field or column_name in identifier_columns
+            if (
+                constant_field
+                or column_name in identifier_columns
+                or is_sensitive_column_name(column_name)
+            )
             else "included"
         )
         training_reason = (
@@ -238,10 +243,10 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
             else "Identifier-like field; excluded by default to reduce memorization and leakage."
             if column_name in identifier_columns
             else (
-                "Potentially sensitive field. It remains visible for review; "
-                "assess legal basis and fairness before use."
+                "Potentially sensitive field; excluded by default. Explicitly select it "
+                "only after reviewing legal basis, necessity, and fairness."
             )
-            if bool(SENSITIVE_PATTERN.search(column_name))
+            if is_sensitive_column_name(column_name)
             else "Eligible predictor; included in the task-appropriate preprocessing pipeline."
         )
         processing = {
@@ -268,7 +273,7 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
         }
 
         lowered = column_name.lower()
-        sensitive_field = bool(SENSITIVE_PATTERN.search(column_name))
+        sensitive_field = is_sensitive_column_name(column_name)
         identifier_field = column_name in identifier_columns
         date_field = column_name in date_columns
 
