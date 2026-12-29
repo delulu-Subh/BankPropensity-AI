@@ -1,6 +1,6 @@
+import json
 from datetime import date, timedelta
 from io import BytesIO
-import json
 
 import numpy as np
 import pandas as pd
@@ -78,7 +78,7 @@ def test_forecast_job_runs_and_export_download_is_tenant_scoped(tmp_path):
         data={
             "file": (
                 BytesIO(
-                    __import__("pandas").DataFrame(_forecast_frame()).to_csv(index=False).encode()
+                    pd.DataFrame(_forecast_frame()).to_csv(index=False).encode()
                 ),
                 "daily_sales.csv",
             )
