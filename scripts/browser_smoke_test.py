@@ -74,7 +74,11 @@ def _assert_upload_accessibility(page) -> None:
     page.set_viewport_size({"width": 640, "height": 900})
     _assert_responsive_layout(page, "Upload page at 200%-zoom-equivalent width")
     page.set_viewport_size({"width": 640, "height": 900})
-    for selector in ("#sheet-name", "a.text-link", "button[type=submit]"):
+    for selector in (
+        "#sheet-name",
+        "form.upload-panel a.text-link",
+        "form.upload-panel button[type=submit]",
+    ):
         if not page.locator(selector).is_visible():
             raise AssertionError(
                 f"Critical upload control is not visible at the zoom-equivalent width: {selector}"
