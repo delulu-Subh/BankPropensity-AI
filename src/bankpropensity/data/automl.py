@@ -134,8 +134,8 @@ def _leakage_suspects(frame: pd.DataFrame, target_column: str) -> list[dict[str,
                     "column": name,
                     "severity": "warning",
                     "reason": (
-                        "Availability depends on the dataset's timing and business process. "
-                        "Review whether this field exists at the moment a prediction is made."
+                        "This field may be a valid predictor or may be recorded after the "
+                        "outcome. Confirm its availability at prediction time."
                     ),
                     "auto_exclude": False,
                     "agreement_pct": None,
@@ -198,6 +198,13 @@ def _leakage_suspects(frame: pd.DataFrame, target_column: str) -> list[dict[str,
             )
 
     return suspects[:12]
+
+
+def detect_target_leakage(frame: pd.DataFrame, target_column: str) -> list[dict[str, Any]]:
+    """Return evidence-based leakage warnings for a selected target."""
+    if target_column not in frame.columns:
+        raise ValueError("The selected target column is not present in the dataset.")
+    return _leakage_suspects(frame, target_column)
 
 
 def build_automl_assessment(
@@ -335,7 +342,7 @@ def build_automl_assessment(
         item for item in regression_candidates if int(item["score"]) >= 57
     ]
     for candidate in binary_candidates[:5]:
-        candidate_suspects = _leakage_suspects(frame, str(candidate["name"]))
+        candidate_suspects = detect_target_leakage(frame, str(candidate["name"]))
         candidate["leakage_suspects"] = candidate_suspects
         candidate["auto_excluded_columns"] = [
             item["column"]
@@ -391,7 +398,7 @@ def build_automl_assessment(
         "multiclass_classification",
         "regression",
     }:
-        candidate_suspects = _leakage_suspects(frame, str(recommended["name"]))
+        candidate_suspects = detect_target_leakage(frame, str(recommended["name"]))
         recommended["leakage_suspects"] = candidate_suspects
         recommended["auto_excluded_columns"] = [
             item["column"] for item in candidate_suspects if item.get("auto_exclude")
