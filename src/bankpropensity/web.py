@@ -1411,7 +1411,7 @@ def upload_dataset():
                     org_id=g.user["organization_id"], user_id=g.user["user_id"]
                 ) as check:
                     existing = check.fetchone(
-                        "SELECT id, upload_request_fingerprint, status FROM datasets "
+                        "SELECT id, upload_request_fingerprint, status, metadata FROM datasets "
                         "WHERE organization_id = ? AND created_by = ? "
                         "AND upload_request_key = ?",
                         (
