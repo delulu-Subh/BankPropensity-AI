@@ -11,7 +11,6 @@ import pandas as pd
 from scipy.stats import chi2_contingency
 
 from bankpropensity.data.association_rules import mine_association_rules
-from bankpropensity.data.association_rules import mine_association_rules
 from bankpropensity.data.automl import (
     build_automl_assessment,
     is_explicit_target_field_name,
