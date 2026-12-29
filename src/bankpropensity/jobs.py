@@ -18,8 +18,8 @@ from bankpropensity.data.io import DatasetReadError, read_dataset
 from bankpropensity.db import Database, json_dumps, json_loads, utcnow_iso
 from bankpropensity.metrics_obs import metrics
 from bankpropensity.modeling.exports import csv_bytes, metrics_xlsx_bytes
-from bankpropensity.modeling.governance import build_model_card
 from bankpropensity.modeling.forecasting import run_time_series_forecast
+from bankpropensity.modeling.governance import build_model_card
 from bankpropensity.modeling.trainer import score_frame, train_models
 from bankpropensity.modeling.unsupervised import run_unsupervised_analysis
 from bankpropensity.reporting import build_decision_report

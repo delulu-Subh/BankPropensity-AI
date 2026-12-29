@@ -25,12 +25,12 @@ from bankpropensity.data.column_detection import (
 )
 from bankpropensity.data.validation import validate_binary_target
 from bankpropensity.modeling.governance import attach_reproducibility_metadata
-from bankpropensity.modeling.monitoring import build_feature_drift_reference
 from bankpropensity.modeling.metrics import (
     classification_metrics,
     select_cost_threshold,
     select_f1_threshold,
 )
+from bankpropensity.modeling.monitoring import build_feature_drift_reference
 from bankpropensity.modeling.preprocessing import (
     align_scoring_features,
     build_preprocessor,
