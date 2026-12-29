@@ -102,6 +102,13 @@ def main() -> int:
     except BackupError as exc:
         print(f"Backup failed: {exc}", file=sys.stderr)
         return 1
+    except Exception as exc:
+        print(
+            "Backup failed before completion: "
+            f"{exc.__class__.__name__}. Check storage access and operator logs.",
+            file=sys.stderr,
+        )
+        return 1
 
     print(f"Encrypted backup created: {path}")
     print(f"Artifact files included: {file_count}")
