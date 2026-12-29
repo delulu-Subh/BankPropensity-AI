@@ -60,6 +60,8 @@ services:
         value: /var/lib/bankpropensity
       - key: BANKPROPENSITY_POSTGRES_CA_FILE
         value: /etc/ssl/certs/ca-certificates.crt
+      - key: BANKPROPENSITY_POSTGRES_MIGRATION_PROFILE
+        value: managed-no-superuser
       - key: BANKPROPENSITY_DATABASE_URL
         sync: false
       # Supply the Key Value external TLS URL (rediss://) from Render's Connect panel.
@@ -101,6 +103,8 @@ services:
         value: /var/lib/bankpropensity
       - key: BANKPROPENSITY_POSTGRES_CA_FILE
         value: /etc/ssl/certs/ca-certificates.crt
+      - key: BANKPROPENSITY_POSTGRES_MIGRATION_PROFILE
+        value: managed-no-superuser
       - key: BANKPROPENSITY_WORKER_DATABASE_URL
         sync: false
       # Supply the Key Value external TLS URL (rediss://) from Render's Connect panel.
