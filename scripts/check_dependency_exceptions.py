@@ -81,14 +81,79 @@ def _is_builtin_import_call(
     )
 
 
+def _is_importlib_module_expression(
+    node: ast.AST,
+    *,
+    importlib_aliases: set[str],
+    dynamic_import_aliases: set[str],
+    builtin_module_aliases: set[str],
+) -> bool:
+    if isinstance(node, ast.Name):
+        return node.id in importlib_aliases
+    if _is_builtin_import_call(
+        node,
+        dynamic_import_aliases=dynamic_import_aliases,
+        builtin_module_aliases=builtin_module_aliases,
+    ):
+        return bool(node.args) and _constant_string(node.args[0]) == "importlib"
+    return False
+
+
+def _is_dynamic_import_function_expression(
+    node: ast.AST,
+    *,
+    importlib_aliases: set[str],
+    dynamic_import_aliases: set[str],
+    builtin_module_aliases: set[str],
+) -> bool:
+    """Recognize importlib.import_module / builtins.__import__, including getattr aliases."""
+    if isinstance(node, ast.Name):
+        return node.id in dynamic_import_aliases
+
+    if isinstance(node, ast.Attribute):
+        if (
+            node.attr == "import_module"
+            and _is_importlib_module_expression(
+                node.value,
+                importlib_aliases=importlib_aliases,
+                dynamic_import_aliases=dynamic_import_aliases,
+                builtin_module_aliases=builtin_module_aliases,
+            )
+        ):
+            return True
+        if (
+            node.attr == "__import__"
+            and isinstance(node.value, ast.Name)
+            and node.value.id in builtin_module_aliases
+        ):
+            return True
+
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+        if node.func.id == "getattr" and len(node.args) >= 2:
+            owner = node.args[0]
+            attribute = _constant_string(node.args[1])
+            if _is_importlib_module_expression(
+                owner,
+                importlib_aliases=importlib_aliases,
+                dynamic_import_aliases=dynamic_import_aliases,
+                builtin_module_aliases=builtin_module_aliases,
+            ):
+                return attribute is None or attribute == "import_module"
+            if isinstance(owner, ast.Name) and owner.id in builtin_module_aliases:
+                return attribute is None or attribute == "__import__"
+
+    return False
+
+
 def _source_uses_pillow_imagemath(source: str, filename: str = "<source>") -> bool:
     """Fail closed on direct or dynamic Pillow imports and ImageMath references."""
     tree = ast.parse(source, filename=filename)
-    importlib_aliases = set()
+    importlib_aliases: set[str] = set()
     dynamic_import_aliases = {"__import__"}
-    builtin_module_aliases = set()
-
+    builtin_module_aliases: set[str] = set()
     nodes = list(ast.walk(tree))
+
+    # Resolve import statements before following assignment aliases.
     for node in nodes:
         if isinstance(node, ast.Import):
             for alias in node.names:
@@ -108,73 +173,72 @@ def _source_uses_pillow_imagemath(source: str, filename: str = "<source>") -> bo
                     for alias in node.names
                     if alias.name == "import_module"
                 )
-            if module == "builtins":
+            elif module == "builtins":
                 dynamic_import_aliases.update(
                     alias.asname or alias.name
                     for alias in node.names
                     if alias.name == "__import__"
                 )
 
-    # Include aliases assigned from dynamic import calls, e.g.
-    # loader = __import__("importlib"); loader.import_module("PIL.ImageMath").
-    for node in nodes:
-        if isinstance(node, ast.Assign):
-            targets = set().union(*(_target_names(target) for target in node.targets))
-            value = node.value
-        elif isinstance(node, ast.AnnAssign) and node.value is not None:
-            targets = _target_names(node.target)
-            value = node.value
-        else:
-            continue
-        if _is_builtin_import_call(
-            value,
-            dynamic_import_aliases=dynamic_import_aliases,
-            builtin_module_aliases=builtin_module_aliases,
-        ):
-            if not value.args:
-                return True
-            imported_module = _constant_string(value.args[0])
-            if imported_module is None:
-                return True
-            if imported_module == "importlib":
-                importlib_aliases.update(targets)
-            elif imported_module == "builtins":
-                builtin_module_aliases.update(targets)
+    # Follow module and function aliases until no new names are discovered.
+    changed = True
+    while changed:
+        changed = False
+        for node in nodes:
+            if isinstance(node, ast.Assign):
+                targets = set().union(*(_target_names(target) for target in node.targets))
+                value = node.value
+            elif isinstance(node, ast.AnnAssign) and node.value is not None:
+                targets = _target_names(node.target)
+                value = node.value
+            else:
+                continue
+
+            if _is_builtin_import_call(
+                value,
+                dynamic_import_aliases=dynamic_import_aliases,
+                builtin_module_aliases=builtin_module_aliases,
+            ):
+                if not value.args:
+                    return True
+                imported_module = _constant_string(value.args[0])
+                if imported_module is None:
+                    return True
+                if imported_module == "PIL" or imported_module.startswith("PIL."):
+                    return True
+                if imported_module == "importlib":
+                    before = len(importlib_aliases)
+                    importlib_aliases.update(targets)
+                    changed = changed or len(importlib_aliases) != before
+                elif imported_module == "builtins":
+                    before = len(builtin_module_aliases)
+                    builtin_module_aliases.update(targets)
+                    changed = changed or len(builtin_module_aliases) != before
+
+            if _is_dynamic_import_function_expression(
+                value,
+                importlib_aliases=importlib_aliases,
+                dynamic_import_aliases=dynamic_import_aliases,
+                builtin_module_aliases=builtin_module_aliases,
+            ):
+                before = len(dynamic_import_aliases)
+                dynamic_import_aliases.update(targets)
+                changed = changed or len(dynamic_import_aliases) != before
 
     for node in ast.walk(tree):
         if isinstance(node, ast.Name) and node.id == "ImageMath":
             return True
-        if isinstance(node, ast.Attribute):
-            if node.attr == "ImageMath":
-                return True
-            if (
-                node.attr == "__import__"
-                and isinstance(node.value, ast.Name)
-                and node.value.id in builtin_module_aliases
-            ):
-                dynamic_import_aliases.add(node.attr)
+        if isinstance(node, ast.Attribute) and node.attr == "ImageMath":
+            return True
         if not isinstance(node, ast.Call):
             continue
 
-        function_name = (
-            node.func.id
-            if isinstance(node.func, ast.Name)
-            else node.func.attr
-            if isinstance(node.func, ast.Attribute)
-            else ""
+        is_dynamic_import = _is_dynamic_import_function_expression(
+            node.func,
+            importlib_aliases=importlib_aliases,
+            dynamic_import_aliases=dynamic_import_aliases,
+            builtin_module_aliases=builtin_module_aliases,
         )
-        is_dynamic_import = function_name in dynamic_import_aliases
-        if (
-            isinstance(node.func, ast.Attribute)
-            and node.func.attr == "import_module"
-            and isinstance(node.func.value, ast.Name)
-            and (
-                node.func.value.id == "importlib"
-                or node.func.value.id in importlib_aliases
-            )
-        ):
-            is_dynamic_import = True
-
         if is_dynamic_import:
             if not node.args:
                 return True
@@ -185,7 +249,8 @@ def _source_uses_pillow_imagemath(source: str, filename: str = "<source>") -> bo
                 return True
 
         if (
-            function_name == "getattr"
+            isinstance(node.func, ast.Name)
+            and node.func.id == "getattr"
             and len(node.args) >= 2
             and isinstance(node.args[1], ast.Constant)
             and node.args[1].value == "ImageMath"
@@ -193,7 +258,6 @@ def _source_uses_pillow_imagemath(source: str, filename: str = "<source>") -> bo
             return True
 
     return False
-
 
 def _uses_pillow_imagemath(path: pathlib.Path) -> bool:
     """Detect direct or dynamic Pillow imports/references in application source."""
