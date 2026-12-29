@@ -12,7 +12,6 @@ import tempfile
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from typing import Any
 from urllib.parse import parse_qsl, unquote, urlsplit
 
 from cryptography.exceptions import InvalidTag
@@ -213,7 +212,10 @@ def _run_pg_restore(dsn: str, dump_path: Path, confirmed_database: str) -> None:
 
 
 def _archive_instance(instance: Path, destination: Path) -> int:
-    root = instance.expanduser().resolve()
+    candidate = instance.expanduser()
+    if candidate.is_symlink():
+        raise BackupError("The configured artifact instance cannot be a symlink.")
+    root = candidate.resolve()
     if not root.is_dir() or root.is_symlink():
         raise BackupError("The configured artifact instance must be an existing regular directory.")
     count = 0
@@ -282,11 +284,9 @@ def create_encrypted_backup(
 
     if upload_uri:
         if not upload_uri.startswith("s3://") or upload_uri.endswith("/"):
-            destination.unlink(missing_ok=True)
             raise BackupError("Off-site upload destination must be a full s3:// bucket object prefix.")
         aws = shutil.which("aws")
         if not aws:
-            destination.unlink(missing_ok=True)
             raise BackupError("AWS CLI is required for S3 upload; install it or omit the S3 option.")
         remote = f"{upload_uri.rstrip('/')}/{filename}"
         result = subprocess.run(
@@ -330,7 +330,9 @@ def _extract_artifacts(archive_path: Path, destination: Path) -> None:
     try:
         with tarfile.open(archive_path, mode="r:gz") as archive:
             for member in archive.getmembers():
-                _safe_member_path(member.name)
+                member_path = _safe_member_path(member.name)
+                if member_path.parts[0] != "instance":
+                    raise BackupError("Artifact archive contains a path outside the instance directory.")
                 if member.name in seen:
                     raise BackupError("Backup archive contains duplicate filesystem paths.")
                 seen.add(member.name)
