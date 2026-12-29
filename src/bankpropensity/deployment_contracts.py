@@ -53,6 +53,22 @@ def _artifact_volume_source(config: dict[str, Any], service_name: str, target: s
     _fail(f"Compose service '{service_name}' must mount a named volume at {target}.")
 
 
+def _postgres_login_identity(dsn: str, service_name: str) -> str:
+    """Extract the PostgreSQL role from a URI without exposing its password."""
+    from urllib.parse import unquote, urlsplit
+
+    try:
+        parsed = urlsplit(dsn)
+        if parsed.scheme.lower() not in {"postgres", "postgresql"}:
+            _fail(f"Compose service '{service_name}' must use a PostgreSQL URI DSN.")
+        username = parsed.username
+        if not username:
+            _fail(f"Compose service '{service_name}' DSN must specify a PostgreSQL login role.")
+        return unquote(username)
+    except ValueError:
+        _fail(f"Compose service '{service_name}' has an invalid PostgreSQL URI DSN.")
+
+
 def validate_compose_contract(config: dict[str, Any]) -> None:
     """Validate secret parity, tenant DB separation and shared worker artifact/heartbeat paths.
 
@@ -92,6 +108,10 @@ def validate_compose_contract(config: dict[str, Any]) -> None:
     worker_dsn = worker.get("BANKPROPENSITY_WORKER_DATABASE_URL", "").strip()
     if not web_dsn or not worker_dsn or web_dsn == worker_dsn:
         _fail("Web and worker must use separate non-empty PostgreSQL runtime DSNs.")
+    web_role = _postgres_login_identity(web_dsn, "web")
+    worker_role = _postgres_login_identity(worker_dsn, "worker")
+    if web_role == worker_role:
+        _fail("Web and worker must authenticate as distinct PostgreSQL login roles.")
 
     volume_target = str(web_instance)
     web_volume = _artifact_volume_source(config, "web", volume_target)
