@@ -1212,6 +1212,199 @@ def test_postgres_upload_reconciles_after_process_crash_post_commit(tmp_path, mo
             admin.execute("DELETE FROM users WHERE id = %s", (user_id,))
             admin.execute("DELETE FROM organizations WHERE id = %s", (organization_id,))
 
+def test_postgres_concurrent_uploads_with_same_token_create_one_dataset(
+    tmp_path, monkeypatch
+):
+    """Two simultaneous web uploads with one token must commit one dataset/audit row."""
+    import io
+    import threading
+    from contextlib import contextmanager
+
+    from bankpropensity import web
+    from bankpropensity.auth import hash_password
+    from bankpropensity.web import create_app
+
+    organization_id = uuid.uuid4()
+    user_id = uuid.uuid4()
+    suffix = uuid.uuid4().hex[:12]
+    email = f"concurrent-upload-{suffix}@example.test"
+    password = "PostgresConcurrentUpload!2026"
+    request_key = uuid.uuid4().hex
+    csv_payload = (
+        b"age,segment,subscribed\\n"
+        b"24,retail,yes\\n"
+        b"28,small_business,no\\n"
+        b"31,retail,yes\\n"
+        b"35,small_business,no\\n"
+    )
+    data_root = tmp_path / "postgres-concurrent-upload"
+    app = None
+    db = None
+
+    with psycopg.connect(ADMIN_DSN) as admin:
+        admin.execute(
+            "INSERT INTO organizations (id, name, slug) VALUES (%s, %s, %s)",
+            (organization_id, "PostgreSQL Concurrent Upload", f"concurrent-upload-{suffix}"),
+        )
+        admin.execute(
+            "INSERT INTO users (id, email, password_hash, display_name) "
+            "VALUES (%s, %s, %s, %s)",
+            (
+                user_id,
+                email,
+                hash_password(password),
+                "Concurrent Upload Test",
+            ),
+        )
+        admin.execute(
+            "INSERT INTO memberships (organization_id, user_id, role) "
+            "VALUES (%s, %s, 'owner')",
+            (organization_id, user_id),
+        )
+
+    try:
+        app = create_app(
+            {
+                "TESTING": True,
+                "ENVIRONMENT": "test",
+                "AUTO_MIGRATE": False,
+                "CSRF_ENABLED": False,
+                "SECRET_KEY": "postgres-concurrent-upload-session-secret-0123456789",
+                "ARTIFACT_SIGNING_KEY": (
+                    "postgres-concurrent-upload-signing-key-0123456789"
+                ),
+                "DATA_ROOT": data_root,
+                "DATABASE_URL": WEB_DSN,
+            }
+        )
+        db = app.extensions["db"]
+        client_a = app.test_client()
+        client_b = app.test_client()
+        for client in (client_a, client_b):
+            login = client.post(
+                "/login",
+                data={"email": email, "password": password},
+            )
+            assert login.status_code == 302
+
+        original_transaction = db.transaction
+        original_fingerprint = web._upload_request_fingerprint
+        request_local = threading.local()
+        initial_lookup_barrier = Barrier(2)
+
+        def synchronized_fingerprint(*args, **kwargs):
+            fingerprint = original_fingerprint(*args, **kwargs)
+            request_local.upload_started = True
+            request_local.initial_lookup_waited = False
+            return fingerprint
+
+        @contextmanager
+        def transaction_with_initial_lookup_barrier(
+            *, org_id=None, user_id=None, immediate=False
+        ):
+            with original_transaction(
+                org_id=org_id,
+                user_id=user_id,
+                immediate=immediate,
+            ) as session:
+                yield session
+            if (
+                getattr(request_local, "upload_started", False)
+                and not getattr(request_local, "initial_lookup_waited", False)
+            ):
+                request_local.initial_lookup_waited = True
+                initial_lookup_barrier.wait(timeout=20)
+
+        def no_automatic_jobs(_dataset_id, _frame, _profile):
+            return {
+                "version": 1,
+                "state": "profiled",
+                "profile_analysis": "completed",
+                "jobs": [],
+                "pending_decisions": [],
+                "not_applicable": [],
+                "errors": [],
+            }
+
+        monkeypatch.setattr(
+            web,
+            "_upload_request_fingerprint",
+            synchronized_fingerprint,
+        )
+        monkeypatch.setattr(db, "transaction", transaction_with_initial_lookup_barrier)
+        monkeypatch.setattr(web, "_queue_automatic_dataset_analyses", no_automatic_jobs)
+
+        def submit(client):
+            return client.post(
+                "/datasets/upload",
+                data={
+                    "upload_request_key": request_key,
+                    "file": (io.BytesIO(csv_payload), "postgres-concurrent-upload.csv"),
+                },
+                content_type="multipart/form-data",
+            )
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            responses = list(pool.map(submit, (client_a, client_b)))
+
+        assert [response.status_code for response in responses] == [302, 302]
+        destinations = {
+            response.headers["Location"].rstrip("/").split("/")[-1]
+            for response in responses
+        }
+        assert len(destinations) == 1
+        dataset_id = destinations.pop()
+
+        with original_transaction(
+            org_id=str(organization_id), user_id=str(user_id)
+        ) as session:
+            dataset = session.fetchone(
+                "SELECT id, upload_request_key, filename, status FROM datasets "
+                "WHERE organization_id = ? AND created_by = ?",
+                (str(organization_id), str(user_id)),
+            )
+            assert dataset is not None
+            assert dataset["id"].strip() == dataset_id
+            assert dataset["upload_request_key"] == request_key
+            assert dataset["filename"] == "postgres-concurrent-upload.csv"
+            assert dataset["status"] == "ready"
+            assert session.scalar(
+                "SELECT COUNT(*) FROM datasets "
+                "WHERE organization_id = ? AND created_by = ?",
+                (str(organization_id), str(user_id)),
+            ) == 1
+            assert session.scalar(
+                "SELECT COUNT(*) FROM audit_events "
+                "WHERE organization_id = ? AND actor_user_id = ? "
+                "AND action = 'dataset.uploaded'",
+                (str(organization_id), str(user_id)),
+            ) == 1
+
+        dataset_root = data_root / "datasets"
+        dataset_directories = {
+            path.name for path in dataset_root.iterdir() if path.is_dir()
+        }
+        assert dataset_directories == {dataset_id}
+    finally:
+        if db is not None:
+            db.close()
+        with psycopg.connect(ADMIN_DSN) as admin:
+            admin.execute(
+                "DELETE FROM audit_events WHERE organization_id = %s",
+                (organization_id,),
+            )
+            admin.execute(
+                "DELETE FROM datasets WHERE organization_id = %s",
+                (organization_id,),
+            )
+            admin.execute(
+                "DELETE FROM memberships WHERE organization_id = %s",
+                (organization_id,),
+            )
+            admin.execute("DELETE FROM users WHERE id = %s", (user_id,))
+            admin.execute("DELETE FROM organizations WHERE id = %s", (organization_id,))
+
+
 def test_postgres_upload_reconciles_when_connection_drops_during_commit(
     tmp_path, monkeypatch
 ):
