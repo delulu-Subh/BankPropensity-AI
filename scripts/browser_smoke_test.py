@@ -22,10 +22,6 @@ def main() -> int:
         b"48,small_business,no\n"
         b"53,retail,yes\n"
         b"61,small_business,no\n"
-        b"26,retail,yes\n"
-        b"39,small_business,no\n"
-        b"45,retail,yes\n"
-        b"57,small_business,no\n"
     )
 
     with sync_playwright() as playwright:
