@@ -859,7 +859,7 @@ def _automatic_forecast_measures(
             continue
         source = (
             frame[name].astype("string").str.strip()
-            .str.replace(r"^[£$€₹]\\s*", "", regex=True)
+            .str.replace(r"^[£$€₹]\s*", "", regex=True)
             .str.replace(",", "", regex=False)
             .str.replace("%", "", regex=False)
         )
@@ -1187,8 +1187,38 @@ def upload_dataset():
         except (DatasetReadError, ValueError, UnicodeDecodeError) as exc:
             flash(str(exc), "error")
             return render_template("upload.html"), 400
+
+        # Upload and profiling are committed before jobs are queued. Analysis failures
+        # must never roll back or delete a successfully uploaded source dataset.
+        auto_analysis = _queue_automatic_dataset_analyses(
+            dataset_id,
+            frame,
+            metadata.get("profile") or {},
+        )
+        metadata["auto_analysis"] = auto_analysis
+        with _db().transaction(org_id=g.user["organization_id"], user_id=g.user["user_id"]) as s:
+            s.execute(
+                "UPDATE datasets SET metadata = ?, updated_at = ? "
+                "WHERE organization_id = ? AND id = ?",
+                (
+                    json_dumps(metadata),
+                    utcnow_iso(),
+                    g.user["organization_id"],
+                    dataset_id,
+                ),
+            )
+        queued_count = len(auto_analysis.get("jobs") or [])
+        pending_count = len(auto_analysis.get("pending_decisions") or [])
+        summary = (
+            f" {queued_count} automated analysis job(s) queued."
+            if queued_count
+            else " Dataset profiling completed."
+        )
+        if pending_count:
+            summary += f" {pending_count} decision(s) need your input."
         flash(
-            f"Dataset uploaded and profiled: {len(frame):,} rows, {len(frame.columns)} columns.",
+            f"Dataset uploaded and profiled: {len(frame):,} rows, "
+            f"{len(frame.columns)} columns.{summary}",
             "success",
         )
         return redirect(url_for("main.dataset_detail", dataset_id=dataset_id))
