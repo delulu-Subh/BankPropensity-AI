@@ -191,6 +191,18 @@ def _leakage_suspects(frame: pd.DataFrame, target_column: str) -> list[dict[str,
     return suspects[:12]
 
 
+def _numeric_values(series: pd.Series) -> pd.Series:
+    """Parse numbers stored as ordinary text, including currency and percentages."""
+    source = (
+        series.astype("string")
+        .str.strip()
+        .str.replace(r"^[£$€₹]\s*", "", regex=True)
+        .str.replace(",", "", regex=False)
+        .str.replace("%", "", regex=False)
+    )
+    return pd.to_numeric(source, errors="coerce").replace([np.inf, -np.inf], np.nan)
+
+
 def detect_target_leakage(
     frame: pd.DataFrame,
     target_column: str,
@@ -312,9 +324,7 @@ def build_automl_assessment(
         ):
             raw_text = series.astype("string").str.strip()
             raw_present = raw_present & raw_text.notna() & raw_text.ne("")
-        numeric = pd.to_numeric(series, errors="coerce").replace(
-            [np.inf, -np.inf], np.nan
-        )
+        numeric = _numeric_values(series)
         valid_numeric = numeric.loc[numeric.notna()]
         numeric_share = (
             float(len(valid_numeric) / max(1, int(raw_present.sum())))
