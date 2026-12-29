@@ -131,6 +131,48 @@ def test_postgres_tenant_rls_and_worker_role_separation():
         assert audit["source_ip_hash"] == hashlib.sha256(
             b"192.0.2.123"
         ).hexdigest()
+
+        # A forced failure after dataset metadata and audit writes must roll back both.
+        rollback_dataset_id = uuid.uuid4().hex
+        rollback_action = f"ci.rollback.{suffix}"
+        with pytest.raises(RuntimeError, match="exercise PostgreSQL rollback"):
+            with web_db.transaction(
+                org_id=str(org_a), user_id=str(user_a)
+            ) as session:
+                session.execute(
+                    "INSERT INTO datasets "
+                    "(id, organization_id, created_by, filename, extension, object_key, "
+                    "row_count, column_count, status) "
+                    "VALUES (?, ?, ?, 'rollback.csv', '.csv', ?, 1, 1, 'ready')",
+                    (
+                        rollback_dataset_id,
+                        str(org_a),
+                        str(user_a),
+                        f"datasets/{rollback_dataset_id}.csv",
+                    ),
+                )
+                record_audit_event(
+                    session,
+                    organization_id=str(org_a),
+                    actor_user_id=str(user_a),
+                    action=rollback_action,
+                    resource_type="dataset",
+                    resource_id=rollback_dataset_id,
+                )
+                raise RuntimeError("exercise PostgreSQL rollback")
+
+        with web_db.transaction(
+            org_id=str(org_a), user_id=str(user_a)
+        ) as session:
+            rolled_back_dataset = session.fetchone(
+                "SELECT id FROM datasets WHERE id = ?", (rollback_dataset_id,)
+            )
+            rolled_back_audit = session.fetchone(
+                "SELECT id FROM audit_events WHERE organization_id = ? AND action = ?",
+                (str(org_a), rollback_action),
+            )
+        assert rolled_back_dataset is None
+        assert rolled_back_audit is None
         with web_db.transaction(org_id=str(org_b), user_id=str(user_b)) as session:
             visible_b = session.fetchall("SELECT id FROM datasets ORDER BY id")
         assert [row["id"].strip() for row in visible_a] == [dataset_a]
