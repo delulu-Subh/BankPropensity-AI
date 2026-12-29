@@ -94,6 +94,7 @@ def test_profile_detects_dates_separately_from_identifiers():
         {
             "customer_id": [f"C-{index:04d}" for index in range(40)],
             "signup_date": pd.date_range("2024-01-01", periods=40, freq="D").astype(str),
+            "month": (["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"] * 4)[:40],
             "monthly_spend": [float(index) + 0.25 for index in range(40)],
             "region": ["east", "west"] * 20,
         }
@@ -105,8 +106,10 @@ def test_profile_detects_dates_separately_from_identifiers():
     assert by_name["customer_id"]["identifier_like"] is True
     assert by_name["customer_id"]["date_like"] is False
     assert by_name["signup_date"]["date_like"] is True
+    assert by_name["month"]["date_like"] is False
     assert profile["date_columns"] == ["signup_date"]
     assert "signup_date" not in profile["categorical_columns"]
+    assert "month" in profile["categorical_columns"]
     assert "monthly_spend" in profile["numeric_columns"]
 
 
