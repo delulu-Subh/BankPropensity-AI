@@ -144,6 +144,8 @@ The backup commands capture the PostgreSQL database and all application artifact
 1. Stop public ingress, the web service and every worker. Confirm no upload, training, scoring, export, deletion or migration is in progress. The command cannot independently prove the system is quiesced.
 2. Set the admin database DSN and backup key from a secret manager. Do not use a web/worker runtime DSN.
 
+When `BANKPROPENSITY_STORAGE_BACKEND=s3`, run the command from an operator host with read/list access to the application artifact bucket/prefix and write access to the separate backup bucket. Set the same application bucket, region, prefix and S3-compatible endpoint used by web/worker, plus the application storage-encryption key. Use operator credentials that are separate from the long-running application role; they must be able to read the source prefix and write only to the backup destination.
+
 ```powershell
 $env:BANKPROPENSITY_ADMIN_DATABASE_URL = "<verified-TLS backup admin DSN>"
 $env:BANKPROPENSITY_POSTGRES_CA_FILE = "C:\secure\postgres-ca.crt"
@@ -151,7 +153,7 @@ $env:BANKPROPENSITY_BACKUP_ENCRYPTION_KEY = "<separate secret-manager backup key
 python scripts/backup_production.py --confirm-quiesced --instance "D:\BankPropensity\instance" --output-dir "D:\EncryptedBackups" --s3-uri "s3://YOUR-BACKUP-BUCKET/bankpropensity"
 ```
 
-The S3 upload uses server-side KMS encryption in addition to the client-side AES-GCM envelope. Configure bucket versioning, restricted IAM access, lifecycle retention and (where required) S3 Object Lock separately. Keep the client-side backup key outside the bucket and outside the application database.
+The S3 upload uses server-side KMS encryption in addition to the client-side AES-GCM envelope. Configure the backup destination bucket's versioning, restricted IAM access, lifecycle retention and (where required) S3 Object Lock separately. Keep the client-side backup key outside the bucket and outside the application database. In S3 artifact mode, the source object prefix is downloaded completely before the encrypted backup is generated; the backup file is then uploaded to the separate backup destination.
 
 **Restore procedure**
 
@@ -172,6 +174,12 @@ python scripts/restore_production.py \
 ```
 
 The restore tool verifies AES-GCM authenticity and archive SHA-256 checksums, rejects unsafe archive paths and links, preserves PostgreSQL object owners and ACLs from the dump, restores PostgreSQL in a single transaction, and writes artifacts to a new instance directory. In S3 mode, it verifies that the destination object prefix is empty before restoring the database, then publishes the complete artifact snapshot to S3 with model manifests uploaded last. If S3 publication fails after database restore, the local artifact snapshot is preserved and `scripts/publish_s3_restore_snapshot.py --instance <restored-path>` can retry publication while services remain stopped. It assigns the restored artifact tree to the non-root container identity (Docker default UID/GID `10001:10001`) while retaining private directory/file modes `0700/0600`. Run the restore on a POSIX host with permission to `chown` to that identity (typically as root); override `--runtime-uid` and `--runtime-gid` only when the deployed image uses different IDs. Windows hosts cannot perform this ownership operation and must use a Linux maintenance host or the target container. Do not remove the owner/ACL data from a custom dump: the `SECURITY DEFINER` functions must retain `bankpropensity_definer` ownership and table/function grants must be preserved. After restoration, verify database migration checksums, runtime role memberships, the original application signing/encryption keys, dataset/model counts and model artifact loading before enabling ingress or workers.
+
+If `restore_production.py` reports that PostgreSQL and the local artifact restore completed but the S3 publish failed, leave web and worker stopped and retry the S3 object publication from the preserved restored directory:
+
+    python scripts/publish_s3_restore_snapshot.py --instance /var/lib/bankpropensity-restored
+
+The retry command refuses a non-empty target prefix; remove/inspect any partial object import through the storage administrator before retrying. Do not point it at the live production prefix unless the intended restore target is a separate, empty prefix.
 
 The scripts are recovery tooling, not proof of a completed backup or restore drill. A production release still requires an actual encrypted off-site backup, object-retention configuration, a successful restore in an isolated environment, and recorded RPO/RTO results. Install PostgreSQL client tools (`pg_dump`, `pg_restore`) and AWS CLI on the operator host when using S3.
 
