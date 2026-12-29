@@ -25,6 +25,11 @@ allowed_upload_extensions = GUARD["_allowed_upload_extensions"]
         "import PIL.ImageMath as math_ops",
         "from PIL import *",
         "import importlib; importlib.import_module('PIL.ImageMath')",
+        "from importlib import import_module as dynamic_import; "
+        "dynamic_import('PIL.ImageMath')",
+        "import importlib as loader; loader.import_module('PIL.ImageMath')",
+        "from builtins import __import__ as dynamic_import; "
+        "dynamic_import('PIL.ImageMath')",
         "importlib.import_module('PIL' + '.' + 'ImageMath')",
         "__import__(module_name)",
         "__import__('PIL.Image')",
