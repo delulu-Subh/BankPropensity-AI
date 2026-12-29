@@ -8,6 +8,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from scipy.stats import chi2_contingency
 
 from bankpropensity.data.automl import (
     build_automl_assessment,
@@ -521,7 +522,16 @@ def _build_dataset_insights(
         raw = analysis_sample[column].dropna()
         if len(raw) < 20:
             continue
-        converted = _finite_numeric(raw)
+        numeric_source = (
+            raw.astype("string")
+            .str.strip()
+            .str.replace(r"^[£$€₹]\\s*", "", regex=True)
+            .str.replace(",", "", regex=False)
+            .str.replace("%", "", regex=False)
+        )
+        converted = pd.to_numeric(numeric_source, errors="coerce").replace(
+            [np.inf, -np.inf], np.nan
+        )
         numeric_share = float(converted.notna().mean() * 100.0)
         if numeric_share >= 95.0 and int(converted.nunique(dropna=True)) >= 3:
             findings.append(
@@ -531,7 +541,7 @@ def _build_dataset_insights(
                     f"{name} appears numeric but is stored as text",
                     (
                         f"{numeric_share:.1f}% of sampled non-empty values can be interpreted "
-                        "as numbers. The current schema treats this field as categorical."
+                        "as numbers. The source cells remain text, but the values are eligible for numeric analysis without rewriting the upload."
                     ),
                     (
                         "Check thousands separators, decimal conventions and mixed labels; "
@@ -553,8 +563,18 @@ def _build_dataset_insights(
     ]
     safe_numeric = safe_numeric[:16]
     if len(safe_numeric) >= 2 and len(analysis_sample) >= 30:
-        sample_values = analysis_sample[safe_numeric].apply(pd.to_numeric, errors="coerce")
-        sample_values = sample_values.replace([np.inf, -np.inf], np.nan)
+        sample_values = pd.DataFrame(index=analysis_sample.index)
+        for name in safe_numeric:
+            source = (
+                analysis_sample[name].astype("string")
+                .str.strip()
+                .str.replace(r"^[£$€₹]\\s*", "", regex=True)
+                .str.replace(",", "", regex=False)
+                .str.replace("%", "", regex=False)
+            )
+            sample_values[name] = pd.to_numeric(source, errors="coerce").replace(
+                [np.inf, -np.inf], np.nan
+            )
         correlations = sample_values.corr(min_periods=30)
         pairs: list[tuple[float, str, str, float]] = []
         for left_index, left in enumerate(safe_numeric):
@@ -582,6 +602,88 @@ def _build_dataset_insights(
                     [f"Pearson r: {correlation:.2f}", f"Fields: {left}, {right}"],
                 )
             )
+
+    # Compare low-cardinality categorical fields using bias-corrected Cramer's V.
+    # Category values are never written to findings, and sparse tables are skipped.
+    safe_categorical = [
+        str(column)
+        for column in [*categorical_columns, *[
+            name for name in by_name if by_name[name].get("dtype") == "boolean"
+        ]]
+        if str(column) in by_name
+        and not by_name[str(column)]["sensitive"]
+        and not by_name[str(column)]["identifier_like"]
+        and not by_name[str(column)]["date_like"]
+        and not is_explicit_target_field_name(str(column))
+        and 2 <= by_name[str(column)]["unique"] <= 8
+    ]
+    safe_categorical = list(dict.fromkeys(safe_categorical))[:10]
+    categorical_pairs: list[tuple[float, str, str, int]] = []
+    if len(safe_categorical) >= 2 and len(analysis_sample) >= 50:
+        for left_index, left in enumerate(safe_categorical):
+            for right in safe_categorical[left_index + 1 :]:
+                complete = analysis_sample[[left, right]].dropna()
+                if len(complete) < 50:
+                    continue
+                contingency = pd.crosstab(complete[left], complete[right])
+                row_count, column_count = contingency.shape
+                total = int(contingency.to_numpy().sum())
+                if row_count < 2 or column_count < 2 or total < 50:
+                    continue
+                if bool((contingency.sum(axis=0) < 5).any()) or bool(
+                    (contingency.sum(axis=1) < 5).any()
+                ):
+                    continue
+                try:
+                    chi_square, _p_value, _degrees, expected = chi2_contingency(
+                        contingency.to_numpy(), correction=False
+                    )
+                except ValueError:
+                    continue
+                if not np.isfinite(chi_square) or (expected < 1.0).any():
+                    continue
+                phi_squared = float(chi_square) / total
+                rows_adjusted = row_count - ((row_count - 1) ** 2) / (total - 1)
+                columns_adjusted = column_count - (
+                    (column_count - 1) ** 2
+                ) / (total - 1)
+                phi_adjusted = max(
+                    0.0,
+                    phi_squared
+                    - ((row_count - 1) * (column_count - 1)) / (total - 1),
+                )
+                denominator = min(rows_adjusted - 1, columns_adjusted - 1)
+                if denominator <= 0:
+                    continue
+                cramers_v = math.sqrt(phi_adjusted / denominator)
+                if cramers_v >= 0.25:
+                    categorical_pairs.append((cramers_v, left, right, total))
+    categorical_pairs.sort(reverse=True)
+    for cramers_v, left, right, total in categorical_pairs[:3]:
+        strength = (
+            "strong" if cramers_v >= 0.5 else "moderate"
+        )
+        findings.append(
+            _insight(
+                "Relationships",
+                "info",
+                f"{left} and {right} show a categorical association",
+                (
+                    f"The bias-corrected Cramer's V is {cramers_v:.2f} across "
+                    f"{total:,} complete sampled records, indicating a {strength} "
+                    "association between the two fields."
+                ),
+                (
+                    "Inspect the category mix and consider whether these fields encode "
+                    "overlapping information. This is descriptive association, not proof "
+                    "of causation or a rule that applies to every subgroup."
+                ),
+                [
+                    f"Bias-corrected Cramer's V: {cramers_v:.2f}",
+                    f"Complete records: {total:,}",
+                ],
+            )
+        )
 
     # Compare numeric medians across a few low-cardinality groups. No category labels
     # are stored in the finding, and tiny groups are excluded.
