@@ -149,5 +149,8 @@ def test_production_compose_rejects_duplicate_libpq_user_query_parameters():
         "postgresql://worker-role@postgres:5432/bankpropensity"
         "?user=worker-role&user=shared-role"
     )
-    with pytest.raises(ComposeContractError, match="must not specify the PostgreSQL user more than once"):
+    with pytest.raises(
+        ComposeContractError,
+        match="must not specify the PostgreSQL user more than once",
+    ):
         validate_compose_contract(config)
