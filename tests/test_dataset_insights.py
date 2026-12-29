@@ -101,6 +101,45 @@ def test_relationship_and_segment_insights_use_only_aggregate_comparisons():
     assert all("north" not in str(item) and "south" not in str(item) for item in segment)
 
 
+
+def test_categorical_associations_use_cramers_v_without_storing_category_labels():
+    from bankpropensity.data.profiling import profile_dataset
+
+    rng = np.random.default_rng(811)
+    records = 600
+    program = np.repeat(["science", "arts", "business"], records // 3)
+    mode = np.where(
+        program == "science",
+        rng.choice(["lab", "online"], records, p=[0.95, 0.05]),
+        np.where(
+            program == "arts",
+            rng.choice(["studio", "online"], records, p=[0.95, 0.05]),
+            rng.choice(["online", "studio"], records, p=[0.95, 0.05]),
+        ),
+    )
+    frame = pd.DataFrame(
+        {
+            "program": program,
+            "study_mode": mode,
+            "random_group": rng.choice(["alpha", "beta", "gamma"], records),
+        }
+    )
+    profile = profile_dataset(frame)
+    findings = [
+        item for item in profile["insights"]
+        if item["category"] == "Relationships"
+        and "program" in item["title"]
+        and "study_mode" in item["title"]
+    ]
+
+    assert findings
+    assert "Cramer's V" in findings[0]["detail"]
+    assert "science" not in str(findings[0])
+    assert "lab" not in str(findings[0])
+    assert "business" not in str(findings[0])
+
+
+
 def test_date_insights_report_coverage_order_and_repeated_timestamps():
     from bankpropensity.data.profiling import profile_dataset
 
