@@ -1,7 +1,7 @@
 # BankPropensity AI — Current QA / STLC Release Audit
 
 **Assessment date:** 2026-12-30  
-**Application version:** 2.3.30  
+**Application version:** 2.3.31 candidate  
 **Reviewed main commit:** `609ec0d2a03b90ba09846413c50f5ce35bc1ff8f`  
 **Current remediation branch:** `fix/enterprise-stlc-closeout-20261230`  
 **Decision:** NOT APPROVED for production customer data.
