@@ -401,7 +401,24 @@ def train_models(
     excluded_post_outcome_columns = [
         str(item["column"])
         for item in leakage_assessment
-        if item.get("severity") == "warning" and item.get("auto_exclude")
+        if item.get("severity") == "warning"
+        and item.get("category") != "secondary_outcome"
+        and item.get("auto_exclude")
+    ]
+    excluded_secondary_outcome_columns = [
+        str(item["column"])
+        for item in leakage_assessment
+        if item.get("category") == "secondary_outcome"
+        and item.get("auto_exclude")
+        and (explicit_included is None or str(item["column"]) not in explicit_included)
+    ]
+    explicitly_included_secondary_outcome_columns = [
+        str(item["column"])
+        for item in leakage_assessment
+        if item.get("category") == "secondary_outcome"
+        and item.get("auto_exclude")
+        and explicit_included is not None
+        and str(item["column"]) in explicit_included
     ]
     excluded_outcome_columns = [
         str(column) for column in X.columns if str(column).strip() in explicit_excluded
@@ -426,6 +443,7 @@ def train_models(
             + excluded_target_proxy_columns
             + excluded_identifier_columns
             + excluded_constant_columns
+            + excluded_secondary_outcome_columns
             + excluded_group_columns
             + excluded_subgroup_columns
             + excluded_post_outcome_columns
@@ -780,6 +798,8 @@ def train_models(
         "excluded_identifier_columns": excluded_identifier_columns,
         "excluded_constant_columns": excluded_constant_columns,
         "excluded_target_proxy_columns": excluded_target_proxy_columns,
+        "excluded_secondary_outcome_columns": excluded_secondary_outcome_columns,
+        "explicitly_included_secondary_outcome_columns": explicitly_included_secondary_outcome_columns,
         "included_sensitive_columns": included_sensitive_columns,
         "excluded_sensitive_columns": excluded_sensitive_columns,
         "excluded_post_outcome_columns": excluded_post_outcome_columns,
