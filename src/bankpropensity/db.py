@@ -479,9 +479,9 @@ class Database:
 
             results.append({"version": version, "status": "applied", "checksum": checksum})
         if not dry_run:
-            # Migration 0013 performs this one-time privacy backfill through a
-            # narrowly scoped SECURITY DEFINER function under forced RLS. A
-            # managed database owner must not attempt a direct cross-tenant update.
+            # Managed migration 0013 performs the one-time audit privacy backfill
+            # within its migration transaction as the table owner, restoring FORCE
+            # ROW LEVEL SECURITY before commit. No runtime role performs this update.
             managed_postgres = (
                 self.backend == "postgres"
                 and migration_profile == MANAGED_POSTGRES_MIGRATION_PROFILE
