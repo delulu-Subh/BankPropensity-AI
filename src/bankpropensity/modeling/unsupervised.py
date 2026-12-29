@@ -14,6 +14,7 @@ import pandas as pd
 from openpyxl import Workbook
 from scipy import sparse
 from sklearn.cluster import MiniBatchKMeans
+from sklearn.covariance import EllipticEnvelope
 from sklearn.compose import ColumnTransformer
 from sklearn.ensemble import IsolationForest
 from sklearn.impute import SimpleImputer
@@ -481,6 +482,107 @@ def _compare_isolation_forest_with_lof(
         }
 
 
+
+def _compare_isolation_forest_with_elliptic_envelope(
+    frame: pd.DataFrame,
+    numeric_columns: list[str],
+    isolation_scores: np.ndarray,
+    contamination: float,
+) -> dict[str, Any]:
+    """Compare Isolation Forest with robust covariance on a bounded numeric sample."""
+    sample_indices = _sample_indices(
+        len(frame), MAX_ANOMALY_COMPARISON_SAMPLE
+    )
+    selected_columns = [
+        column
+        for column in numeric_columns
+        if column in frame.columns
+        and pd.api.types.is_numeric_dtype(frame[column].dtype)
+    ][:20]
+    if len(selected_columns) < 2:
+        return {
+            "available": False,
+            "reason": "At least two numeric features are required for robust covariance.",
+        }
+    values = frame.iloc[sample_indices][selected_columns].apply(
+        pd.to_numeric, errors="coerce"
+    ).replace([np.inf, -np.inf], np.nan)
+    usable_columns = [
+        column for column in values.columns
+        if values[column].notna().any() and values[column].nunique(dropna=True) > 1
+    ]
+    values = values[usable_columns]
+    if values.shape[1] < 2:
+        return {
+            "available": False,
+            "reason": "Fewer than two numeric features had usable variation.",
+        }
+    if values.shape[0] < max(25, values.shape[1] + 2):
+        return {
+            "available": False,
+            "reason": "The bounded sample is too small for robust covariance estimation.",
+        }
+    try:
+        dense = SimpleImputer(strategy="median").fit_transform(values)
+        dense = StandardScaler().fit_transform(dense)
+        model = EllipticEnvelope(
+            contamination=float(contamination),
+            random_state=RANDOM_STATE,
+            support_fraction=None,
+        )
+        labels = model.fit_predict(dense)
+        covariance_scores = -np.asarray(model.decision_function(dense), dtype=float)
+        forest_scores = np.asarray(isolation_scores, dtype=float)[sample_indices]
+        valid = np.isfinite(covariance_scores) & np.isfinite(forest_scores)
+        if int(valid.sum()) < 3:
+            return {
+                "available": False,
+                "reason": "Insufficient finite scores were produced for the covariance comparison.",
+            }
+        forest_valid = forest_scores[valid]
+        covariance_valid = covariance_scores[valid]
+        top_count = max(1, int(np.ceil(float(contamination) * int(valid.sum()))))
+        positions = np.flatnonzero(valid)
+        forest_top = set(positions[np.argsort(forest_valid)[-top_count:]].tolist())
+        covariance_top = set(
+            positions[np.argsort(covariance_valid)[-top_count:]].tolist()
+        )
+        correlation = pd.Series(forest_valid).corr(
+            pd.Series(covariance_valid), method="spearman"
+        )
+        return {
+            "available": True,
+            "method": "elliptic_envelope_robust_covariance",
+            "comparison_sample_rows": int(len(sample_indices)),
+            "valid_score_rows": int(valid.sum()),
+            "numeric_features_compared": int(values.shape[1]),
+            "top_k_count": int(top_count),
+            "spearman_rank_correlation": (
+                round(float(correlation), 4) if pd.notna(correlation) else None
+            ),
+            "top_k_overlap_pct": round(
+                100.0 * len(forest_top & covariance_top) / top_count, 2
+            ),
+            "covariance_flagged_pct": round(
+                100.0 * float(np.mean(labels == -1)), 2
+            ),
+            "note": (
+                "Elliptic Envelope assumes an approximately elliptical numeric feature "
+                "distribution and may be unsuitable for multimodal or high-dimensional data. "
+                "Its scores are not outcome labels or verified anomalies."
+            ),
+        }
+    except (ValueError, MemoryError, FloatingPointError, np.linalg.LinAlgError) as exc:
+        return {
+            "available": False,
+            "reason": (
+                "Robust covariance comparison could not be computed safely: "
+                f"{type(exc).__name__}."
+            ),
+        }
+
+
+
 def _safe_excel_value(value: Any) -> Any:
     if value is None:
         return None
@@ -762,6 +864,9 @@ def run_unsupervised_analysis(
         lof_comparison = _compare_isolation_forest_with_lof(
             matrix, anomaly_scores, float(contamination)
         )
+        elliptic_envelope_comparison = _compare_isolation_forest_with_elliptic_envelope(
+            frame, numeric_columns, anomaly_scores, float(contamination)
+        )
         anomaly_percentile = (
             pd.Series(anomaly_scores).rank(method="average", pct=True).to_numpy() * 100.0
         )
@@ -800,6 +905,7 @@ def run_unsupervised_analysis(
                 "anomaly_score_p95": round(float(np.quantile(anomaly_scores, 0.95)), 6),
                 "baseline_comparison": baseline_comparison,
                 "lof_comparison": lof_comparison,
+                "elliptic_envelope_comparison": elliptic_envelope_comparison,
                 "anomaly_flag_column": anomaly_column,
                 "anomaly_score_column": score_column,
                 "anomaly_percentile_column": percentile_column,
