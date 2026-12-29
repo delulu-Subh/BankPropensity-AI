@@ -563,8 +563,6 @@ def test_dataset_upload_replay_is_idempotent_and_payload_conflict_is_rejected(tm
         ) == jobs_before_conflict
 
 
-
-
 def test_dataset_upload_reconciles_when_commit_acknowledgement_is_lost(
     tmp_path, monkeypatch
 ):
@@ -660,6 +658,7 @@ def test_dataset_upload_reconciles_when_commit_acknowledgement_is_lost(
             "AND action = 'dataset.uploaded'",
             (organization["id"], user["id"]),
         ) == 1
+
 
 def test_concurrent_dataset_upload_retries_create_one_dataset(tmp_path, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
