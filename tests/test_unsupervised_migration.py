@@ -1,6 +1,6 @@
-from pathlib import Path
 import shutil
 import sqlite3
+from pathlib import Path
 
 from bankpropensity.auth import create_organization, provision_user
 from bankpropensity.db import Database
@@ -40,8 +40,8 @@ def test_sqlite_upgrade_preserves_jobs_outbox_and_idempotency_and_accepts_new_ki
         session.execute(
             "INSERT INTO datasets "
             "(id, organization_id, created_by, filename, extension, object_key, metadata, "
-            "metadata_schema_version, row_count, column_count, size_bytes, sha256, status, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "metadata_schema_version, row_count, column_count, size_bytes, sha256, status, "
+            "created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 dataset_id,
                 organization["id"],
