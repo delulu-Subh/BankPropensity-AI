@@ -44,6 +44,18 @@ def _is_month_label_column(values: pd.Series, column_name: str) -> bool:
 
 
 
+_SENSITIVE_NAME_PATTERN = re.compile(
+    r"(?:^|[_\\W])(age|gender|sex|race|ethnicity|religion|caste|disability|"
+    r"nationality|marital|pregnancy|health)(?:$|[_\\W])",
+    re.IGNORECASE,
+)
+
+
+def is_sensitive_column_name(column_name: str) -> bool:
+    """Flag column names that may represent sensitive personal attributes."""
+    return bool(_SENSITIVE_NAME_PATTERN.search(str(column_name)))
+
+
 _BOOLEAN_LABELS = frozenset(
     {"true", "false", "yes", "no", "y", "n", "t", "f", "1", "0"}
 )
