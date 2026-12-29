@@ -780,3 +780,49 @@ def test_dataset_upload_replay_resumes_interrupted_automatic_analysis(tmp_path, 
             "WHERE organization_id = ? AND actor_user_id = ? AND action = 'dataset.uploaded'",
             (organization["id"], user["id"]),
         ) == 1
+
+
+def test_job_idempotency_retention_is_bounded_and_supports_recovery_keys(tmp_path):
+    from datetime import datetime, timedelta, timezone
+
+    app = make_app(tmp_path)
+    db = app.extensions["db"]
+    organization, user = add_user(
+        db,
+        org_name="Long Idempotency Org",
+        slug="long-idempotency-org",
+        email="long-idempotency@release-gate.test",
+        role="owner",
+    )
+    job = enqueue_job(
+        db,
+        organization_id=organization["id"],
+        requested_by=user["id"],
+        kind="unsupervised_analysis",
+        payload={"analysis": "profile"},
+        idempotency_key="durable-auto-analysis-key",
+        idempotency_ttl_hours=24 * 365 * 10,
+    )
+    assert job["id"]
+
+    with db.transaction(
+        org_id=organization["id"], user_id=user["id"]
+    ) as session:
+        key = session.fetchone(
+            "SELECT expires_at FROM idempotency_keys "
+            "WHERE organization_id = ? AND user_id = ? AND idempotency_key = ?",
+            (organization["id"], user["id"], "durable-auto-analysis-key"),
+        )
+    expiry = datetime.fromisoformat(str(key["expires_at"]).replace("Z", "+00:00"))
+    assert expiry > datetime.now(timezone.utc) + timedelta(days=365 * 9)
+
+    with pytest.raises(ValueError, match="between 1 hour and 10 years"):
+        enqueue_job(
+            db,
+            organization_id=organization["id"],
+            requested_by=user["id"],
+            kind="unsupervised_analysis",
+            payload={"analysis": "invalid-ttl"},
+            idempotency_key="invalid-retention-key",
+            idempotency_ttl_hours=0,
+        )
