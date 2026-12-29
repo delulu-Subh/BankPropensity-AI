@@ -308,6 +308,112 @@ def _archive_instance(instance: Path, destination: Path) -> int:
     return count
 
 
+def _parse_s3_object_uri(uri: str) -> tuple[str, str]:
+    """Parse one exact S3 object URI without accepting path traversal or query data."""
+    parsed = urlsplit(uri)
+    key = parsed.path.lstrip("/")
+    key_parts = PurePosixPath(key).parts
+    if (
+        parsed.scheme.lower() != "s3"
+        or not parsed.netloc
+        or not key
+        or parsed.query
+        or parsed.fragment
+        or "\\" in key
+        or "\x00" in key
+        or any(part in {"", ".", ".."} for part in key_parts)
+    ):
+        raise BackupError("S3 backup destination must be a safe s3://bucket/object URI.")
+    return parsed.netloc, key
+
+
+def _s3_client():
+    """Create an S3 client using the normal AWS credential chain (OIDC or IAM keys)."""
+    try:
+        import boto3
+    except ImportError as exc:
+        raise BackupError("S3 backup operations require the production boto3 dependency.") from exc
+    region = (
+        os.environ.get("BANKPROPENSITY_BACKUP_S3_REGION", "").strip()
+        or os.environ.get("AWS_REGION", "").strip()
+        or os.environ.get("BANKPROPENSITY_S3_REGION", "").strip()
+        or None
+    )
+    try:
+        return boto3.client("s3", region_name=region, verify=True)
+    except Exception as exc:
+        raise BackupError("Could not initialize the S3 backup client.") from exc
+
+
+def _backup_s3_encryption_args() -> dict[str, str]:
+    """Use SSE-KMS for backup objects, with the artifact key as a documented fallback."""
+    args = {"ServerSideEncryption": "aws:kms"}
+    key_id = (
+        os.environ.get("BANKPROPENSITY_BACKUP_S3_KMS_KEY_ID", "").strip()
+        or os.environ.get("BANKPROPENSITY_S3_KMS_KEY_ID", "").strip()
+    )
+    if key_id:
+        args["SSEKMSKeyId"] = key_id
+    return args
+
+
+def upload_encrypted_backup_to_s3(
+    backup_file: Path,
+    destination_uri: str,
+    *,
+    client: Any | None = None,
+) -> str:
+    """Upload one encrypted backup using boto3 and the configured KMS key."""
+    bucket, key = _parse_s3_object_uri(destination_uri)
+    s3 = client if client is not None else _s3_client()
+    try:
+        s3.upload_file(
+            str(backup_file),
+            bucket,
+            key,
+            ExtraArgs=_backup_s3_encryption_args(),
+        )
+    except Exception as exc:
+        raise BackupError("Encrypted backup creation succeeded, but S3 upload failed.") from exc
+    return f"s3://{bucket}/{key}"
+
+
+def download_encrypted_backup_from_s3(
+    source_uri: str,
+    destination: Path,
+    *,
+    client: Any | None = None,
+) -> Path:
+    """Download one encrypted backup atomically into a private local file."""
+    bucket, key = _parse_s3_object_uri(source_uri)
+    target = Path(destination).expanduser()
+    if target.exists() or target.is_symlink():
+        raise BackupError("S3 backup download target must not already exist.")
+    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if target.parent.is_symlink():
+        raise BackupError("S3 backup download directory cannot be a symlink.")
+    s3 = client if client is not None else _s3_client()
+    temporary: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            dir=target.parent,
+            prefix=".backup-download-",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            temporary = Path(handle.name)
+        s3.download_file(bucket, key, str(temporary))
+        os.chmod(temporary, 0o600)
+        os.replace(temporary, target)
+        temporary = None
+        return target
+    except Exception as exc:
+        raise BackupError("Could not download the encrypted backup from S3.") from exc
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
 def create_encrypted_backup(
     *,
     dsn: str,
@@ -358,46 +464,7 @@ def create_encrypted_backup(
         _atomic_encrypt_file(archive_path, destination, key)
 
     if upload_uri:
-        if not upload_uri.startswith("s3://") or upload_uri.endswith("/"):
-            raise BackupError(
-                "Off-site upload destination must be a full s3:// bucket object prefix."
-            )
-        aws = shutil.which("aws")
-        if not aws:
-            raise BackupError(
-                "AWS CLI is required for S3 upload; install it or omit the S3 option."
-            )
-        remote = f"{upload_uri.rstrip('/')}/{filename}"
-        aws_environment = os.environ.copy()
-        for sensitive_name in (
-            "BANKPROPENSITY_ADMIN_DATABASE_URL",
-            "BANKPROPENSITY_DATABASE_URL",
-            "BANKPROPENSITY_WORKER_DATABASE_URL",
-            "BANKPROPENSITY_BACKUP_ENCRYPTION_KEY",
-            "BANKPROPENSITY_SECRET_KEY",
-            "BANKPROPENSITY_ARTIFACT_SIGNING_KEY",
-            "BANKPROPENSITY_STORAGE_ENCRYPTION_KEY",
-            "PGPASSWORD",
-            "PGUSER",
-            "PGHOST",
-            "PGPORT",
-            "PGDATABASE",
-            "PGSSLMODE",
-            "PGSSLROOTCERT",
-            "PGSSLCERT",
-            "PGSSLKEY",
-        ):
-            aws_environment.pop(sensitive_name, None)
-        result = subprocess.run(
-            [aws, "s3", "cp", str(destination), remote, "--sse", "aws:kms", "--only-show-errors"],
-            env=aws_environment,
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=3600,
-        )
-        if result.returncode != 0:
-            raise BackupError("Encrypted backup creation succeeded, but S3 upload failed.")
+        upload_encrypted_backup_to_s3(destination, f"{upload_uri.rstrip('/')}/{filename}")
     return destination
 
 
