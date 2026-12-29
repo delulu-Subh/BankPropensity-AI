@@ -939,7 +939,6 @@ def _build_workflow_recommendations(
 
     measure_candidates = []
     for name in numeric_columns:
-        item = by_name.get(str(name), {})
         series = _finite_numeric(frame[name])
         lowered = str(name).casefold()
         if (
@@ -1075,7 +1074,10 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
             if constant_field
             else "Identifier-like field; excluded by default to reduce memorization."
             if identifier_field
-            else "Potentially sensitive field; included but flagged for fairness and privacy review."
+            else (
+                "Potentially sensitive field; included but flagged for fairness "
+                "and privacy review."
+            )
             if sensitive_field
             else "Eligible predictor; included in task-appropriate preprocessing."
         )
@@ -1083,8 +1085,12 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
             "date": "Safely parsed into numeric temporal features.",
             "boolean": "Normalized to a 0/1 numeric feature.",
             "numeric": "Numeric coercion, missing-value imputation and scaling.",
-            "text": "Retained as text-like data; current trainer uses bounded categorical encoding.",
-            "categorical": "Missing-value imputation and one-hot encoding with rare-level handling.",
+            "text": (
+                "Retained as text-like data; current trainer uses bounded categorical encoding."
+            ),
+            "categorical": (
+                "Missing-value imputation and one-hot encoding with rare-level handling."
+            ),
         }[detected_type]
         item: dict[str, Any] = {
             "name": column_name,
