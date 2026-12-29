@@ -149,6 +149,40 @@ def _aggregate_history(
     return aggregated.astype(float), diagnostics
 
 
+def validate_time_series_history(
+    frame: pd.DataFrame,
+    *,
+    date_column: str,
+    target_column: str,
+    frequency: str,
+    aggregation: str,
+) -> dict[str, int]:
+    """Validate forecast history without fitting models or generating an export.
+
+    This is safe to call synchronously during upload planning and forecast submission.
+    It enforces the same row, aggregation, gap, and period rules used by the worker,
+    preventing jobs that are guaranteed to fail during the expensive modelling stage.
+    """
+    if frame.empty:
+        raise ValueError("The dataset contains no records.")
+    if frame.columns.duplicated().any():
+        raise ValueError("Dataset columns must be unique before forecasting.")
+    history, diagnostics = _aggregate_history(
+        frame,
+        date_column=date_column,
+        target_column=target_column,
+        frequency=frequency,
+        aggregation=aggregation,
+    )
+    if len(history) < MIN_HISTORY_PERIODS:
+        raise ValueError(
+            f"Forecasting requires at least {MIN_HISTORY_PERIODS} aggregated periods."
+        )
+    # At 20 periods the three expanding-window folds have at least one test period
+    # each and enough observations for the non-seasonal autoregression baseline.
+    return diagnostics
+
+
 def _season_length(frequency: str) -> int:
     return _frequency_spec(frequency)[1]
 
