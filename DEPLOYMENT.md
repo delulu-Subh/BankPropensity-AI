@@ -80,33 +80,36 @@ The adapter's tests use a fake S3 client and do not prove access to a real bucke
 
 Run the canonical migrations as a PostgreSQL superuser. Migration `0003_security_definer_role.sql` creates a separate `NOLOGIN BYPASSRLS` function-owner role because PostgreSQL `FORCE ROW LEVEL SECURITY` also applies to ordinary table owners. The role receives only the table privileges needed by the narrowly scoped login, queue-claim, and stale-job-recovery functions. Idempotency-key expiry purge remains an administrative operation. The web login must inherit `bankpropensity_web_runtime`, which in turn inherits `bankpropensity_runtime`. It receives limited identity-table access and the scoped `lookup_user_for_login(citext)` function, but no direct access to password hashes. Migration `0006_worker_role_separation.sql` creates `bankpropensity_worker_runtime`, which alone receives execute rights for cross-tenant queue claim/recovery. Migration `0007_web_worker_identity_privileges.sql` removes identity-table reads and login lookup from the shared runtime role; the worker login must inherit only `bankpropensity_worker_runtime`, not `bankpropensity_web_runtime`. Do not grant worker privileges to the web login. Neither application login may be a tenant-table owner, inherit `bankpropensity_definer`, or create objects in the `public` schema. Both application logins remain `NOBYPASSRLS` and are validated at application startup.
 
-After the migrations have completed, example SQL to be adapted by the database administrator:
+Provision the runtime logins using the operator-only script. Store these values in a secret manager and expose them only to the one-off operator shell:
 
-```sql
-CREATE ROLE bp_web LOGIN PASSWORD '<use-a-secret-manager-generated-password>' IN ROLE bankpropensity_web_runtime;
-CREATE ROLE bp_worker LOGIN PASSWORD '<use-a-different-secret-manager-generated-password>' IN ROLE bankpropensity_worker_runtime;
-```
+- BANKPROPENSITY_ADMIN_DATABASE_URL: verified-TLS DSN for a PostgreSQL superuser/migration owner. Migration 0003 explicitly requires superuser rights to create the isolated bankpropensity_definer function-owner role.
+- BANKPROPENSITY_POSTGRES_CA_FILE: readable CA file used by sslmode=verify-full.
+- BANKPROPENSITY_WEB_DB_PASSWORD and BANKPROPENSITY_WORKER_DB_PASSWORD: two distinct, independently generated passwords, each at least 32 characters.
 
-For an existing deployment with a pre-existing web login, grant the new web group after migration 0007:
+The script creates or rotates bankpropensity_web_login and bankpropensity_worker_login, validates their attributes and exact group memberships, and refuses existing roles with extra memberships or unsafe attributes. It checks for a superuser before running any migrations. It never prints passwords or connection strings.
 
-```sql
-GRANT bankpropensity_web_runtime TO bp_web;
-```
+PowerShell operator sequence:
 
-Replace `bp_web` with the exact web login role name. The existing web login must not inherit `bankpropensity_worker_runtime`; the worker login must not inherit `bankpropensity_web_runtime`. Restart each process only after the role memberships have been verified.
+    $env:BANKPROPENSITY_ENV = "production"
+    $env:BANKPROPENSITY_ADMIN_DATABASE_URL = "<verified-TLS-superuser-dsn>"
+    $env:BANKPROPENSITY_POSTGRES_CA_FILE = "C:\\secure\\postgres-ca.crt"
+    # Populate both password variables from your secret manager; never put them in command arguments.
+    python scripts/provision_postgres_runtime_roles.py
+    python scripts/provision_postgres_runtime_roles.py --apply
 
-Set `BANKPROPENSITY_DATABASE_URL` to the `bp_web` DSN in the web container and `BANKPROPENSITY_WORKER_DATABASE_URL` to the separate `bp_worker` DSN in the worker container. Set `BANKPROPENSITY_ADMIN_DATABASE_URL` only in the shell running the administrative CLI/migration service. The superuser migration creates and assigns ownership of the narrowly scoped `SECURITY DEFINER` functions to `bankpropensity_definer`; do not grant membership in that role to either application login. Startup fails if the web or worker DSN does not have its expected role membership, forced RLS, or exact queue-function privileges.
+The first command is a no-write preflight. The second applies pending migrations and provisions the two login roles. It can rotate their passwords on a rerun, so refresh the corresponding secret-manager entries before reconfiguring services. The two runtime users must never inherit each other's groups. Neither application login may inherit bankpropensity_definer.
 
-The production readiness probe checks the web service dependencies and the worker heartbeat. The web and worker processes must share the configured heartbeat path on the same private instance volume. The worker refreshes it while polling; if the worker stops or loses access to the shared volume, `/health/ready` returns HTTP 503. Do not deploy the web and worker onto isolated filesystems while relying on this local heartbeat file.
+Set BANKPROPENSITY_DATABASE_URL to the bankpropensity_web_login DSN in the web service and BANKPROPENSITY_WORKER_DATABASE_URL to the separate bankpropensity_worker_login DSN in the worker service. Keep BANKPROPENSITY_ADMIN_DATABASE_URL out of all long-running web/worker services. Startup fails if the web or worker DSN does not have its expected role membership, forced RLS, or exact queue-function privileges.
 
-Run the migrations:
+For an existing login that you deliberately retain, do not reuse it until a database administrator has removed unintended inherited roles and verified it cannot execute the other process's capabilities. The new script intentionally refuses logins with unexpected direct privilege-group memberships.
 
-```powershell
-$env:BANKPROPENSITY_ENV = "production"
-$env:BANKPROPENSITY_ADMIN_DATABASE_URL = "<migration-owner-dsn>"
-python -m bankpropensity.cli migrate --dry-run
-python -m bankpropensity.cli migrate
-```
+The production readiness probe checks web dependencies and worker heartbeat freshness. For separate web and worker services (such as Render), set BANKPROPENSITY_WORKER_HEARTBEAT_BACKEND=redis on both services. It uses the verified rediss:// rate-limit store so no shared container filesystem is required; missing, stale or unavailable Redis heartbeat returns HTTP 503. Docker Compose can retain file mode because web and worker intentionally mount the same private instance volume.
+
+For a manual review of pending SQL before applying it, the normal CLI remains available:
+
+    $env:BANKPROPENSITY_ENV = "production"
+    $env:BANKPROPENSITY_ADMIN_DATABASE_URL = "<verified-TLS-superuser-dsn>"
+    python -m bankpropensity.cli migrate --dry-run
 
 Then provision an organization and owner account using the same admin DSN:
 
