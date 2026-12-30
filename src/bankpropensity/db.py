@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import sqlite3
+import sys
 import uuid
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
@@ -15,6 +16,13 @@ from pathlib import Path
 from typing import Any
 
 from bankpropensity.connection_security import secure_postgres_url
+
+
+def _migration_progress(message: str) -> None:
+    """Emit optional, low-volume migration progress to stderr for deployment logs."""
+    enabled = os.environ.get("BANKPROPENSITY_MIGRATION_PROGRESS", "").strip().lower()
+    if enabled in {"1", "true", "yes", "on"}:
+        print(f"[bankpropensity.migrations] {message}", file=sys.stderr, flush=True)
 
 
 def utcnow_iso() -> str:
@@ -367,6 +375,9 @@ class Database:
         if not files:
             raise MigrationError(f"No SQL migration files found in: {root}")
 
+        _migration_progress(
+            f"starting {self.backend} migration check; {len(files)} migration files found"
+        )
         results: list[dict[str, str]] = []
         migration_profile = os.environ.get(
             "BANKPROPENSITY_POSTGRES_MIGRATION_PROFILE", ""
@@ -386,6 +397,7 @@ class Database:
 
         for path in files:
             version = path.stem
+            _migration_progress(f"checking {version}")
             sql_text = path.read_text(encoding="utf-8")
             checksum = hashlib.sha256(sql_text.encode("utf-8")).hexdigest()
             if version in applied_map:
@@ -397,6 +409,7 @@ class Database:
                 results.append(
                     {"version": version, "status": "already_applied", "checksum": checksum}
                 )
+                _migration_progress(f"{version}: already applied")
                 continue
 
             if _should_defer_managed_postgres_migration(
@@ -478,6 +491,7 @@ class Database:
                     conn.close()
 
             results.append({"version": version, "status": "applied", "checksum": checksum})
+            _migration_progress(f"{version}: applied")
         if not dry_run:
             # Managed migration 0013 performs the one-time audit privacy backfill
             # within its migration transaction as the table owner, restoring FORCE
@@ -487,7 +501,10 @@ class Database:
                 and migration_profile == MANAGED_POSTGRES_MIGRATION_PROFILE
             )
             if not managed_postgres:
-                self._backfill_legacy_source_ip_hashes()
+                _migration_progress("backfilling legacy audit source IP values")
+                backfilled = self._backfill_legacy_source_ip_hashes()
+                _migration_progress(f"audit source IP backfill complete; rows={backfilled}")
+        _migration_progress("migration check complete")
         return results
 
     def _backfill_legacy_source_ip_hashes(self) -> int:
