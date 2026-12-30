@@ -4,6 +4,11 @@ This runbook is for the separate production candidate in `render-production.yaml
 
 ## 1. Current account state and deployment gate
 
+**Owner decision recorded 2026-12-30:** Render billing is not available, no AWS account exists yet, the monthly budget is undecided, and independent assurance is deferred. Do not provision paid resources, create cloud credentials, merge the application PR, or deploy without a later explicit owner decision.
+
+The separate Render production candidate Blueprint has now been created as `exs-dcqa6ltg1s2s73fmq42g`, sourced from `fix/enterprise-stlc-closeout-20261230/render-production.yaml`, with `autoSync=false`. Its first plan failed with `need_payment_info` for the database, Key Value, web, worker and monitor Cron. The Blueprint remains unapproved with zero managed resources. No AWS resources or credentials exist. The public Free demo remains separate and unchanged.
+
+
 The connected Render workspace currently has no PostgreSQL instance. Its Redis-compatible test instance is suspended and Free. The public demo is a separate Free web service on `main`. The production Blueprint must use `create_new` and remain separate.
 
 A previous Render planning attempt returned `need_payment_info` for the paid production database, web, worker and persistent Key Value resources. No paid resource has been created. Do not approve a Blueprint sync until billing is enabled and the full plan is reviewed. No application should be deployed with the current empty network allowlists or missing external credentials.
