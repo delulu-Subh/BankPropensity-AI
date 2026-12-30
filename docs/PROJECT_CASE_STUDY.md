@@ -69,8 +69,8 @@ CSV / XLSX / JSON / JSONL / Parquet
 
 The merged application has automated coverage across Python 3.10–3.13, PostgreSQL TLS/RLS/runtime-role integration, container builds, dependency auditing, Chromium/Firefox/WebKit end-to-end flows, authenticated security probes and fixed-seed ML benchmarks. CodeQL checks Python and GitHub Actions workflows.
 
-- [Latest main-branch CI](https://github.com/delulu-Subh/BankPropensity-AI/actions/runs/52702884934): **9/9 jobs passed** on merge commit `9ef0866`.
-- [Latest main-branch CodeQL](https://github.com/delulu-Subh/BankPropensity-AI/actions/runs/52702884917): **2/2 analyses passed**.
+- [Deployed application commit CI](https://github.com/delulu-Subh/BankPropensity-AI/actions/runs/52702884934): **9/9 jobs passed** on merge commit `9ef0866`.
+- [Deployed application commit CodeQL](https://github.com/delulu-Subh/BankPropensity-AI/actions/runs/52702884917): **2/2 analyses passed**.
 - [Original 2.3.36 release PR](https://github.com/delulu-Subh/BankPropensity-AI/pull/30) includes the recruiter showcase, generated benchmark CSV and case-study materials.
 - [Live Render deployment](https://dashboard.render.com/web/srv-dcockdsipgvc73f1kmug): deployment `dep-dcqb5snule7c73es34d0` is live; the public homepage and readiness endpoint returned HTTP 200.
 
