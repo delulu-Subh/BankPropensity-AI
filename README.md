@@ -2,6 +2,16 @@
 
 **Domain-agnostic structured data intelligence, automated analysis, and predictive modelling workspace**
 
+[![CI](https://github.com/delulu-Subh/BankPropensity-AI/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/delulu-Subh/BankPropensity-AI/actions/workflows/tests.yml)
+[![CodeQL](https://github.com/delulu-Subh/BankPropensity-AI/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/delulu-Subh/BankPropensity-AI/actions/workflows/codeql.yml)
+
+**Current source release:** `2.3.36` · **Verified merge commit:** [`4c2a87d`](https://github.com/delulu-Subh/BankPropensity-AI/commit/4c2a87d7fc24cfb41b3ad7defc70a9f6e41fafaa)
+
+The verified merge commit passed **9/9 CI jobs** and **2/2 CodeQL analyses**. [CI evidence and downloadable benchmark/recovery artifacts](https://github.com/delulu-Subh/BankPropensity-AI/actions/runs/52698482519) · [CodeQL results](https://github.com/delulu-Subh/BankPropensity-AI/actions/runs/52698482509).
+
+> The source release version is not a statement about the version currently running on the public demo. See the deployment status and limitations below.
+
+
 BankPropensity AI is a Flask application for analysing structured tabular datasets across business domains. It accepts bounded CSV, TSV, XLSX, flat JSON, JSONL/NDJSON and optional PyArrow Parquet inputs. It profiles data quality and feature roles, detects supported prediction tasks, queues applicable supervised and target-free analyses, compares models, explains computed results, scores new records, and exports reports. Banking propensity is the original use case, not a hard-coded schema requirement. The current application includes login, organization-scoped access control, a database-backed job queue, and signed model-artifact manifests.
 
 The initial modelling task is **bank-product subscription propensity** (for example, term-deposit subscription). It is not a credit-default, creditworthiness, loan-approval, fraud, solvency, or causal-uplift model.
