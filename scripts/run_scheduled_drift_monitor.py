@@ -19,7 +19,6 @@ from bankpropensity.modeling.governance import dataset_fingerprint
 from bankpropensity.modeling.monitoring import analyze_model_drift
 from bankpropensity.storage import create_storage
 
-
 MAX_MONITOR_PAIRS = 500
 ALERT_STATUSES = {"moderate_drift_signal", "high_drift_signal"}
 
