@@ -24,7 +24,11 @@ if [[ -z "$dump_file" || ! -f "$dump_file" ]]; then
   exit 2
 fi
 
-container_dump="/tmp/bankpropensity-ci-restore-$.dump"
+container_dump="/tmp/bankpropensity-ci-restore-${GITHUB_RUN_ID:-ci}-${GITHUB_RUN_ATTEMPT:-1}.dump"
+cleanup() {
+  docker exec "$BP_PG16_RESTORE_CONTAINER" rm -f "$container_dump" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
 docker cp "$dump_file" "$BP_PG16_RESTORE_CONTAINER:$container_dump"
 docker exec \
   -e PGHOST=127.0.0.1 \
