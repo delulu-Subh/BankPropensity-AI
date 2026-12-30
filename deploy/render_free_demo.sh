@@ -13,11 +13,15 @@ export BANKPROPENSITY_DATABASE_URL="sqlite:///${BANKPROPENSITY_INSTANCE}/bankpro
 export BANKPROPENSITY_RATE_LIMIT_STORAGE_URI="${BANKPROPENSITY_RATE_LIMIT_STORAGE_URI:-memory://}"
 export BANKPROPENSITY_COOKIE_SECURE=1
 export BANKPROPENSITY_TRUSTED_PROXIES="${BANKPROPENSITY_TRUSTED_PROXIES:-1}"
+export PYTHONUNBUFFERED=1
+export BANKPROPENSITY_MIGRATION_PROGRESS=1
 
 mkdir -p "$BANKPROPENSITY_INSTANCE"
 
 echo "Applying database migrations for public guest workspaces..."
+migration_started=$SECONDS
 bankpropensity-cli migrate
+echo "Database migrations completed in $((SECONDS - migration_started))s."
 
 worker_pid=""
 web_pid=""
