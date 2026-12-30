@@ -40,6 +40,7 @@ Production startup requires:
 | `BANKPROPENSITY_TRUSTED_PROXIES` | Exact trusted hop count, `0`–`5` |
 | `BANKPROPENSITY_DATABASE_URL` | PostgreSQL DSN for the web-only restricted runtime login |
 | `BANKPROPENSITY_WORKER_DATABASE_URL` | Separate PostgreSQL DSN for `bankpropensity_worker_runtime`; never share with web |
+| `BANKPROPENSITY_MONITOR_DATABASE_URL` | Scheduled Cron only; dedicated `bankpropensity_monitor_login` in `bankpropensity_monitor_runtime`; do not reuse web, worker or admin DSNs |
 | `BANKPROPENSITY_RATE_LIMIT_STORAGE_URI` | Production requires `rediss://` with certificate and hostname verification; unavailable store fails requests closed with 503 |
 | `BANKPROPENSITY_POSTGRES_CA_FILE` | Required in production; readable trusted CA file for PostgreSQL `sslmode=verify-full` |
 | `BANKPROPENSITY_REDIS_CA_FILE` | Optional production CA file for Redis/Valkey; system trust is used when omitted |
@@ -87,6 +88,7 @@ Provision the runtime logins using the operator-only script. Store these values 
 - BANKPROPENSITY_ADMIN_DATABASE_URL: verified-TLS DSN for a PostgreSQL migration owner. Self-hosted bootstrap uses superuser. Render-managed PostgreSQL uses the `--managed-postgres-no-superuser` profile and requires CREATEROLE but not superuser.
 - BANKPROPENSITY_POSTGRES_CA_FILE: readable CA file used by sslmode=verify-full.
 - BANKPROPENSITY_WEB_DB_PASSWORD and BANKPROPENSITY_WORKER_DB_PASSWORD: two distinct, independently generated passwords, each at least 32 characters.
+- BANKPROPENSITY_MONITOR_DB_PASSWORD: a third, distinct 32+ character password when scheduled drift monitoring is enabled.
 
 The script creates or rotates `bankpropensity_web_login` and `bankpropensity_worker_login`, validates their attributes and exact group memberships, and refuses existing roles with extra memberships or unsafe attributes. It checks privileges before applying migrations. In managed mode it sets the managed migration profile only for the migration call, then restores the previous process environment. It never prints passwords or connection strings.
 
@@ -96,14 +98,14 @@ PowerShell operator sequence for a Render-managed database:
     $env:BANKPROPENSITY_ADMIN_DATABASE_URL = "<verified-TLS-external-managed-Postgres-DSN>"
     $env:BANKPROPENSITY_POSTGRES_CA_FILE = "C:\\secure\\postgres-ca.crt"
     # Populate both password variables from your secret manager; never put them in command arguments.
-    python scripts/provision_postgres_runtime_roles.py --managed-postgres-no-superuser
-    python scripts/provision_postgres_runtime_roles.py --managed-postgres-no-superuser --apply
+    python scripts/provision_postgres_runtime_roles.py --managed-postgres-no-superuser --include-monitor
+    python scripts/provision_postgres_runtime_roles.py --managed-postgres-no-superuser --include-monitor --apply
 
-The first command is a no-write preflight. The second requires `CREATEROLE` (or superuser), registers the original checksums for legacy migrations `0003` and `0007` without executing their superuser-only SQL, applies `0013` to create the scoped `NOBYPASSRLS` function owner, and provisions the two login roles. Do not use this profile on an existing database that already ran the legacy BYPASSRLS migrations unless you have verified the new `0013` conversion path against a restorable copy first. For self-hosted PostgreSQL, omit `--managed-postgres-no-superuser` and run with a superuser migration DSN.
+The first command is a no-write preflight. The second requires `CREATEROLE` (or superuser), registers the original checksums for legacy migrations `0003` and `0007` without executing their superuser-only SQL, applies `0013` to create the scoped `NOBYPASSRLS` function owner, and provisions the web, worker and monitor login roles when `--include-monitor` is supplied. Do not use this profile on an existing database that already ran the legacy BYPASSRLS migrations unless you have verified the new `0013` conversion path against a restorable copy first. For self-hosted PostgreSQL, omit `--managed-postgres-no-superuser` and run with a superuser migration DSN.
 
 The script can rotate the login passwords on a rerun, so refresh the corresponding secret-manager entries before reconfiguring services. The two runtime users must never inherit each other's groups. Neither application login may inherit `bankpropensity_definer`.
 
-Set BANKPROPENSITY_DATABASE_URL to the bankpropensity_web_login DSN in the web service and BANKPROPENSITY_WORKER_DATABASE_URL to the separate bankpropensity_worker_login DSN in the worker service. Keep BANKPROPENSITY_ADMIN_DATABASE_URL out of all long-running web/worker services. Startup fails if the web or worker DSN does not have its expected role membership, forced RLS, or exact queue-function privileges. On Render, use each database's external hostname/URL with sslmode=verify-full and a trusted CA bundle; the internal URL uses self-signed TLS and cannot satisfy the application's hostname-verification requirement. Keep the Postgres external IP allowlist empty until you obtain the Render web and worker outbound CIDRs, then add only those CIDRs. Do not use sslmode=require or disable verification to make an internal URL work.
+Set BANKPROPENSITY_DATABASE_URL to the bankpropensity_web_login DSN in the web service, BANKPROPENSITY_WORKER_DATABASE_URL to the separate bankpropensity_worker_login DSN in the worker service, and BANKPROPENSITY_MONITOR_DATABASE_URL to bankpropensity_monitor_login on each scheduled monitor Cron service. Keep BANKPROPENSITY_ADMIN_DATABASE_URL out of all long-running services. Startup fails if the web or worker DSN does not have its expected role membership, forced RLS, or exact queue-function privileges. On Render, use each database's external hostname/URL with sslmode=verify-full and a trusted CA bundle; the internal URL uses self-signed TLS and cannot satisfy the application's hostname-verification requirement. Keep the Postgres external IP allowlist empty until you obtain the Render web and worker outbound CIDRs, then add only those CIDRs. Do not use sslmode=require or disable verification to make an internal URL work.
 
 For an existing login that you deliberately retain, do not reuse it until a database administrator has removed unintended inherited roles and verified it cannot execute the other process's capabilities. The new script intentionally refuses logins with unexpected direct privilege-group memberships.
 
@@ -196,13 +198,13 @@ The scripts are recovery tooling, not proof of a completed backup or restore dri
 
 The scheduled monitor is a tenant-scoped command, not a cross-tenant administrator scan. Configure one scheduler invocation per organization so PostgreSQL row-level security remains active and the job can only inspect that organization's promoted models and uploaded datasets.
 
-Apply migrations through `0016_model_drift_monitor_runs.sql` before enabling the scheduler. The task uses the web-runtime database login (not the worker or migration-owner login), the same artifact signing/encryption keys as the web service, and the same object-storage backend and prefix. For production S3, grant the web runtime the normal model/dataset read permissions plus the registry and drift-monitor table permissions added by the migrations. The script refuses to operate without a valid organization UUID and caps a single invocation at 500 model/dataset pairs.
+Apply PostgreSQL migrations through `0018_model_drift_alert_outbox.sql` before enabling the scheduler. The task uses the dedicated `bankpropensity_monitor_login` (not the web, worker or migration-owner login), the same artifact signing/encryption keys as the web service, and the same object-storage backend and prefix. Its database group is a separate `NOLOGIN`, `NOBYPASSRLS` role with tenant-scoped read access to datasets/models/registry, drift-report/outbox writes, and audit inserts only. For S3, give the monitor service a separate read-only artifact-prefix IAM role; it does not need object writes or deletes. The script requires a valid organization UUID and caps a single invocation at 500 model/dataset pairs.
 
 Example Linux/Render Cron environment (store values in secret environment settings, not in this file):
 
 ```bash
 export BANKPROPENSITY_ENV=production
-export BANKPROPENSITY_DATABASE_URL='<web-runtime PostgreSQL DSN with verified TLS>'
+export BANKPROPENSITY_MONITOR_DATABASE_URL='<dedicated monitor-runtime PostgreSQL DSN with verified TLS>'
 export BANKPROPENSITY_POSTGRES_CA_FILE='/etc/bankpropensity/postgres-ca.crt'
 export BANKPROPENSITY_ORG_ID='<one organization UUID>'
 export BANKPROPENSITY_INSTANCE='/var/lib/bankpropensity'
@@ -219,7 +221,7 @@ Schedule this command at an approved interval (for example, daily) using a persi
 
 The monitor compares new, ready datasets uploaded after a registry version was promoted. It persists the feature-drift report and emits immutable audit events for moderate/high drift signals. A feature-only upload does not establish predictive-performance drift. When outcomes mature, upload a target-labelled follow-up dataset; the next scheduled scan then evaluates the actual labels against the model. Repeated scans of an unchanged dataset fingerprint are skipped. A changed fingerprint is re-evaluated and the report check count is incremented.
 
-The stored alert is an auditable application event; external email, Slack, PagerDuty or ticket delivery requires a separately configured notification integration and is not implied by this command.
+Moderate/high alerts are persisted in a tenant-scoped outbox in the same transaction as the drift report and audit event. When `BANKPROPENSITY_ALERT_WEBHOOK_URL` and a 32+ character `BANKPROPENSITY_ALERT_WEBHOOK_SECRET` are configured, the scheduler sends HTTPS-only HMAC-SHA256 signed JSON with a stable idempotency key, a two-minute lease, exponential retry and dead-lettering after eight attempts. The receiver must verify the HMAC over the exact raw body and deduplicate by `Idempotency-Key`. Until these variables are configured, alerts remain durably queued, not delivered.
 
 ## Release verification
 
@@ -251,17 +253,11 @@ The container build job sends four concurrent workers to the loopback-only readi
 
 ## Scheduled drift-monitor database identity
 
-Production drift monitoring must run with a dedicated PostgreSQL login, not the web or worker login. Apply migration `0017_scheduled_monitor_runtime.sql`, then provision a password from the secret manager:
+Production drift monitoring must run with a dedicated PostgreSQL login, not the web or worker login. Apply migrations `0017_scheduled_monitor_runtime.sql` and `0018_model_drift_alert_outbox.sql`, then set a third, distinct password from the secret manager in `BANKPROPENSITY_MONITOR_DB_PASSWORD`. Run the operator script with `--include-monitor`; it provisions `bankpropensity_monitor_login` as a member of `bankpropensity_monitor_runtime` and validates the role boundary. Do not hand-create a different monitor login or grant it shared runtime memberships.
 
-```sql
-CREATE ROLE bp_monitor LOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS
-  PASSWORD '<set-from-secret-manager>'
-  IN ROLE bankpropensity_monitor_runtime;
-```
+Set `BANKPROPENSITY_MONITOR_DATABASE_URL` on each scheduled job to this login's external PostgreSQL URL with `sslmode=verify-full` and the configured CA bundle. The scheduled process rejects the web, worker, shared-runtime and definer identities. Its privileges are limited to reading tenant-scoped datasets, trained models and approved registry entries, writing drift reports, and appending audit alerts. It cannot read user identities, jobs, audit history, or enumerate organizations.
 
-Set `BANKPROPENSITY_MONITOR_DATABASE_URL` on the scheduled job to this login's external PostgreSQL URL with `sslmode=verify-full` and the configured CA bundle. The scheduled process rejects the web, worker, shared-runtime and definer identities. Its privileges are limited to reading tenant-scoped datasets, trained models and approved registry entries, writing drift reports, and appending audit alerts. It cannot read user identities, jobs, audit history, or enumerate organizations.
-
-Each cron instance is pinned to exactly one tenant using `BANKPROPENSITY_ORG_ID`. Provision one job per tenant; do not grant the monitor role cross-tenant enumeration. The checked-in production Blueprint declares a six-hour schedule, but do not approve its sync until the tenant ID, DB login, S3 identity, outbound network allowlists and alert destination have been configured.
+Each cron instance is pinned to exactly one tenant using `BANKPROPENSITY_ORG_ID`. Provision one job per tenant; do not grant the monitor role cross-tenant enumeration. The checked-in production Blueprint declares a six-hour schedule for one tenant and serves as a template to duplicate for each additional tenant. Do not approve its sync until the tenant ID, monitor DB login, read-only S3 identity, outbound network allowlists and alert destination have been configured.
 
 ### Durable external drift alerts
 
