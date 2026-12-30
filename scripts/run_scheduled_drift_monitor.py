@@ -6,11 +6,16 @@ PostgreSQL RLS active; this command intentionally cannot enumerate other tenants
 from __future__ import annotations
 
 import argparse
+import hashlib
+import hmac
 import json
 import os
 import uuid
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from bankpropensity.artifacts import resolve_signing_key
 from bankpropensity.auth import record_audit_event
@@ -168,6 +173,38 @@ def run_scheduled_drift_monitor(
                         ),
                     )
                     if drift_status in ALERT_STATUSES:
+                        alert_id = uuid.uuid4().hex
+                        alert_payload = {
+                            "alert_id": alert_id,
+                            "event": "bankpropensity.model.drift.detected",
+                            "organization_id": organization_id,
+                            "model_run_id": model_run_id,
+                            "dataset_id": dataset_id,
+                            "registry_version": int(production["version"]),
+                            "drift_status": drift_status,
+                            "labels_available": labels_available,
+                            "source_fingerprint_sha256": source_fingerprint,
+                            "created_at": now,
+                        }
+                        session.execute(
+                            "INSERT INTO model_drift_alert_outbox "
+                            "(id, organization_id, model_run_id, dataset_id, source_fingerprint, "
+                            "drift_status, payload_json, state, attempt_count, next_attempt_at, "
+                            "created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?) "
+                            "ON CONFLICT(organization_id, model_run_id, dataset_id, "
+                            "source_fingerprint, drift_status) DO NOTHING",
+                            (
+                                alert_id,
+                                organization_id,
+                                model_run_id,
+                                dataset_id,
+                                source_fingerprint,
+                                drift_status,
+                                json_dumps(alert_payload),
+                                now,
+                                now,
+                            ),
+                        )
                         record_audit_event(
                             session,
                             organization_id=organization_id,
@@ -214,6 +251,178 @@ def run_scheduled_drift_monitor(
             "valid target labels. Re-upload or update the dataset with matured outcomes; a "
             "feature-only scan is not evidence of accuracy drift."
         ),
+    }
+
+
+def _post_signed_alert(
+    webhook_url: str,
+    webhook_secret: str,
+    payload: dict[str, Any],
+) -> None:
+    """POST a minimal HMAC-signed alert; redirects are rejected to avoid credential leaks."""
+    parsed = urlsplit(webhook_url)
+    if (
+        parsed.scheme.lower() != "https"
+        or not parsed.hostname
+        or parsed.username
+        or parsed.password
+        or parsed.fragment
+    ):
+        raise ValueError("The drift alert endpoint must be an HTTPS URL without user-info or fragment.")
+    if len(webhook_secret) < 32:
+        raise ValueError("The drift alert signing secret must contain at least 32 characters.")
+
+    body = json.dumps(
+        payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True
+    ).encode("utf-8")
+    digest = hmac.new(webhook_secret.encode("utf-8"), body, hashlib.sha256).hexdigest()
+    request = Request(
+        webhook_url,
+        data=body,
+        method="POST",
+        headers={
+            "Content-Type": "application/json",
+            "X-BankPropensity-Signature": f"sha256={digest}",
+            "X-BankPropensity-Event": str(payload.get("event", "bankpropensity.alert")),
+            "Idempotency-Key": str(payload.get("alert_id", "")),
+        },
+    )
+
+    class _RejectRedirects(HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+
+    opener = build_opener(_RejectRedirects)
+    with opener.open(request, timeout=10) as response:
+        status = int(getattr(response, "status", response.getcode()))
+        if not 200 <= status < 300:
+            raise RuntimeError(f"Alert endpoint returned HTTP {status}.")
+
+
+def dispatch_pending_drift_alerts(
+    db: Database,
+    *,
+    organization_id: str,
+    webhook_url: str | None,
+    webhook_secret: str | None,
+    max_events: int = 50,
+    send: Callable[[str, str, dict[str, Any]], None] | None = None,
+) -> dict[str, Any]:
+    """Deliver the tenant's durable alert outbox with leases, bounded retries and idempotency."""
+    if not 1 <= int(max_events) <= 250:
+        raise ValueError("max_events must be between 1 and 250.")
+    try:
+        organization_id = str(uuid.UUID(str(organization_id)))
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise ValueError("A valid organization UUID is required.") from exc
+
+    endpoint = str(webhook_url or "").strip()
+    secret = str(webhook_secret or "")
+    if endpoint:
+        parsed = urlsplit(endpoint)
+        if (
+            parsed.scheme.lower() != "https"
+            or not parsed.hostname
+            or parsed.username
+            or parsed.password
+            or parsed.fragment
+        ):
+            raise ValueError("The drift alert endpoint must be an HTTPS URL without user-info or fragment.")
+        if len(secret) < 32:
+            raise ValueError("Set a 32-character minimum BANKPROPENSITY_ALERT_WEBHOOK_SECRET.")
+    sender = send or _post_signed_alert
+    delivered = retry_scheduled = dead = attempted = 0
+
+    if endpoint:
+        for _ in range(max_events):
+            claim_time = datetime.now(timezone.utc).isoformat()
+            lease_until = (datetime.now(timezone.utc) + timedelta(minutes=2)).isoformat()
+            lock = " FOR UPDATE SKIP LOCKED" if db.backend == "postgres" else ""
+            with db.transaction(org_id=organization_id, immediate=True) as session:
+                row = session.fetchone(
+                    "SELECT id, payload_json, attempt_count FROM model_drift_alert_outbox "
+                    "WHERE organization_id = ? AND attempt_count < 8 "
+                    "AND next_attempt_at <= ? AND (state = 'pending' OR "
+                    "(state = 'sending' AND (lease_expires_at IS NULL OR lease_expires_at <= ?))) "
+                    "ORDER BY created_at, id LIMIT 1" + lock,
+                    (organization_id, claim_time, claim_time),
+                )
+                if not row:
+                    break
+                attempt_number = int(row["attempt_count"]) + 1
+                session.execute(
+                    "UPDATE model_drift_alert_outbox SET state = 'sending', "
+                    "attempt_count = ?, last_attempt_at = ?, lease_expires_at = ?, last_error = NULL "
+                    "WHERE organization_id = ? AND id = ?",
+                    (
+                        attempt_number,
+                        claim_time,
+                        lease_until,
+                        organization_id,
+                        str(row["id"]),
+                    ),
+                )
+                payload_value = row["payload_json"]
+                payload = (
+                    payload_value if isinstance(payload_value, dict)
+                    else json.loads(str(payload_value))
+                )
+                alert_id = str(row["id"])
+
+            attempted += 1
+            try:
+                sender(endpoint, secret, payload)
+            except Exception as exc:
+                error = f"delivery_failed:{type(exc).__name__}"[:120]
+                is_dead = attempt_number >= 8
+                delay_seconds = min(60 * (2 ** min(attempt_number - 1, 8)), 21600)
+                retry_at = (
+                    datetime.now(timezone.utc) + timedelta(seconds=delay_seconds)
+                ).isoformat()
+                with db.transaction(org_id=organization_id, immediate=True) as session:
+                    session.execute(
+                        "UPDATE model_drift_alert_outbox SET state = ?, next_attempt_at = ?, "
+                        "lease_expires_at = NULL, last_error = ? "
+                        "WHERE organization_id = ? AND id = ?",
+                        (
+                            "dead" if is_dead else "pending",
+                            retry_at,
+                            error,
+                            organization_id,
+                            alert_id,
+                        ),
+                    )
+                if is_dead:
+                    dead += 1
+                else:
+                    retry_scheduled += 1
+            else:
+                delivered_at = datetime.now(timezone.utc).isoformat()
+                with db.transaction(org_id=organization_id, immediate=True) as session:
+                    session.execute(
+                        "UPDATE model_drift_alert_outbox SET state = 'delivered', "
+                        "delivered_at = ?, lease_expires_at = NULL, last_error = NULL "
+                        "WHERE organization_id = ? AND id = ?",
+                        (delivered_at, organization_id, alert_id),
+                    )
+                delivered += 1
+
+    with db.transaction(org_id=organization_id) as session:
+        pending = int(
+            session.scalar(
+                "SELECT COUNT(*) FROM model_drift_alert_outbox "
+                "WHERE organization_id = ? AND state IN ('pending', 'sending')",
+                (organization_id,),
+            )
+            or 0
+        )
+    return {
+        "configured": bool(endpoint),
+        "attempted": attempted,
+        "delivered": delivered,
+        "retry_scheduled": retry_scheduled,
+        "dead_lettered": dead,
+        "pending": pending,
     }
 
 
@@ -273,10 +482,21 @@ def main() -> int:
             organization_id=args.organization_id,
             max_pairs=args.max_pairs,
         )
+        result["notification_delivery"] = dispatch_pending_drift_alerts(
+            database,
+            organization_id=args.organization_id,
+            webhook_url=os.environ.get("BANKPROPENSITY_ALERT_WEBHOOK_URL"),
+            webhook_secret=os.environ.get("BANKPROPENSITY_ALERT_WEBHOOK_SECRET"),
+        )
     finally:
         database.close()
     print(json.dumps(result, indent=2, ensure_ascii=False, allow_nan=False))
-    return 1 if result["failures"] else 0
+    delivery = result.get("notification_delivery") or {}
+    return 1 if (
+        result["failures"]
+        or delivery.get("retry_scheduled")
+        or delivery.get("dead_lettered")
+    ) else 0
 
 
 if __name__ == "__main__":
