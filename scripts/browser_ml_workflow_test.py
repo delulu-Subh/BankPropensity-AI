@@ -258,6 +258,16 @@ def main() -> int:
                 f"Login returned a redirect but the browser remained on the login page: {page.url}"
             )
 
+        for route, phase in (
+            ("/workspace", "Authenticated workspace"),
+            ("/datasets", "Dataset collection"),
+            ("/models", "Model collection"),
+            ("/jobs", "Job collection"),
+            ("/audit", "Audit event collection"),
+        ):
+            page.goto(f"{base_url}{route}", wait_until="networkidle")
+            assert_axe_clean(page, phase)
+
         page.goto(f"{base_url}/datasets/upload", wait_until="networkidle")
         page.locator("#dataset-file").set_input_files(
             {
