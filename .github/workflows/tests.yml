@@ -214,12 +214,14 @@ jobs:
           with psycopg.connect(os.environ["BANKPROPENSITY_TEST_ADMIN_DSN"], autocommit=True) as conn:
               conn.execute("CREATE ROLE bp_web LOGIN PASSWORD 'bp-web-ci-pass' IN ROLE bankpropensity_web_runtime")
               conn.execute("CREATE ROLE bp_worker LOGIN PASSWORD 'bp-worker-ci-pass' IN ROLE bankpropensity_worker_runtime")
+              conn.execute("CREATE ROLE bp_monitor LOGIN PASSWORD 'bp-monitor-ci-pass' IN ROLE bankpropensity_monitor_runtime")
           PY
       - name: Verify TLS, RLS isolation, and worker-only queue privileges
         env:
           BANKPROPENSITY_TEST_ADMIN_DSN: postgresql://postgres:postgres@localhost:5432/bankpropensity?sslmode=verify-full&sslrootcert=${{ runner.temp }}/bankpropensity-postgres-tls/ca.crt
           BANKPROPENSITY_TEST_WEB_DSN: postgresql://bp_web:bp-web-ci-pass@localhost:5432/bankpropensity?sslmode=verify-full&sslrootcert=${{ runner.temp }}/bankpropensity-postgres-tls/ca.crt
           BANKPROPENSITY_TEST_WORKER_DSN: postgresql://bp_worker:bp-worker-ci-pass@localhost:5432/bankpropensity?sslmode=verify-full&sslrootcert=${{ runner.temp }}/bankpropensity-postgres-tls/ca.crt
+          BANKPROPENSITY_TEST_MONITOR_DSN: postgresql://bp_monitor:bp-monitor-ci-pass@localhost:5432/bankpropensity?sslmode=verify-full&sslrootcert=${{ runner.temp }}/bankpropensity-postgres-tls/ca.crt
         run: |
           python - <<'PY'
           import os
