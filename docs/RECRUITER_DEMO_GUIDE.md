@@ -13,7 +13,7 @@ This guide is for a 5–7 minute walkthrough of BankPropensity AI. The goal is t
 
 ## Before the interview
 
-1. Open the live demo once before the interview so the Free service has time to wake up. Render Free web services spin down after 15 minutes without inbound traffic; the first request after idle can take about a minute.
+1. Open the live demo once before the interview so the Free service has time to wake up. The Render Free service can spin down after inactivity; the first request after idle may take longer while it wakes up.
 2. Download the synthetic CSV above. It contains 1,500 generated rows, a binary `subscribed` target, mixed numeric/categorical fields and no real customer information.
 3. Use only this synthetic file or another non-confidential dataset. Do not upload customer records, credentials or confidential employer data.
 4. Keep this guide and repository open in separate tabs.
@@ -86,6 +86,6 @@ Mention collecting representative real-world data under proper governance, calib
 
 ## Honest deployment statement
 
-The public application is a portfolio/demo deployment on Render's Free tier. The service can cold-start after idle time, and its local filesystem is ephemeral. The public demo is suitable for trying the workflow with synthetic or non-confidential data; it is not a durable production banking service. Managed production PostgreSQL, persistent Redis/Valkey, S3/KMS, off-site recovery, measured production RPO/RTO, external penetration testing, manual assistive-technology sign-off and independent model-risk approval are not complete.
+The public application is a portfolio/demo deployment on Render's Free tier. The 2.3.36 package is deployed and live; Render's configured readiness endpoint is returning HTTP 200. The service can cold-start after idle time, and its local filesystem is ephemeral. The public demo is suitable for trying the workflow with synthetic or non-confidential data; it is not a durable production banking service. Managed production PostgreSQL, persistent Redis/Valkey, S3/KMS, off-site recovery, measured production RPO/RTO, external penetration testing, manual assistive-technology sign-off and independent model-risk approval are not complete.
 
 That distinction is important: a strong portfolio project should show technical depth and engineering judgment without overstating its operational readiness.
