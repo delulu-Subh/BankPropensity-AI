@@ -2,16 +2,16 @@
 
 from __future__ import annotations
 
-import pathlib
-import typing
-
-import yaml
+from pathlib import Path
+from typing import Any
 
 
-ROOT = pathlib.Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[1]
 
 
-def _load_yaml(path: str) -> dict[str, typing.Any]:
+def _load_yaml(path: str) -> dict[str, Any]:
+    import yaml
+
     loaded = yaml.safe_load((ROOT / path).read_text(encoding="utf-8"))
     assert isinstance(loaded, dict), f"{path} must contain a YAML mapping"
     return loaded
