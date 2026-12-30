@@ -1,4 +1,4 @@
-"""Guard the temporary Pillow advisory exception against new application exposure."""
+"""Guard Pillow version constraints and keep uploaded media within structured tabular formats."""
 
 from __future__ import annotations
 
@@ -296,6 +296,17 @@ def main() -> int:
         )
         return 1
 
+    manifest = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    requirements = (ROOT / "requirements.txt").read_text(encoding="utf-8")
+    patched_constraint = "Pillow>=13.1.0,<14"
+    if patched_constraint not in manifest or patched_constraint not in requirements:
+        print(
+            "Dependency guard failed: Pillow must be constrained to the patched "
+            "13.1.0-or-newer minor line in both runtime manifests.",
+            file=sys.stderr,
+        )
+        return 1
+
     exposed = []
     for path in sorted(SOURCE_ROOT.rglob("*.py")):
         try:
@@ -314,8 +325,8 @@ def main() -> int:
         return 1
 
     print(
-        "Pillow advisory exception remains constrained: structured tabular ingestion only; "
-        "no Pillow ImageMath reference in application source."
+        "Pillow minimum is patched at 13.1.0; structured tabular uploads remain enforced; "
+        "no ImageMath reference in application source."
     )
     return 0
 
