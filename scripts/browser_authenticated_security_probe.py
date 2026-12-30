@@ -34,7 +34,7 @@ def _seed_two_tenants(instance: Path) -> str:
             name="Authenticated DAST Tenant A",
             slug=f"dast-a-{uuid.uuid4().hex[:10]}",
         )
-        owner_a = provision_user(
+        provision_user(
             database,
             organization_id=org_a["id"],
             email=EMAIL_A,
