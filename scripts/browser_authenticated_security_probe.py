@@ -132,12 +132,34 @@ def main() -> int:
         pre_login_cookies = anonymous.cookies(base_url)
         login_page.locator("#login-email").fill(EMAIL_A)
         login_page.locator("#login-password").fill(PASSWORD)
-        login_page.get_by_role("button", name="Sign in").click()
+        with login_page.expect_response(
+            lambda response: (
+                response.request.method == "POST"
+                and response.url.rstrip("/").endswith("/login")
+            )
+        ) as login_response_info:
+            login_page.get_by_role("button", name="Sign in").click()
+        login_response = login_response_info.value
+        _assert(
+            login_response.status == 302,
+            "authenticated-login-success",
+            (
+                "The synthetic owner login must succeed before session rotation is checked; "
+                f"HTTP {login_response.status}, URL={login_page.url!r}, "
+                f"response_location={login_response.headers.get('location', '')!r}."
+            ),
+            results,
+        )
         login_page.wait_for_load_state("networkidle")
         _assert(
-            login_page.url.startswith(base_url) and "evil.example" not in login_page.url,
+            login_page.url.startswith(base_url)
+            and "evil.example" not in login_page.url
+            and not login_page.url.rstrip("/").endswith("/login"),
             "open-redirect-login-next",
-            "An external next URL does not redirect the authenticated browser off-site.",
+            (
+                "A successful authentication remains on the application origin and "
+                "does not return to the login form."
+            ),
             results,
         )
         post_login_cookies = anonymous.cookies(base_url)
@@ -156,7 +178,11 @@ def main() -> int:
         _assert(
             bool(post_session) and post_session != pre_session,
             "session-fixation-rotation",
-            "The signed session cookie changes at successful authentication.",
+            (
+                "The signed session cookie changes at successful authentication; "
+                f"pre_present={bool(pre_session)}, post_present={bool(post_session)}, "
+                f"cookie_changed={post_session != pre_session}."
+            ),
             results,
         )
         _assert(
