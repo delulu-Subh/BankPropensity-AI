@@ -24,6 +24,8 @@ The sample is **artificially generated data**, not real banking data. Its target
 
 **Portfolio positioning:** this is an end-to-end applied ML engineering project. The strongest demonstration is the complete data-to-model-to-prediction workflow and the engineering decisions behind it—not a claim of enterprise production certification.
 
+For a concise explanation of the problem, architecture, technical decisions, test evidence and resume-ready project bullets, see the [BankPropensity AI project case study](docs/PROJECT_CASE_STUDY.md).
+
 
 ## Storage security and public demo limitations
 
