@@ -710,6 +710,8 @@ def validate_postgres_monitor_role(db: Database) -> None:
                 "has_table_privilege(current_user, 'model_drift_alert_outbox', 'UPDATE') "
                 "AS can_update_alert_outbox, "
                 "has_table_privilege(current_user, 'audit_events', 'INSERT') AS can_insert_audit, "
+                "has_sequence_privilege(current_user, 'audit_events_id_seq', 'USAGE') "
+                "AS can_use_audit_sequence, "
                 "has_table_privilege(current_user, 'audit_events', 'SELECT') AS can_read_audit, "
                 "has_table_privilege(current_user, 'organizations', 'SELECT') "
                 "AS can_read_organizations, "
@@ -776,11 +778,12 @@ def validate_postgres_monitor_role(db: Database) -> None:
         "can_insert_alert_outbox",
         "can_update_alert_outbox",
         "can_insert_audit",
+        "can_use_audit_sequence",
     )
     if any(not bool(role[key]) for key in required):
         raise RuntimeError(
             "The monitor role lacks required dataset/model/registry read or "
-            "monitor-report/audit insert privileges."
+            "monitor-report/audit insert and sequence privileges."
         )
     forbidden = (
         "can_read_audit",
