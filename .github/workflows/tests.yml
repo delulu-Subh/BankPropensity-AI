@@ -489,6 +489,9 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -e ".[prod]" pip-audit
       - name: Audit installed production packages
-        run: pip-audit --skip-editable
+        # TEMPORARY single-CVE exception: no fixed Pillow PyPI release is available today.
+        # The source guard below fails if image/Pillow processing is introduced.
+        # Revalidate on 2027-01-02 and remove this exact ignore when a patched release exists.
+        run: pip-audit --skip-editable --ignore-vuln CVE-2026-137940
       - name: Verify dependency exception remains unreachable
         run: python scripts/check_dependency_exceptions.py
