@@ -90,6 +90,14 @@ def test_registry_requires_approval_and_supports_promotion_and_rollback(tmp_path
         display_name="Independent Reviewer",
         role="owner",
     )
+    release_manager = provision_user(
+        db,
+        organization_id=org["id"],
+        email="separate-release-manager@example.test",
+        password="SeparateReleaseManager!123",
+        display_name="Separate Release Manager",
+        role="owner",
+    )
 
     registered_a = transition_model_registry(
         db,
@@ -142,13 +150,23 @@ def test_registry_requires_approval_and_supports_promotion_and_rollback(tmp_path
             note="Creator attempted self promotion",
         )
 
+    with pytest.raises(ModelRegistryError, match="approver cannot independently promote"):
+        transition_model_registry(
+            db,
+            organization_id=org["id"],
+            actor_user_id=reviewer["id"],
+            model_run_id=run_a,
+            action="promote",
+            note="Reviewer attempted self promotion",
+        )
+
     production_a = transition_model_registry(
         db,
         organization_id=org["id"],
-        actor_user_id=reviewer["id"],
+        actor_user_id=release_manager["id"],
         model_run_id=run_a,
         action="promote",
-        note="Independent reviewer authorizes limited production use",
+        note="Separate release manager promotes after independent review",
     )
     assert production_a["entry"]["lifecycle_state"] == "production"
 
@@ -168,13 +186,23 @@ def test_registry_requires_approval_and_supports_promotion_and_rollback(tmp_path
         action="approve",
         note="Reviewed challenger validation evidence",
     )
+    with pytest.raises(ModelRegistryError, match="approver cannot independently promote"):
+        transition_model_registry(
+            db,
+            organization_id=org["id"],
+            actor_user_id=reviewer["id"],
+            model_run_id=run_b,
+            action="promote",
+            note="Reviewer attempted to promote the challenger they approved",
+        )
+
     promoted_b = transition_model_registry(
         db,
         organization_id=org["id"],
-        actor_user_id=reviewer["id"],
+        actor_user_id=release_manager["id"],
         model_run_id=run_b,
         action="promote",
-        note="Promote challenger after approval",
+        note="Separate release manager promotes reviewed challenger",
     )
     assert promoted_b["entry"]["lifecycle_state"] == "production"
     assert next(
