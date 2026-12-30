@@ -141,6 +141,7 @@ k6 run performance/k6_authenticated_ml_flow.js
 | Local readiness baseline | Four workers × 45 seconds | Passed in CI; 20,620 requests; 0% errors; p95 11.822 ms; not production capacity evidence. |
 | Render production candidate | Separate non-auto-sync Blueprint with managed PostgreSQL, KV, web, worker and per-tenant Cron; explicitly declares separate manual AWS key pairs for web, worker and monitor | Creation/first-planning attempt blocked with `need_payment_info`; no successful planned sync or production Blueprint is present in the latest workspace inventory. YAML contract test now requires scoped IAM credentials; no paid resources created and public demo unchanged. |
 | Current QA audit refresh | Align audit record to 2.3.36 and current CI/Render inventory | Updated on remediation branch; this report is not a production approval. |
+| AWS IAM policy contract tests | Ensure monitor policy permits only prefix-scoped list/get/decrypt and application policy cannot access backup bucket | Added to `tests/test_render_blueprint_contract.py`; verified on head `be20fd42` in CI run 52692842971. |
 
 ## Production release gate
 
@@ -185,3 +186,16 @@ Current branch head: `535e8e905c83e4ed0f2f1243a0cbde3826df37f5` (PR #30, still o
 - Dependency audit is not completely advisory-free: it ignores only the documented temporary Pillow `CVE-2026-137940` exception. The source/format guard passes and other advisories remain fatal. Security-owner acceptance and revalidation after 2027-01-02 remain pending.
 
 These checks establish the current code candidate's CI status only. They do not close production infrastructure, off-site disaster recovery, production RPO/RTO, authenticated production-equivalent load/soak/chaos, independent pentest/DAST, manual assistive-technology review, live incident routing or independent model-risk approval.
+
+## Latest verified candidate — 2026-12-30
+
+Current code/configuration head: `be20fd42a05dadd76a7ccd3e8805e569ed8516f6` (PR #30; unmerged).
+
+- GitHub Actions [run 52692842971](https://github.com/delulu-Subh/BankPropensity-AI/actions/runs/52692842971): **9/9 jobs passed** — Python 3.10, 3.11, 3.12 and 3.13; PostgreSQL integration; dependency audit; production container build; browser E2E; and fixed-seed + repeated nested-CV benchmark.
+- PostgreSQL integration passed verified TLS, migrations, tenant RLS and runtime-role privileges, plus the isolated CI encrypted backup/restore test.
+- Browser E2E passed Chromium/Firefox/WebKit upload/profile/delete, authenticated training/scoring/report exports and authenticated dynamic security probes; the evidence artifact uploaded.
+- Render Blueprint contract tests passed, including separate manual AWS key pairs for web/worker/monitor and checks that the monitor IAM policy is limited to prefix-scoped list/get/decrypt and the application IAM policy cannot access the backup bucket.
+- CodeQL [run 52692843023](https://github.com/delulu-Subh/BankPropensity-AI/actions/runs/52692843023): Python and GitHub Actions analyses both passed.
+- Dependency audit ignores only the documented temporary Pillow `CVE-2026-137940` exception; this is not an advisory-free dependency audit and security-owner acceptance remains pending.
+
+This evidence remains limited to disposable CI infrastructure. It does not close paid production infrastructure, real off-site restore/RPO/RTO, production-equivalent authenticated load/soak/chaos, independent pentest/DAST, manual assistive-technology testing, real incident routing or independent model-risk sign-off.
