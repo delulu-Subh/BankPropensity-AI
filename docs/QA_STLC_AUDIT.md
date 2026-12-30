@@ -1,7 +1,7 @@
 # BankPropensity AI — Current QA / STLC Release Audit
 
 **Assessment date:** 2026-12-30  
-**Application version:** 2.3.31 candidate  
+**Application version:** 2.3.36 candidate  
 **Reviewed main commit:** `609ec0d2a03b90ba09846413c50f5ce35bc1ff8f`  
 **Current remediation branch:** `fix/enterprise-stlc-closeout-20261230`  
 **Decision:** NOT APPROVED for production customer data.
@@ -13,20 +13,20 @@ This audit separates application-code evidence from live operational evidence. P
 | Priority | Finding | Current status |
 |---|---|---|
 | P0 | The public Render service is a Free demo and is not a durable production topology. | Open — external infrastructure required |
-| P0 | No real encrypted off-site production backup and isolated restore drill; RPO/RTO are unmeasured. | Open — external infrastructure required |
+| P0 | No encrypted off-site production backup and production-equivalent restore; production RPO/RTO are unmeasured. | CI-only encrypted PostgreSQL 16 + artifact backup/restore passed; off-site and production drill remain open |
 | P1 | Real PostgreSQL, Redis/Valkey TLS, S3/KMS and least-privilege cloud IAM integration. | Code and test contracts exist; live configuration unproven |
-| P1 | Independent penetration test / authenticated DAST. | Not performed |
-| P1 | Authenticated application load, soak, stress and worker-chaos measurements. | Plan and k6 workflow added; not yet measured |
+| P1 | Independent penetration test / authenticated DAST. | Not performed; CodeQL and CI security checks are not substitutes |
+| P1 | Authenticated application load, soak, stress and worker-chaos measurements. | Local CI readiness baseline measured; authenticated production-equivalent load/soak/chaos remains open |
 | P2 | Pillow CVE-2026-137940 dependency exception. | Temporary documented exception; no patched version listed by GitHub Advisory Database |
-| P2 | Python 3.13 support in CI. | Added to remediation branch; CI result pending |
+| P2 | Python 3.13 support in CI. | Passed on Python 3.13 in latest nine-job PR workflow |
 | P2 | Full screen-reader, manual contrast and actual 200% zoom validation. | Manual validation outstanding |
-| P2 | Historical audit snapshot drift. | This document supersedes the prior stale deployment snapshot |
+| P2 | Historical audit snapshot drift. | This status update supersedes the earlier 2.3.31/2.3.30 snapshot rows below |
 
 **P0 meaning in this report:** release-blocking operational requirements. No catastrophic application-code exploit was confirmed by the source review.
 
 ## Deployment evidence
 
-Read-only Render inventory confirms the BankPropensity service is configured as a Free web service on the `main` branch, with a public URL and no managed PostgreSQL instance in the connected workspace. The latest inspected live deployment is `dep-dcq2u759el5s73fkt3n0`, serving application commit `09103c924f0cda6e50facc972091962ae804f3e8` and reporting `live`. Current `main` is `609ec0d2a03b90ba09846413c50f5ce35bc1ff8f`; the difference at that point is documentation-only. The Render service must not be described as a complete production SaaS deployment.
+Read-only Render inventory refreshed on 2026-12-30 confirms the BankPropensity service remains a Free web service on the `main` branch with one instance, public ingress, and the `render_free_demo.sh` command. No Render Postgres instance exists in the connected workspace. The only listed Key Value resource is a Free test instance and is suspended; it is not a production Redis/Valkey dependency. The service remains a demo, not a durable production topology. The latest inspected service metadata reports auto-deploy from `main` when checks pass; this PR was not merged or deployed.
 
 Inspected Render service: [public demo dashboard](https://dashboard.render.com/web/srv-dcockdsipgvc73f1kmug).  
 Public demo: https://bankpropensity-ai-free-kcwr.onrender.com/
@@ -35,9 +35,7 @@ No paid resources were provisioned and no production/customer data should be sen
 
 ## Existing CI evidence
 
-GitHub Actions run [52622560904](https://github.com/delulu-Subh/BankPropensity-AI/actions/runs/52622560904) passed **7/7 jobs** for commit `09103c924f0cda6e50facc972091962ae804f3e8`: Python 3.10/3.11/3.12 test matrix, PostgreSQL integration, browser E2E, dependency audit and container build. The Python matrix reported 435 passed and 1 skipped per version; the dedicated PostgreSQL job reported 9 passed. Browser coverage includes Chromium/Firefox/WebKit upload/profile/delete, plus authenticated Chromium training, polling, single/batch scoring, exports, logout revocation and cross-tenant denial.
-
-The remediation branch adds Python 3.13 to the CI matrix, CodeQL analysis for Python and GitHub Actions, a forecast preflight regression, and an authenticated ML k6 flow. Those additions are **pending their own CI execution** and are not counted as passed yet.
+GitHub Actions run [52647819588](https://github.com/delulu-Subh/BankPropensity-AI/actions/runs/52647819588) passed **9/9 jobs** on candidate `2.3.36` / commit `6d297a6028baefb4a59f13a191024337727f9a32`: Python 3.10/3.11/3.12/3.13, PostgreSQL integration including encrypted backup/restore, authenticated browser E2E, fixed-seed + repeated nested-CV benchmarks, dependency audit and container build + local readiness baseline. Each Python suite reported **461 passed, 1 skipped**. CodeQL run [52647819652](https://github.com/delulu-Subh/BankPropensity-AI/actions/runs/52647819652) passed both Python and GitHub Actions analyses.
 
 ## Phase 1 — Functional and edge-case test matrix
 
@@ -45,10 +43,10 @@ The remediation branch adds Python 3.13 to the CI matrix, CodeQL analysis for Py
 |---|---|---|---|
 | Authentication and sessions | Valid login/logout | Wrong password, inactive user, revoked session | CSRF absence, session fixation, old cookie replay, password change |
 | RBAC and tenant isolation | Own tenant resources accessible | Viewer or foreign tenant denied | Direct POST, altered dataset/model/job/export IDs, cross-tenant API |
-| CSV/XLSX upload | Valid CSV and worksheet upload | Missing, unsupported, corrupt or malformed file | 50,000/50,001 rows; 200/201 columns; duplicate headers; ragged rows; 4,096/4,097-char cell; ZIP expansion |
+| Structured upload | CSV/XLSX, bounded TSV, flat JSON, JSONL/NDJSON and optional PyArrow Parquet | Missing, unsupported, corrupt or malformed input | 50,000/50,001 rows; 200/201 columns; duplicate headers/JSON keys; nested values; ragged rows; non-finite values; ZIP expansion |
 | Profiling and planning | Mixed numeric/categorical data and automatic plan | Ambiguous target or invalid structure | Null/constant/high-cardinality features, repeated records, duplicate submission |
 | Supervised training | Binary, multiclass and regression | Invalid target, insufficient classes, invalid split | Rare classes, target leakage, infinity, chronology/group leakage, worker kill |
-| Segmentation/anomaly | Valid target-free features | Insufficient usable features | All-constant, sensitive-only, high-cardinality and outlier cases |
+| Segmentation/anomaly | Valid target-free features with bounded clustering and anomaly comparisons | Insufficient usable features or unsuitable method | K-Means seeded ARI stability; Isolation Forest vs MAD, LOF and Elliptic Envelope; all-constant, sensitive-only, high-cardinality and outlier cases |
 | Forecasting | Valid date + numeric measure | Unrecognized axis, invalid target or insufficient history | Long/edge gaps, duplicate periods, 20-period boundary, timezone/DST, horizon 1/24/25 |
 | Single prediction | Valid schema-aligned record | Malformed JSON, unknown field, invalid scalar | Duplicate JSON keys, nested/deep payload, NaN/Infinity, maximum body size |
 | Batch scoring | Schema-compatible CSV/XLSX | Missing file or incompatible columns | Empty file, extra/missing columns, repeated submit, upload interruption |
@@ -69,7 +67,7 @@ The remediation branch adds Python 3.13 to the CI matrix, CodeQL analysis for Py
 | A06 Vulnerable Components | CI audits the resolved dependency tree with one documented Pillow exception. | Reassess the advisory and remove the exception when an upstream patched package is available. |
 | A07 Authentication | Cookie sessions, scrypt, CSRF, session rotation/revocation and login throttles exist. | MFA/SSO and recovery controls are not implemented; verify account/IP rate limits in staging. |
 | A08 Software/Data Integrity | Signed manifests, transactional outbox, idempotency and lease fencing exist. | Verify real object-store publication/rollback and crash-recovery behaviour. |
-| A09 Logging/Monitoring | Request IDs, structured logs, audit records, metrics and redaction exist. | SIEM, alert routing, retention and incident drills are not evidenced. |
+| A09 Logging/Monitoring | Request IDs, structured logs, audit records, metrics, redaction and tenant-scoped scheduled drift audit events exist. | SIEM/external alert routing, retention, production scheduler provisioning and incident drills are not evidenced. |
 | A10 SSRF | No user-controlled outbound URL-fetching flow was identified in reviewed routes. | Re-audit if external URL import, remote image or webhook features are added. |
 
 ### High-priority security regression commands
@@ -112,6 +110,8 @@ Run only in isolated HTTPS staging with synthetic datasets and dedicated test id
 
 New staging workload: `performance/k6_authenticated_ml_flow.js` performs login, upload/profile, one supervised training job per VU, job polling, single-record prediction, metrics workbook download and logout. It defaults to one VU and requires a dedicated staging account. It creates test datasets/models that must be cleaned up after a run. It does not measure batch/PDF throughput or replace the planned soak/chaos profiles.
 
+**Measured CI smoke baseline (2026-12-30):** four concurrent workers ran for 45 seconds against the loopback-only readiness endpoint: 20,620 requests, 458.15 requests/second, 0% errors, p50 8.534 ms, p95 11.822 ms and p99 13.738 ms. This is an ephemeral Docker readiness-only check, not authenticated traffic, ML throughput, soak capacity or a Render/AWS SLA.
+
 ```powershell
 $env:BASE_URL = "https://YOUR-ISOLATED-STAGING-HOST"
 $env:TEST_USER_EMAIL = "qa-load-owner@example.test"
@@ -124,24 +124,28 @@ k6 run performance/k6_authenticated_ml_flow.js
 
 | Change | Purpose | Verification status |
 |---|---|---|
-| Shared forecast-history preflight | Validate actual rows, aggregation, missing periods and gaps before creating forecast jobs | Regression added; CI pending |
-| Forecast route validation | Reject unsuitable manual forecast requests synchronously instead of enqueueing doomed jobs | Regression added; CI pending |
-| Python 3.13 CI matrix | Verify the supported interpreter used in the developer environment | CI pending |
-| CodeQL Python + Actions workflows | Add scheduled and PR/push static security analysis | First workflow run pending |
-| Authenticated ML k6 workflow | Measure upload/profile → train → poll → predict → XLSX against staging | Script added; not yet executed |
-| Current QA audit refresh | Remove outdated deployment and baseline claims | Updated on remediation branch |
+| Shared forecast-history preflight | Validate actual rows, aggregation, missing periods and gaps before creating forecast jobs | Passed in full CI matrix |
+| Forecast route validation | Reject unsuitable manual forecast requests synchronously instead of enqueueing doomed jobs | Passed in full CI matrix |
+| Python 3.13 CI matrix | Verify the supported interpreter used in the developer environment | Passed in full CI matrix |
+| CodeQL Python + Actions workflows | Add scheduled and PR/push static security analysis | Both analyses passed on candidate head |
+| Authenticated ML k6 workflow | Measure upload/profile → train → poll → predict → XLSX against staging | Script exists; isolated staging workload has not been run |
+| Model registry | Tenant-scoped register/approve/promote/rollback/retire and append-only history | Added; browser E2E and unit tests passed |\n| Scheduled drift and delayed outcomes | Per-tenant scheduled scans, persistent reports, audit alerts and changed-fingerprint rechecks | Added; unit tests passed; production scheduler/notification integration pending |\n| Nested CV | Five outer folds × two repeats and three inner folds; inner-only model selection | CI benchmark passed and artifact uploaded |\n| Additional anomaly method | Bounded Elliptic Envelope comparison | Tests and CI passed |\n| CI backup/restore drill | Separate PostgreSQL 16 target with verified TLS, encrypted backup, restored DB + artifact marker | Passed in CI; 102,438-byte backup; observed backup 0.1956 s / restore 0.2532 s; production RPO/RTO unmeasured |\n| Local readiness baseline | Four workers × 45 seconds | Passed in CI; 20,620 requests; 0% errors; p95 11.822 ms; not production capacity evidence |\n| Current QA audit refresh | Align audit record to 2.3.36 and current CI/Render inventory | Updated on remediation branch |
 
 ## Production release gate
 
 - [ ] Provision a separate production topology: managed PostgreSQL, dedicated worker, Redis/Valkey with verified TLS, durable encrypted S3/KMS artifacts, private networking and restricted runtime identities.
 - [ ] Keep the public Free demo separate and unchanged.
 - [ ] Run real S3/KMS/IAM policy and cross-instance read/write tests.
-- [ ] Create a real encrypted off-site backup and restore into a separate empty database and artifact prefix.
-- [ ] Verify restored data, model signatures, RLS, web/worker roles, exports and permissions; record checksums and measured RPO/RTO.
+- [x] Run an isolated CI-only encrypted PostgreSQL 16 + artifact backup/restore drill into a separate database and artifact directory; verify marker data and artifact contents.
+- [ ] Create a real encrypted off-site backup in the production object store and restore into a separate empty production-equivalent database and artifact prefix.
+- [ ] Verify production-restored data, model signatures, RLS, web/worker roles, exports and permissions; record end-to-end checksums and measured production RPO/RTO.
 - [ ] Complete authenticated k6 baseline/spike/stress/soak tests and worker/database/Redis/storage chaos tests in staging.
 - [ ] Complete independent penetration testing / authenticated DAST and remediate findings.
 - [ ] Complete screen-reader/assistive-technology, keyboard, contrast and real 200% zoom validation.
 - [ ] Resolve or formally accept the current Pillow advisory exception based on the upstream advisory and dependency reachability.
-- [ ] Review CI results for Python 3.13 and CodeQL on the remediation branch.
+- [x] Review CI results for Python 3.10–3.13 and CodeQL on the remediation branch.
+- [x] Add a tenant-scoped model registry with approval, promotion, rollback and immutable event history.
+- [x] Add scheduled drift diagnostics and delayed-outcome rechecks with audit events; production cron scheduling and external alert delivery remain to be provisioned.
+- [x] Add repeated nested cross-validation and a bounded Elliptic Envelope anomaly comparison.
 
 **Final decision:** CI-verified application code is not the same as production-approved service. Production remains blocked until both P0 operational gates and the listed P1 evidence are complete.
