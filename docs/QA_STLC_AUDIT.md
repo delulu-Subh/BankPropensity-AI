@@ -17,7 +17,7 @@ This audit separates application-code evidence from live operational evidence. P
 | P1 | Real PostgreSQL, Redis/Valkey TLS, S3/KMS and least-privilege cloud IAM integration. | Code and test contracts exist; live configuration unproven |
 | P1 | Independent penetration test / authenticated DAST. | Not performed; CodeQL and CI security checks are not substitutes |
 | P1 | Authenticated application load, soak, stress and worker-chaos measurements. | Local CI readiness baseline measured; authenticated production-equivalent load/soak/chaos remains open |
-| P2 | Pillow CVE-2026-137940 dependency exception. | Temporary documented exception; no patched version listed by GitHub Advisory Database |
+| P2 | Pillow CVE-2026-137940 dependency exception. | Temporary documented exception; revalidate upstream patch availability and dependency reachability before release |
 | P2 | Python 3.13 support in CI. | Passed on Python 3.13 in latest nine-job PR workflow |
 | P2 | Full screen-reader, manual contrast and actual 200% zoom validation. | Manual validation outstanding |
 | P2 | Historical audit snapshot drift. | This status update supersedes the earlier 2.3.31/2.3.30 snapshot rows below |
