@@ -710,7 +710,7 @@ def validate_postgres_monitor_role(db: Database) -> None:
                 "has_table_privilege(current_user, 'model_drift_alert_outbox', 'UPDATE') "
                 "AS can_update_alert_outbox, "
                 "has_table_privilege(current_user, 'audit_events', 'INSERT') AS can_insert_audit, "
-                "has_sequence_privilege(current_user, 'audit_events_id_seq', 'USAGE') "
+                "has_sequence_privilege(current_user, 'public.audit_events_id_seq', 'USAGE') "
                 "AS can_use_audit_sequence, "
                 "has_table_privilege(current_user, 'audit_events', 'SELECT') AS can_read_audit, "
                 "has_table_privilege(current_user, 'organizations', 'SELECT') "
