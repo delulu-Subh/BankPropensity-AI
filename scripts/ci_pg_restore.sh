@@ -24,7 +24,9 @@ if [[ -z "$dump_file" || ! -f "$dump_file" ]]; then
   exit 2
 fi
 
-docker exec -i \
+container_dump="/tmp/bankpropensity-ci-restore-$.dump"
+docker cp "$dump_file" "$BP_PG16_RESTORE_CONTAINER:$container_dump"
+docker exec \
   -e PGHOST=127.0.0.1 \
   -e PGPORT=5432 \
   -e PGUSER=postgres \
@@ -32,4 +34,4 @@ docker exec -i \
   -e PGSSLMODE=verify-full \
   -e PGSSLROOTCERT=/tmp/bankpropensity-ci-ca.crt \
   "$BP_PG16_RESTORE_CONTAINER" \
-  pg_restore "${args[@]}" < "$dump_file"
+  pg_restore "${args[@]}" "$container_dump"
