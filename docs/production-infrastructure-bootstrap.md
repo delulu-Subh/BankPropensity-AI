@@ -11,7 +11,7 @@ A previous Render planning attempt returned `need_payment_info` for the paid pro
 ## 2. Provision Render resources without exposing the demo
 
 1. Enable billing on the intended Render workspace.
-2. Create/plan the production Blueprint from `render-production.yaml` using `qa/enterprise-stlc-2.3.30`, `create_new`, and automatic deployment disabled.
+2. Create/plan the production Blueprint from `render-production.yaml` using the reviewed feature branch `fix/enterprise-stlc-closeout-20261230` as the Blueprint source, `create_new`, and automatic deployment disabled. The production service definitions inside that Blueprint remain pinned to `main`; do not approve a deploy until the reviewed application changes have been merged to `main`.
 3. Review the proposed database, Key Value, web and worker resources, regions, compute plans and recurring charges. Confirm no resource adopts or changes the public demo.
 4. Approve only after reviewing the exact plan and required manual values. Keep production web and worker deploys off until the network and secrets below are configured.
 
