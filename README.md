@@ -10,6 +10,21 @@ The initial modelling task is **bank-product subscription propensity** (for exam
 
 Try the deployed application: **[Open BankPropensity AI](https://bankpropensity-ai-free-kcwr.onrender.com/)**. The demo runs on Render's free tier, so the first request may take a little time while the service wakes up. Use synthetic or non-confidential data only; see the limitations below before uploading anything.
 
+## Recruiter quick tour
+
+**Best way to evaluate the project:** use the [5–7 minute recruiter walkthrough](docs/RECRUITER_DEMO_GUIDE.md) and the ready-to-upload [1,500-row synthetic demo dataset](examples/recruiter_demo_synthetic.csv).
+
+1. Open the live demo and start an anonymous guest workspace.
+2. Upload the synthetic CSV and inspect its automated data-quality profile, feature roles, target candidates and warnings.
+3. Run binary classification using `subscribed` as the target; inspect the validation design, metrics and feature handling.
+4. Open the completed model, try an individual prediction or batch scoring, and inspect the generated report.
+5. Review the source and tests to see the Flask/Python application, task-aware ML workflows, background job processing, model lineage, artifact integrity, tenant controls and automated QA.
+
+The sample is **artificially generated data**, not real banking data. Its target is deliberately learnable so the workflow can be demonstrated; its metrics must not be represented as evidence of real-world predictive performance. The guide includes an interview pitch, technical talking points and questions to prepare for.
+
+**Portfolio positioning:** this is an end-to-end applied ML engineering project. The strongest demonstration is the complete data-to-model-to-prediction workflow and the engineering decisions behind it—not a claim of enterprise production certification.
+
+
 ## Storage security and public demo limitations
 
 Dataset file contents and metadata, trained model artifacts and metadata, exports, and staged batch inputs are encrypted using authenticated AES-256-GCM file encryption. The separate `BANKPROPENSITY_STORAGE_ENCRYPTION_KEY` is shared by web and worker processes and must be backed up securely and kept stable. The SQLite database itself is not application-encrypted and the free Render filesystem is ephemeral; file encryption does not provide database encryption, backups, durable storage, or a restore guarantee. Do not upload real bank customer records, credentials, regulated data, or confidential datasets to the free demo.
