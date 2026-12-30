@@ -121,7 +121,7 @@ def transition_model_registry(
         immediate=True,
     ) as session:
         model = session.fetchone(
-            "SELECT id, dataset_id, target_column, metadata, status FROM model_runs "
+            "SELECT id, dataset_id, target_column, metadata, status, created_by FROM model_runs "
             "WHERE organization_id = ? AND id = ? AND deleted_at IS NULL" + lock,
             (organization_id, model_run_id),
         )
@@ -186,6 +186,10 @@ def transition_model_registry(
             state = str(current["lifecycle_state"])
 
             if action == "approve":
+                if str(model["created_by"]) == str(actor_user_id):
+                    raise ModelRegistryError(
+                        "The model creator cannot independently approve their own model."
+                    )
                 if state != "registered":
                     raise ModelRegistryError("Only a registered model can be approved.")
                 session.execute(
@@ -214,6 +218,17 @@ def transition_model_registry(
                 target_state = str(target["lifecycle_state"])
                 if target_state != "approved":
                     raise ModelRegistryError("Only an approved model version can be promoted.")
+                target_model = session.fetchone(
+                    "SELECT created_by FROM model_runs WHERE organization_id = ? "
+                    "AND id = ? AND deleted_at IS NULL",
+                    (organization_id, target_id),
+                )
+                if not target_model:
+                    raise ModelRegistryError("The selected model version is no longer available.")
+                if str(target_model["created_by"]) == str(actor_user_id):
+                    raise ModelRegistryError(
+                        "The model creator cannot promote or roll back their own model."
+                    )
                 active = session.fetchone(
                     "SELECT * FROM model_registry_versions WHERE organization_id = ? "
                     "AND registry_key = ? AND lifecycle_state = 'production'" + lock,
