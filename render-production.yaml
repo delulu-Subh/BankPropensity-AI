@@ -111,6 +111,9 @@ services:
         sync: false
       - key: BANKPROPENSITY_MONITOR_DATABASE_URL
         sync: false
+      # Use a dedicated read-only artifact-prefix IAM role for the monitor Cron service.
+      - key: AWS_ROLE_ARN
+        sync: false
       - key: BANKPROPENSITY_POSTGRES_CA_FILE
         value: /etc/ssl/certs/ca-certificates.crt
       - key: BANKPROPENSITY_INSTANCE
