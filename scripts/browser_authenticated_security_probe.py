@@ -310,7 +310,7 @@ def main() -> int:
 
         anonymous_page.close()
         login_page.close()
-        anonymous.dispose()
+        anonymous.close()
         browser.close()
 
     report = {
