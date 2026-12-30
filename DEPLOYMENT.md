@@ -268,3 +268,6 @@ Each cron instance is pinned to exactly one tenant using `BANKPROPENSITY_ORG_ID`
 Every high/moderate drift event is written to `model_drift_alert_outbox` in the same tenant transaction as its drift report and audit event. The scheduler delivers pending events with HTTPS-only HMAC-SHA256 signed JSON, an `Idempotency-Key`, two-minute delivery leases, exponential retry, and a dead-letter state after eight attempts. A failed send does not erase the alert.
 
 Configure `BANKPROPENSITY_ALERT_WEBHOOK_URL` and a random 32+ character `BANKPROPENSITY_ALERT_WEBHOOK_SECRET` on each tenant's cron resource. The receiver must verify `X-BankPropensity-Signature: sha256=<hex HMAC>` over the exact raw request body and de-duplicate by `Idempotency-Key`. The payload contains organization/model/dataset identifiers, drift status, label availability and a source fingerprint; it does not include customer rows or features. An HTTPS incident gateway can fan out to email, Slack, Teams or PagerDuty. Until those two variables are configured, alerts remain durably queued and are not represented as delivered.
+
+
+See docs/DEPENDENCY_RISK_EXCEPTIONS.md for the temporary one-CVE Pillow exception and mandatory 2027-01-02 revalidation.
