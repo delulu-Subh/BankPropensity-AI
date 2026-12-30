@@ -1,4 +1,4 @@
-"""Regression tests for the temporary Pillow dependency exception guard."""
+"""Regression tests for the Pillow dependency security guard."""
 
 from __future__ import annotations
 
