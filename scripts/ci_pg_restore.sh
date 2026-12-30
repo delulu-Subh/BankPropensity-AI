@@ -32,4 +32,4 @@ docker exec -i \
   -e PGSSLMODE=verify-full \
   -e PGSSLROOTCERT=/tmp/bankpropensity-ci-ca.crt \
   "$BP_PG16_RESTORE_CONTAINER" \
-  pg_restore "${args[@]}" - < "$dump_file"
+  pg_restore "${args[@]}" < "$dump_file"
