@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+: "${BP_PG16_DUMP_CONTAINER:?source PostgreSQL 16 container is required}"
+output_file=""
+args=()
+while (($#)); do
+  if [[ "$1" == "--file" ]]; then
+    if (($# < 2)); then
+      echo "pg_dump wrapper received --file without a path" >&2
+      exit 2
+    fi
+    output_file="$2"
+    args+=("--file" "-")
+    shift 2
+  else
+    args+=("$1")
+    shift
+  fi
+done
+if [[ -z "$output_file" ]]; then
+  echo "pg_dump wrapper requires --file" >&2
+  exit 2
+fi
+
+mkdir -p "$(dirname "$output_file")"
+docker exec \
+  -e PGHOST=127.0.0.1 \
+  -e PGPORT=5432 \
+  -e PGUSER=postgres \
+  -e PGPASSWORD=postgres \
+  -e PGSSLMODE=verify-full \
+  -e PGSSLROOTCERT=/tmp/bankpropensity-ci-ca.crt \
+  "$BP_PG16_DUMP_CONTAINER" \
+  pg_dump "${args[@]}" > "$output_file"
