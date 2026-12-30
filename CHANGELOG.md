@@ -9,7 +9,7 @@
 - Add CI-only two-cluster PostgreSQL 16 encrypted backup/restore verification using TLS and AES-256-GCM; attach observed backup/restore timings while explicitly leaving off-site durability and production RPO/RTO unverified.
 - Add a four-worker, 45-second local container readiness baseline and publish latency/error/throughput evidence; this is not authenticated production load or a production SLA.
 - Add authenticated browser E2E coverage for model registry registration, approval, promotion and persisted lifecycle history.
-- Require patched Pillow >=13.1.0 and remove the CVE-2026-137940 pip-audit ignore; keep a CI guard against dependency-policy regression.
+- Retain a narrowly scoped, temporary `pip-audit` exception for CVE-2026-137940 while Pillow 13.1.0 remains unreleased; add a source guard against direct Pillow/ImageMath use and upload-format expansion. Reassess the exception on or after 2027-01-02 and remove it only after a verified patched release is available.
 - Keep production managed database/object storage/KMS/IAM provisioning, independent penetration testing, external DAST sign-off and manual assistive-technology testing as explicit release gates.
 
 ## 2.3.35 — 2026-12-30 · Training-only imbalance comparison
