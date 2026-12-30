@@ -65,9 +65,7 @@ def validate_and_sanitize_filename(raw_filename: str | None) -> tuple[str, str]:
     return sanitized, extension
 
 
-def _reset_source(source: str | Path | BinaryIO) -> None:
-    if isinstance(source, (str, Path)):
-        return
+def _reset_source(source: BinaryIO) -> None:
 
     # Some Python/Werkzeug upload streams implement seek() but omit seekable().
     # Test the actual operation rather than requiring that optional capability method.
@@ -94,41 +92,6 @@ def _reset_source(source: str | Path | BinaryIO) -> None:
         ) from exc
 
 
-def _check_csv_header(source: str | Path | BinaryIO) -> list[str]:
-    """Read and validate only the first CSV record, with a bounded header size."""
-    try:
-        if isinstance(source, (str, Path)):
-            with Path(source).open("rb") as handle:
-                raw = handle.readline(MAX_CSV_HEADER_BYTES + 1)
-        else:
-            _reset_source(source)
-            raw = source.readline(MAX_CSV_HEADER_BYTES + 1)
-            _reset_source(source)
-
-        if len(raw) > MAX_CSV_HEADER_BYTES:
-            raise DatasetReadError("The CSV header exceeds the maximum allowed size.")
-        if isinstance(raw, str):
-            text = raw.lstrip("\ufeff")
-        else:
-            text = raw.decode("utf-8-sig")
-        header = next(csv.reader(StringIO(text)), [])
-    except DatasetReadError:
-        raise
-    except (OSError, UnicodeDecodeError, csv.Error, AttributeError) as exc:
-        raise DatasetReadError(
-            "Could not read the CSV header. Check that the file is a valid UTF-8 CSV."
-        ) from exc
-
-    names = [str(name).strip() for name in header]
-    if not names or any(not name for name in names):
-        raise DatasetReadError("Every column must have a non-empty name.")
-    if len(names) > MAX_COLUMNS:
-        raise DatasetReadError(f"The dataset exceeds the {MAX_COLUMNS}-column limit.")
-    if len(set(names)) != len(names):
-        raise DatasetReadError("Column names must be unique after trimming whitespace.")
-    return names
-
-
 def _check_chunk_cell_limits(chunk: pd.DataFrame, accumulated_bytes: int) -> int:
     total = accumulated_bytes
     for column in chunk.columns:
@@ -149,13 +112,8 @@ def _check_chunk_cell_limits(chunk: pd.DataFrame, accumulated_bytes: int) -> int
 
 
 @contextmanager
-def _open_csv_text(source: str | Path | BinaryIO):
-    """Open a seekable CSV source as strict UTF-8 text without closing caller streams."""
-    if isinstance(source, (str, Path)):
-        with Path(source).open("r", encoding="utf-8-sig", newline="") as handle:
-            yield handle
-        return
-
+def _open_csv_text(source: BinaryIO):
+    """Open an uploaded seekable binary stream as strict UTF-8 text."""
     _reset_source(source)
     if isinstance(source, StringIO):
         yield source
@@ -173,7 +131,7 @@ def _open_csv_text(source: str | Path | BinaryIO):
         _reset_source(source)
 
 
-def _validate_csv_structure(source: str | Path | BinaryIO, *, delimiter: str = ",") -> list[str]:
+def _validate_csv_structure(source: BinaryIO, *, delimiter: str = ",") -> list[str]:
     """Reject ragged CSV records before pandas can reinterpret extra fields as an index."""
     try:
         with _open_csv_text(source) as handle:
@@ -225,7 +183,7 @@ def _validate_csv_structure(source: str | Path | BinaryIO, *, delimiter: str = "
         ) from exc
 
 
-def _read_csv_bounded(source: str | Path | BinaryIO, *, delimiter: str = ",") -> pd.DataFrame:
+def _read_csv_bounded(source: BinaryIO, *, delimiter: str = ",") -> pd.DataFrame:
     _validate_csv_structure(source, delimiter=delimiter)
     _reset_source(source)
     reader = pd.read_csv(
@@ -260,7 +218,7 @@ def _read_csv_bounded(source: str | Path | BinaryIO, *, delimiter: str = ",") ->
     return pd.concat(chunks, ignore_index=True)
 
 
-def _check_xlsx_container(source: str | Path | BinaryIO) -> None:
+def _check_xlsx_container(source: BinaryIO) -> None:
     """Reject ZIP bombs by actually streaming decompression up to the byte limit."""
     _reset_source(source)
     try:
@@ -311,7 +269,7 @@ def _check_xlsx_container(source: str | Path | BinaryIO) -> None:
 
 
 def _read_xlsx_bounded(
-    source: str | Path | BinaryIO,
+    source: BinaryIO,
     *,
     sheet_name: str | None = None,
 ) -> pd.DataFrame:
@@ -388,14 +346,10 @@ def _read_xlsx_bounded(
 
 
 
-def _read_bounded_bytes(source: str | Path | BinaryIO, limit: int) -> bytes:
+def _read_bounded_bytes(source: BinaryIO, limit: int) -> bytes:
     _reset_source(source)
     try:
-        if isinstance(source, (str, Path)):
-            with Path(source).open("rb") as handle:
-                payload = handle.read(limit + 1)
-        else:
-            payload = source.read(limit + 1)
+        payload = source.read(limit + 1)
         if isinstance(payload, str):
             payload = payload.encode("utf-8")
         if len(payload) > limit:
@@ -476,7 +430,7 @@ def _json_records_to_frame(records: list[object]) -> pd.DataFrame:
     return pd.DataFrame.from_records(normalized, columns=columns)
 
 
-def _read_json_bounded(source: str | Path | BinaryIO, *, lines: bool = False) -> pd.DataFrame:
+def _read_json_bounded(source: BinaryIO, *, lines: bool = False) -> pd.DataFrame:
     payload = _read_bounded_bytes(source, MAX_STRUCTURED_FILE_BYTES)
     try:
         text = payload.decode("utf-8-sig")
@@ -512,7 +466,7 @@ def _read_json_bounded(source: str | Path | BinaryIO, *, lines: bool = False) ->
     return _json_records_to_frame(records)
 
 
-def _read_parquet_bounded(source: str | Path | BinaryIO) -> pd.DataFrame:
+def _read_parquet_bounded(source: BinaryIO) -> pd.DataFrame:
     try:
         import pyarrow.parquet as parquet
     except ImportError as exc:
@@ -522,15 +476,11 @@ def _read_parquet_bounded(source: str | Path | BinaryIO) -> pd.DataFrame:
         ) from exc
     _reset_source(source)
     try:
-        if isinstance(source, (str, Path)):
-            size = Path(source).stat().st_size
-            parquet_source = str(source)
-        else:
-            position = source.tell()
-            source.seek(0, 2)
-            size = source.tell()
-            source.seek(position)
-            parquet_source = source
+        position = source.tell()
+        source.seek(0, 2)
+        size = source.tell()
+        source.seek(position)
+        parquet_source = source
         if size > MAX_PARQUET_FILE_BYTES:
             raise DatasetReadError("The Parquet file exceeds the 128 MiB compressed-file limit.")
         parquet_file = parquet.ParquetFile(parquet_source)
@@ -580,14 +530,17 @@ def _read_parquet_bounded(source: str | Path | BinaryIO) -> pd.DataFrame:
 
 
 def read_dataset(
-    source: str | Path | BinaryIO,
+    source: BinaryIO,
     filename: str | None = None,
     *,
     sheet_name: str | None = None,
 ) -> pd.DataFrame:
     """Read supported tabular formats with row, column, cell and expansion limits."""
-    name = filename or (str(source) if isinstance(source, (str, Path)) else "")
-    suffix = Path(name).suffix.lower()
+    if isinstance(source, (str, Path)) or not callable(getattr(source, "read", None)):
+        raise DatasetReadError(
+            "Pass an uploaded file stream; filesystem paths are not accepted by the dataset reader."
+        )
+    suffix = Path(filename or "").suffix.lower()
     if suffix not in ALLOWED_EXTENSIONS:
         raise DatasetReadError(
             "Unsupported file type. Upload CSV, TSV, XLSX, JSON, JSONL/NDJSON, or Parquet."
