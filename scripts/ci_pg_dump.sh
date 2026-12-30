@@ -24,6 +24,11 @@ if [[ -z "$output_file" ]]; then
 fi
 
 mkdir -p "$(dirname "$output_file")"
+container_dump="/tmp/bankpropensity-ci-dump-${GITHUB_RUN_ID:-ci}-${GITHUB_RUN_ATTEMPT:-1}.dump"
+cleanup() {
+  docker exec "$BP_PG16_DUMP_CONTAINER" rm -f "$container_dump" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
 docker exec \
   -e PGHOST=127.0.0.1 \
   -e PGPORT=5432 \
@@ -32,4 +37,5 @@ docker exec \
   -e PGSSLMODE=verify-full \
   -e PGSSLROOTCERT=/tmp/bankpropensity-ci-ca.crt \
   "$BP_PG16_DUMP_CONTAINER" \
-  pg_dump "${args[@]}" > "$output_file"
+  pg_dump "${args[@]}" --file "$container_dump"
+docker cp "$BP_PG16_DUMP_CONTAINER:$container_dump" "$output_file"
