@@ -56,7 +56,7 @@ Production startup requires:
 | `BANKPROPENSITY_S3_PREFIX` | Optional object prefix; defaults to `bankpropensity` |
 | `BANKPROPENSITY_S3_ENDPOINT_URL` | Optional S3-compatible endpoint; production requires HTTPS |
 | `BANKPROPENSITY_S3_KMS_KEY_ID` | Optional KMS key ID; when absent uploads use S3-managed AES256 server-side encryption |
-| AWS credentials | Prefer workload IAM roles. On Render, provide a dedicated restricted `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` pair as secret environment variables. Never share backup-bucket credentials. |
+| AWS identity | Prefer workload IAM/OIDC identity scoped per service. Render's workload OIDC integration is available only on Pro workspaces and above; the currently connected workspace is Free. Until the workspace is eligible, use a dedicated, restricted service-specific IAM key as a secret (not in the repository), rotate it, and never reuse backup-bucket credentials. The drift-monitor Cron identity must be read-only for its configured artifact prefix and must not inherit web/worker or backup permissions. |
 
 `BANKPROPENSITY_STORAGE_ENCRYPTION_KEY` protects stored dataset CSVs/metadata, trained model artifacts/metadata, exports, and staged batch inputs using AES-256-GCM. It is a separate key from the Flask session and model-signing secrets and must be identical in the web and worker processes. Back it up in a secret manager. Loss of the key makes ciphertext unreadable; rotating it requires a controlled decrypt/re-encrypt procedure. The application does not encrypt SQLite database pages, so this is file-level encryption and not a complete database encryption-at-rest guarantee.
 
@@ -266,7 +266,7 @@ Every high/moderate drift event is written to `model_drift_alert_outbox` in the 
 Configure `BANKPROPENSITY_ALERT_WEBHOOK_URL` and a random 32+ character `BANKPROPENSITY_ALERT_WEBHOOK_SECRET` on each tenant's cron resource. The receiver must verify `X-BankPropensity-Signature: sha256=<hex HMAC>` over the exact raw request body and de-duplicate by `Idempotency-Key`. The payload contains organization/model/dataset identifiers, drift status, label availability and a source fingerprint; it does not include customer rows or features. An HTTPS incident gateway can fan out to email, Slack, Teams or PagerDuty. Until those two variables are configured, alerts remain durably queued and are not represented as delivered.
 
 
-See docs/DEPENDENCY_RISK_EXCEPTIONS.md for the temporary one-CVE Pillow exception and mandatory 2027-01-02 revalidation.
+See docs/DEPENDENCY_SECURITY_EXCEPTIONS.md for the temporary one-CVE Pillow exception and mandatory 2027-01-02 revalidation.
 
 
 ## Production model approval and release separation
@@ -279,3 +279,13 @@ The model registry enforces two-person maker/checker controls:
 - Production release managers must review the recorded validation/model-card evidence before promotion. Rollback is also an audited state transition.
 
 This is an application-level separation-of-duties control, not an independent model-risk audit. Production must additionally require an authorized model-risk reviewer, documented approval evidence, and a periodic revalidation sign-off under the operator's model-risk policy.
+
+### Render production candidate — prerequisites
+
+The checked-in `render-production.yaml` is a separate candidate Blueprint; it does not replace the public Free demo's `render.yaml`. The production Blueprint has been registered in the Render workspace with auto-sync disabled, but its first plan is blocked because the workspace has no payment method. No billable resource has been created.
+
+Before planning a sync, enable the necessary Render billing, verify the exact plan and monthly cost for each proposed service, and establish the production AWS identity and S3/KMS resources. The workspace currently uses the Free plan; Render workload OIDC requires Pro or higher. See the [Render OIDC documentation](https://render.com/docs/oidc) before choosing the Pro OIDC route or a separately scoped secret-based AWS identity.
+
+The production Blueprint deliberately leaves PostgreSQL and Key Value IP allowlists empty. After the new web/worker services exist, copy their exact outbound CIDRs from their Render Connect settings and allow only those ranges. Do not use `0.0.0.0/0`. The Postgres/Key Value external URLs must use verified TLS. The production S3 bucket, KMS key ID, bucket policy, IAM identity, monitor login, tenant organization UUID and alert receiver URL/signing secret are manual prerequisites; do not deploy with placeholders.
+
+The scheduled drift Cron expression `0 */6 * * *` is interpreted in UTC by Render. Cron instances do not have persistent disks; the monitor uses S3 as the durable artifact store and only its local path as cache/staging. Provision one Cron service per tenant with one `BANKPROPENSITY_ORG_ID`; do not create a single cross-tenant monitor login.
