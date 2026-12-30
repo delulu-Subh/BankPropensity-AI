@@ -19,14 +19,19 @@ psycopg = pytest.importorskip("psycopg")
 ADMIN_DSN = os.environ.get("BANKPROPENSITY_TEST_ADMIN_DSN", "")
 WEB_DSN = os.environ.get("BANKPROPENSITY_TEST_WEB_DSN", "")
 WORKER_DSN = os.environ.get("BANKPROPENSITY_TEST_WORKER_DSN", "")
-if not (ADMIN_DSN and WEB_DSN and WORKER_DSN):
+MONITOR_DSN = os.environ.get("BANKPROPENSITY_TEST_MONITOR_DSN", "")
+if not (ADMIN_DSN and WEB_DSN and WORKER_DSN and MONITOR_DSN):
     pytest.skip(
-        "requires PostgreSQL admin, web-runtime, and worker-runtime DSNs",
+        "requires PostgreSQL admin, web-runtime, worker-runtime, and monitor-runtime DSNs",
         allow_module_level=True,
     )
 
 from bankpropensity.auth import record_audit_event  # noqa: E402
-from bankpropensity.db import Database, validate_postgres_runtime_role  # noqa: E402
+from bankpropensity.db import (  # noqa: E402
+    Database,
+    validate_postgres_monitor_role,
+    validate_postgres_runtime_role,
+)
 
 
 def _postgres_worker_child_claim_and_block(notify_pipe, worker_dsn: str) -> None:
@@ -2261,3 +2266,48 @@ def test_postgres_dataset_upload_reconciles_after_commit_acknowledgement_loss(
             )
             admin.execute("DELETE FROM users WHERE id = %s", (user_id,))
             admin.execute("DELETE FROM organizations WHERE id = %s", (organization_id,))
+
+
+
+def test_postgres_monitor_identity_is_tenant_scoped_and_least_privilege():
+    organization_id = uuid.uuid4()
+    suffix = uuid.uuid4().hex[:10]
+    with psycopg.connect(ADMIN_DSN) as admin:
+        admin.execute(
+            "INSERT INTO organizations (id, name, slug) VALUES (%s, %s, %s)",
+            (organization_id, "Monitor CI Tenant", f"monitor-ci-{suffix}"),
+        )
+
+    monitor_db = Database(MONITOR_DSN)
+    try:
+        validate_postgres_monitor_role(monitor_db)
+        with monitor_db.transaction(org_id=str(organization_id)) as session:
+            assert session.fetchall("SELECT id FROM datasets") == []
+            assert session.fetchall("SELECT id FROM model_runs") == []
+            assert session.fetchall("SELECT id FROM model_registry_versions") == []
+            record_audit_event(
+                session,
+                organization_id=str(organization_id),
+                actor_user_id=None,
+                action=f"ci.monitor.audit.{suffix}",
+                resource_type="monitor_test",
+                outcome="success",
+            )
+
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            with monitor_db.transaction(org_id=str(organization_id)) as session:
+                session.fetchall("SELECT id FROM audit_events")
+
+        for table in ("organizations", "memberships", "users", "jobs", "job_outbox", "idempotency_keys"):
+            with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                with monitor_db.transaction(org_id=str(organization_id)) as session:
+                    session.fetchall(f"SELECT * FROM {table} LIMIT 1")
+    finally:
+        monitor_db.close()
+
+    with psycopg.connect(ADMIN_DSN) as admin:
+        row = admin.execute(
+            "SELECT action, organization_id FROM audit_events WHERE action = %s",
+            (f"ci.monitor.audit.{suffix}",),
+        ).fetchone()
+        assert row == (f"ci.monitor.audit.{suffix}", organization_id)
