@@ -115,7 +115,8 @@ def test_production_runtime_services_require_separate_manual_tls_and_storage_inp
 
     _assert_manual_secret(web, "BANKPROPENSITY_DATABASE_URL")
     _assert_manual_secret(worker, "BANKPROPENSITY_WORKER_DATABASE_URL")
-    assert web["BANKPROPENSITY_DATABASE_URL"] != worker["BANKPROPENSITY_WORKER_DATABASE_URL"]
+    assert "BANKPROPENSITY_WORKER_DATABASE_URL" not in web
+    assert "BANKPROPENSITY_DATABASE_URL" not in worker
 
 
 def test_production_monitor_is_tenant_scoped_and_alert_delivery_is_explicit():
