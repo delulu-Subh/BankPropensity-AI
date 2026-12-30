@@ -26,8 +26,6 @@ jobs:
           cache: pip
       - name: Install project and dev dependencies
         run: python -m pip install --upgrade pip && python -m pip install -e ".[dev,parquet]"
-      - name: Diagnose import ordering for authenticated security probe
-        run: python -m ruff check --select I --fix scripts/browser_authenticated_security_probe.py && git diff -- scripts/browser_authenticated_security_probe.py
       - name: Lint with ruff
         run: python -m ruff check src tests scripts
       - name: Compile Python sources
