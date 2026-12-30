@@ -135,7 +135,7 @@ def main() -> int:
         with login_page.expect_response(
             lambda response: (
                 response.request.method == "POST"
-                and response.url.rstrip("/").endswith("/login")
+                and response.url.split("?", 1)[0].rstrip("/").endswith("/login")
             )
         ) as login_response_info:
             login_page.get_by_role("button", name="Sign in").click()
