@@ -52,7 +52,8 @@ def _seed_successful_model(db, org_id, user_id, run_id, dataset_id, *, target="o
             session.execute(
                 "INSERT INTO datasets "
                 "(id, organization_id, created_by, filename, extension, object_key, metadata, "
-                "metadata_schema_version, row_count, column_count, size_bytes, sha256, status, created_at) "
+                "metadata_schema_version, row_count, column_count, "
+                "size_bytes, sha256, status, created_at) "
                 "VALUES (?, ?, ?, ?, '.csv', ?, '{}', 2, 100, 3, 4096, ?, 'ready', ?)",
                 (
                     dataset_id, org_id, user_id, f"{dataset_id}.csv",
@@ -148,7 +149,11 @@ def test_registry_requires_approval_and_supports_promotion_and_rollback(tmp_path
         note="Promote challenger after approval",
     )
     assert promoted_b["entry"]["lifecycle_state"] == "production"
-    assert next(v for v in promoted_b["versions"] if v["model_run_id"] == run_a)["lifecycle_state"] == "approved"
+    assert next(
+        version
+        for version in promoted_b["versions"]
+        if version["model_run_id"] == run_a
+    )["lifecycle_state"] == "approved"
 
     rolled_back = transition_model_registry(
         db,
