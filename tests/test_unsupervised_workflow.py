@@ -213,11 +213,11 @@ def test_anomaly_summary_compares_isolation_forest_with_local_outlier_factor():
 
     rng = np.random.default_rng(2026)
     frame = pd.DataFrame({
-        "amount": rng.normal(100.0, 5.0, 180),
-        "frequency": rng.normal(7.0, 1.5, 180),
+        "metric_x": rng.normal(100.0, 5.0, 180),
+        "metric_y": rng.normal(7.0, 1.5, 180),
         "region": np.where(np.arange(180) % 2, "north", "south"),
     })
-    frame.loc[[5, 33, 121], "amount"] = [500.0, -250.0, 650.0]
+    frame.loc[[5, 33, 121], "metric_x"] = [500.0, -250.0, 650.0]
     summary, workbook = run_unsupervised_analysis(
         frame, method="isolation_forest", contamination=0.05
     )
