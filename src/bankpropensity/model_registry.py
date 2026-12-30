@@ -218,6 +218,10 @@ def transition_model_registry(
                 target_state = str(target["lifecycle_state"])
                 if target_state != "approved":
                     raise ModelRegistryError("Only an approved model version can be promoted.")
+                if str(target.get("approved_by") or "") == str(actor_user_id):
+                    raise ModelRegistryError(
+                        "The model approver cannot independently promote or roll back the same version."
+                    )
                 target_model = session.fetchone(
                     "SELECT created_by FROM model_runs WHERE organization_id = ? "
                     "AND id = ? AND deleted_at IS NULL",
