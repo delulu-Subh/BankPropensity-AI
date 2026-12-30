@@ -1,4 +1,4 @@
-# BankPropensity AI — Setup and Deployment (2.3.32)
+# BankPropensity AI — Setup and Deployment (2.3.36)
 
 ## Local development (Windows PowerShell)
 
@@ -229,7 +229,7 @@ The CI workflow builds the production Docker image, exercises upload/profile/del
 
 ## Remaining production verification
 
-- Execute PostgreSQL migrations 0001-0011 and cross-tenant negative tests against the exact production PostgreSQL version and dedicated web/worker runtime roles. Existing web logins must be granted membership in `bankpropensity_web_runtime` before deploying this revision.
+- Execute all PostgreSQL migrations through 0018 and cross-tenant negative tests against the exact production PostgreSQL version and dedicated web/worker/monitor runtime roles. Existing web logins must be granted membership in `bankpropensity_web_runtime` before deploying this revision.
 - Validate Redis/Valkey outage handling and shared rate-limit behaviour.
 - Verify web and worker logins are distinct, the web login cannot execute cross-tenant queue functions, and the worker login can execute only the maintenance routines it requires.
 - Run browser E2E tests and repeatable load tests in staging.
@@ -282,7 +282,7 @@ This is an application-level separation-of-duties control, not an independent mo
 
 ### Render production candidate — prerequisites
 
-The checked-in `render-production.yaml` is a separate candidate Blueprint; it does not replace the public Free demo's `render.yaml`. The production Blueprint has been registered in the Render workspace with auto-sync disabled, but its first plan is blocked because the workspace has no payment method. No billable resource has been created.
+The checked-in `render-production.yaml` is a separate candidate Blueprint; it does not replace the public Free demo's `render.yaml`. A production Blueprint registration/initial-planning attempt was blocked because the connected Render workspace requires payment information. A successful planned sync was not confirmed, so do not treat the Blueprint as registered or applied. No resource was provisioned.
 
 Before planning a sync, enable the necessary Render billing, verify the exact plan and monthly cost for each proposed service, and establish the production AWS identity and S3/KMS resources. The workspace currently uses the Free plan; Render workload OIDC requires Pro or higher. See the [Render OIDC documentation](https://render.com/docs/oidc) before choosing the Pro OIDC route or a separately scoped secret-based AWS identity.
 
