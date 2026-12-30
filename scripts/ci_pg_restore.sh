@@ -23,6 +23,11 @@ if [[ -z "$dump_file" || ! -f "$dump_file" ]]; then
   echo "pg_restore wrapper dump file is missing" >&2
   exit 2
 fi
+for ((index = 0; index < ${#args[@]} - 1; index++)); do
+  if [[ "${args[index]}" == "--port" ]]; then
+    args[index + 1]="5432"
+  fi
+done
 
 container_dump="/tmp/bankpropensity-ci-restore-${GITHUB_RUN_ID:-ci}-${GITHUB_RUN_ATTEMPT:-1}.dump"
 cleanup() {
