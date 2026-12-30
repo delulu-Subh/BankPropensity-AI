@@ -81,3 +81,8 @@ Production approval requires an independent assessor's signed report, no open Cr
 | Test identities created and validated | Pending |
 | Assessor report reference | Pending |
 | Retest / sign-off | Pending |
+
+
+## Temporary dependency exception
+
+The only temporary automated dependency-audit exception is documented in docs/DEPENDENCY_RISK_EXCEPTIONS.md. It is limited to CVE-2026-137940 in Pillow 13.0.0, has a 2027-01-02 review date, and must be removed when a fixed release is verified. This is not a penetration-test result or a production security approval.
