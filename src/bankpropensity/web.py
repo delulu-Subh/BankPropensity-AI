@@ -82,16 +82,16 @@ from bankpropensity.jobs import (
 )
 from bankpropensity.logging_utils import configure_logging
 from bankpropensity.metrics_obs import metrics
-from bankpropensity.modeling.explain import explain_record
-from bankpropensity.modeling.exports import metrics_xlsx_bytes
-from bankpropensity.modeling.forecasting import validate_time_series_history
-from bankpropensity.modeling.governance import build_model_card
-from bankpropensity.modeling.monitoring import analyze_model_drift
 from bankpropensity.model_registry import (
     ModelRegistryError,
     registry_snapshot,
     transition_model_registry,
 )
+from bankpropensity.modeling.explain import explain_record
+from bankpropensity.modeling.exports import metrics_xlsx_bytes
+from bankpropensity.modeling.forecasting import validate_time_series_history
+from bankpropensity.modeling.governance import build_model_card
+from bankpropensity.modeling.monitoring import analyze_model_drift
 from bankpropensity.modeling.trainer import score_frame
 from bankpropensity.reporting import (
     build_dataset_intelligence_report,
