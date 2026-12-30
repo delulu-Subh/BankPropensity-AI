@@ -2271,10 +2271,16 @@ def update_model_registry(run_id: str):
             note=str(payload.get("note", "")),
             target_model_run_id=target_model_run_id,
         )
-    except ModelRegistryError as exc:
+    except ModelRegistryError:
+        # Registry exceptions may wrap storage/driver failures. Never return their
+        # detail text to a remote caller; expose a stable non-diagnostic response.
+        safe_error = (
+            "The model registry transition was rejected. Check model state and "
+            "separation-of-duties permissions, then retry."
+        )
         if request.is_json or _wants_json():
-            return jsonify({"error": str(exc)}), 409
-        flash(str(exc), "error")
+            return jsonify({"error": safe_error}), 409
+        flash(safe_error, "error")
         return redirect(url_for("main.model_detail", run_id=run_id))
 
     entry = snapshot.get("entry") or {}
