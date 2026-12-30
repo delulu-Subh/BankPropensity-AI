@@ -15,11 +15,11 @@ This audit separates application-code evidence from live operational evidence. P
 | P0 | The public Render service is a Free demo and is not a durable production topology. | Open — external infrastructure required |
 | P0 | No encrypted off-site production backup and production-equivalent restore; production RPO/RTO are unmeasured. | CI-only encrypted PostgreSQL 16 + artifact backup/restore passed; off-site and production drill remain open |
 | P1 | Real PostgreSQL, Redis/Valkey TLS, S3/KMS and least-privilege cloud IAM integration. | Code and test contracts exist; live configuration unproven |
-| P1 | Independent penetration test / authenticated DAST. | Not performed; CodeQL and CI security checks are not substitutes |
+| P1 | Independent penetration test / authenticated DAST. | Independent assessment not performed. An authenticated dynamic security probe is added to CI; formal DAST and independent pentest remain open. Assessment scope and safe rules are documented. |
 | P1 | Authenticated application load, soak, stress and worker-chaos measurements. | Local CI readiness baseline measured; authenticated production-equivalent load/soak/chaos remains open |
 | P2 | Pillow CVE-2026-137940. | Open — PyPI latest is 13.0.0; upstream lists 13.1.0 as patched but that release is not yet installable. Source guard confirms no direct/dynamic Pillow or ImageMath use and upload formats remain tabular. Dependency audit must continue reporting this finding. |
 | P2 | Python 3.13 support in CI. | Passed on Python 3.13 in latest nine-job PR workflow |
-| P2 | Full screen-reader, manual contrast and actual 200% zoom validation. | Manual validation outstanding |
+| P2 | Full screen-reader, manual contrast and actual 200%/400% zoom validation. | Manual execution outstanding; detailed AT test plan prepared. axe-core scans are expanded to authenticated workspace/list pages and remain non-certifying. |
 | P2 | Historical audit snapshot drift. | This status update supersedes the earlier 2.3.31/2.3.30 snapshot rows below |
 
 **P0 meaning in this report:** release-blocking operational requirements. No catastrophic application-code exploit was confirmed by the source review.
@@ -61,7 +61,7 @@ GitHub Actions run [52647819588](https://github.com/delulu-Subh/BankPropensity-A
 |---|---|---|
 | A01 Broken Access Control | Tenant-scoped resource lookups, role checks and PostgreSQL RLS exist. Cross-tenant regression tests exist. | Continue direct-IDOR tests across every resource route and real managed database role. |
 | A02 Cryptographic Failures | Scrypt, AES-GCM storage, HMAC model manifests and verified TLS code exist. | Real key custody/rotation, KMS policy simulation and isolated restore remain unproven. |
-| A03 Injection | Parameterized SQL, Jinja autoescaping, CSP and spreadsheet formula neutralization exist. | Run authenticated DAST and stored/reflected XSS payload corpus in staging. |
+| A03 Injection | Parameterized SQL, Jinja autoescaping, CSP and spreadsheet formula neutralization exist. | Authenticated CI dynamic probes cover reflected XSS, SQL-like identifiers and redirects; independent DAST and broader stored-XSS/parser payload corpus remain outstanding. |
 | A04 Insecure Design | Target/feature checks and leakage controls exist. | Formal ML governance, retention, fairness and human-review policy remain open. |
 | A05 Security Misconfiguration | Production startup enforces secrets, CSRF, secure cookies, verified PostgreSQL/Redis TLS and runtime roles. | Verify live production configuration; do not weaken fail-closed controls. |
 | A06 Vulnerable Components | CI audits the resolved dependency tree with one documented Pillow exception. | Reassess the advisory and remove the exception when an upstream patched package is available. |
@@ -129,6 +129,9 @@ k6 run performance/k6_authenticated_ml_flow.js
 | Python 3.13 CI matrix | Verify the supported interpreter used in the developer environment | Passed in full CI matrix |
 | CodeQL Python + Actions workflows | Add scheduled and PR/push static security analysis | Both analyses passed on candidate head |
 | Authenticated ML k6 workflow | Measure upload/profile → train → poll → predict → XLSX against staging | Script exists; isolated staging workload has not been run |
+| Authenticated dynamic security probes | Session rotation, cookie flags, CSRF rejection, redirect/XSS handling, security headers and tenant IDOR against local CI server | Added to browser-e2e workflow; first CI execution pending |
+| Independent pentest scope | Scope, asset boundaries, test identities, prohibited actions, evidence and retest criteria | Prepared in `docs/SECURITY_ASSESSMENT_SCOPE.md`; independent assessment not commissioned |
+| Manual assistive-technology plan | NVDA, Narrator, VoiceOver, keyboard, zoom, contrast and dynamic announcements | Prepared in `docs/ACCESSIBILITY_MANUAL_TEST_PLAN.md`; human execution and sign-off pending |
 | Model registry | Tenant-scoped register/approve/promote/rollback/retire and append-only history | Added; browser E2E and unit tests passed |\n| Scheduled drift and delayed outcomes | Per-tenant scheduled scans, persistent reports, audit alerts and changed-fingerprint rechecks | Added; unit tests passed; production scheduler/notification integration pending |\n| Nested CV | Five outer folds × two repeats and three inner folds; inner-only model selection | CI benchmark passed and artifact uploaded |\n| Additional anomaly method | Bounded Elliptic Envelope comparison | Tests and CI passed |\n| CI backup/restore drill | Separate PostgreSQL 16 target with verified TLS, encrypted backup, restored DB + artifact marker | Passed in CI; 102,438-byte backup; observed backup 0.1956 s / restore 0.2532 s; production RPO/RTO unmeasured |\n| Local readiness baseline | Four workers × 45 seconds | Passed in CI; 20,620 requests; 0% errors; p95 11.822 ms; not production capacity evidence |\n| Current QA audit refresh | Align audit record to 2.3.36 and current CI/Render inventory | Updated on remediation branch |
 
 ## Production release gate
@@ -140,8 +143,8 @@ k6 run performance/k6_authenticated_ml_flow.js
 - [ ] Create a real encrypted off-site backup in the production object store and restore into a separate empty production-equivalent database and artifact prefix.
 - [ ] Verify production-restored data, model signatures, RLS, web/worker roles, exports and permissions; record end-to-end checksums and measured production RPO/RTO.
 - [ ] Complete authenticated k6 baseline/spike/stress/soak tests and worker/database/Redis/storage chaos tests in staging.
-- [ ] Complete independent penetration testing / authenticated DAST and remediate findings.
-- [ ] Complete screen-reader/assistive-technology, keyboard, contrast and real 200% zoom validation.
+- [ ] Commission an independent penetration test and authenticated DAST using `docs/SECURITY_ASSESSMENT_SCOPE.md`; remediate and retest all Critical/High findings. The new CI dynamic probes are supplementary only.
+- [ ] Execute `docs/ACCESSIBILITY_MANUAL_TEST_PLAN.md` across NVDA/Firefox, NVDA/Chrome or Edge, Narrator/Edge and (where available) VoiceOver/Safari; complete keyboard, actual 200%/400% zoom, contrast and forced-colors review.
 - [ ] Resolve or formally accept the current Pillow advisory exception based on the upstream advisory and dependency reachability.
 - [x] Review CI results for Python 3.10–3.13 and CodeQL on the remediation branch.
 - [x] Add a tenant-scoped model registry with approval, promotion, rollback and immutable event history.
