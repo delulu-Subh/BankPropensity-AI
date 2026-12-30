@@ -136,6 +136,7 @@ jobs:
 
           docker cp "$tls_dir/server.crt" "$db_container:$pgdata/server.crt"
           docker cp "$tls_dir/server.key" "$db_container:$pgdata/server.key"
+          docker cp "$tls_dir/ca.crt" "$db_container:/tmp/bankpropensity-ci-ca.crt"
           docker exec -u 0 "$db_container" chown postgres:postgres \
             "$pgdata/server.crt" "$pgdata/server.key"
           docker exec -u 0 "$db_container" chmod 600 "$pgdata/server.key"
@@ -170,6 +171,7 @@ jobs:
           test -n "$pgdata"
           docker cp "$tls_dir/server.crt" "$db_container:$pgdata/server.crt"
           docker cp "$tls_dir/server.key" "$db_container:$pgdata/server.key"
+          docker cp "$tls_dir/ca.crt" "$db_container:/tmp/bankpropensity-ci-ca.crt"
           docker exec -u 0 "$db_container" chown postgres:postgres \
             "$pgdata/server.crt" "$pgdata/server.key"
           docker exec -u 0 "$db_container" chmod 600 "$pgdata/server.key"
@@ -227,12 +229,22 @@ jobs:
               assert tls_active is True, "PostgreSQL test connection did not negotiate TLS"
           PY
           python -m pytest -q tests/test_postgres_ci.py
-      - name: Install PostgreSQL client tools for backup and restore
+      - name: Configure PostgreSQL 16 dump and restore wrappers
         run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends -y postgresql-client
-          pg_dump --version
-          pg_restore --version
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/pg16-bin"
+          cp scripts/ci_pg_dump.sh "${RUNNER_TEMP}/pg16-bin/pg_dump"
+          cp scripts/ci_pg_restore.sh "${RUNNER_TEMP}/pg16-bin/pg_restore"
+          chmod 700 "${RUNNER_TEMP}/pg16-bin/pg_dump" "${RUNNER_TEMP}/pg16-bin/pg_restore"
+          source_container="$(docker ps -q --filter 'publish=5432' | head -n 1)"
+          target_container="$(docker ps -q --filter 'publish=5433' | head -n 1)"
+          test -n "$source_container"
+          test -n "$target_container"
+          echo "BP_PG16_DUMP_CONTAINER=$source_container" >> "$GITHUB_ENV"
+          echo "BP_PG16_RESTORE_CONTAINER=$target_container" >> "$GITHUB_ENV"
+          echo "${RUNNER_TEMP}/pg16-bin" >> "$GITHUB_PATH"
+          docker exec "$source_container" pg_dump --version
+          docker exec "$target_container" pg_restore --version
       - name: Apply managed migrations to the isolated recovery target
         env:
           BANKPROPENSITY_ENV: production
