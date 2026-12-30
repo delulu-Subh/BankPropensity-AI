@@ -17,7 +17,11 @@ class RuntimeRole:
     password: str
 
 
-def _load_roles(environment: dict[str, str] | None = None) -> tuple[RuntimeRole, RuntimeRole]:
+def _load_roles(
+    environment: dict[str, str] | None = None,
+    *,
+    include_monitor: bool = False,
+) -> tuple[RuntimeRole, ...]:
     values = os.environ if environment is None else environment
     web_password = values.get("BANKPROPENSITY_WEB_DB_PASSWORD", "")
     worker_password = values.get("BANKPROPENSITY_WORKER_DB_PASSWORD", "")
@@ -27,7 +31,7 @@ def _load_roles(environment: dict[str, str] | None = None) -> tuple[RuntimeRole,
         )
     if web_password == worker_password:
         raise ValueError("Web and worker database passwords must be different.")
-    return (
+    roles = [
         RuntimeRole(
             "bankpropensity_web_login",
             "bankpropensity_web_runtime",
@@ -38,7 +42,23 @@ def _load_roles(environment: dict[str, str] | None = None) -> tuple[RuntimeRole,
             "bankpropensity_worker_runtime",
             worker_password,
         ),
-    )
+    ]
+    if include_monitor:
+        monitor_password = values.get("BANKPROPENSITY_MONITOR_DB_PASSWORD", "")
+        if len(monitor_password) < 32:
+            raise ValueError(
+                "Set BANKPROPENSITY_MONITOR_DB_PASSWORD with at least 32 characters."
+            )
+        if monitor_password in {web_password, worker_password}:
+            raise ValueError("Monitor, web and worker database passwords must be different.")
+        roles.append(
+            RuntimeRole(
+                "bankpropensity_monitor_login",
+                "bankpropensity_monitor_runtime",
+                monitor_password,
+            )
+        )
+    return tuple(roles)
 
 
 def _migration_privilege_sufficient(
@@ -170,6 +190,14 @@ def main(argv: list[str] | None = None) -> int:
         help="Apply pending migrations and provision the two restricted login roles.",
     )
     parser.add_argument(
+        "--include-monitor",
+        action="store_true",
+        help=(
+            "Also provision the dedicated bankpropensity_monitor_login for "
+            "scheduled drift monitoring."
+        ),
+    )
+    parser.add_argument(
         "--managed-postgres-no-superuser",
         action="store_true",
         help=(
@@ -180,7 +208,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
-        roles = _load_roles()
+        roles = _load_roles(include_monitor=args.include_monitor)
     except ValueError as exc:
         parser.error(str(exc))
 
@@ -200,9 +228,9 @@ def main(argv: list[str] | None = None) -> int:
             else "self-hosted PostgreSQL superuser"
         )
         print(f"Migration profile: {profile}")
-        print("Migrations will run before provisioning the two runtime login roles:")
-        print("  bankpropensity_web_login -> bankpropensity_web_runtime")
-        print("  bankpropensity_worker_login -> bankpropensity_worker_runtime")
+        print("Migrations will run before provisioning these restricted login roles:")
+        for role in roles:
+            print(f"  {role.login_name} -> {role.group_name}")
         print("Re-run with --apply from an operator shell to make the changes.")
         return 0
 
@@ -255,6 +283,8 @@ def main(argv: list[str] | None = None) -> int:
         with connect(secure_dsn) as connection:
             _require_safe_group(connection, "bankpropensity_web_runtime")
             _require_safe_group(connection, "bankpropensity_worker_runtime")
+            if args.include_monitor:
+                _require_safe_group(connection, "bankpropensity_monitor_runtime")
             for role in roles:
                 _ensure_login_role(connection, sql, role)
     except Exception as exc:
@@ -268,9 +298,9 @@ def main(argv: list[str] | None = None) -> int:
     print("Production PostgreSQL migrations applied.")
     if args.managed_postgres_no_superuser:
         print("Managed profile: legacy 0003/0007 SQL deferred to scoped migration 0013.")
-    print("Created or rotated the restricted web/worker login roles.")
-    print("Web login: bankpropensity_web_login (bankpropensity_web_runtime only).")
-    print("Worker login: bankpropensity_worker_login (bankpropensity_worker_runtime only).")
+    print("Created or rotated the selected restricted PostgreSQL login roles.")
+    for role in roles:
+        print(f"Login: {role.login_name} ({role.group_name} only).")
     print("No passwords or connection strings were written to output.")
     print("Verify role memberships before configuring the web and worker DSNs.")
     return 0
