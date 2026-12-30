@@ -21,6 +21,11 @@ if [[ -z "$output_file" ]]; then
   echo "pg_dump wrapper requires --file" >&2
   exit 2
 fi
+for ((index = 0; index < ${#args[@]} - 1; index++)); do
+  if [[ "${args[index]}" == "--port" ]]; then
+    args[index + 1]="5432"
+  fi
+done
 
 mkdir -p "$(dirname "$output_file")"
 container_dump="/tmp/bankpropensity-ci-dump-${GITHUB_RUN_ID:-ci}-${GITHUB_RUN_ATTEMPT:-1}.dump"
