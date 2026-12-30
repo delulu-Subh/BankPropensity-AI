@@ -107,7 +107,9 @@ def build_nested_cv_suite() -> list[dict[str, Any]]:
     return suite
 
 
-def _candidate_searches(task: str, *, random_state: int) -> dict[str, tuple[Pipeline, dict[str, list[Any]]]]:
+def _candidate_searches(
+    task: str, *, random_state: int
+) -> dict[str, tuple[Pipeline, dict[str, list[Any]]]]:
     """Define bounded, task-appropriate estimator families and inner-CV search spaces."""
     if task in {"binary_classification", "multiclass_classification"}:
         logistic = Pipeline([
@@ -165,7 +167,12 @@ def _candidate_searches(task: str, *, random_state: int) -> dict[str, tuple[Pipe
     }
 
 
-def _outer_metrics(task: str, y_true: np.ndarray, predictions: np.ndarray, probabilities: np.ndarray | None) -> dict[str, float]:
+def _outer_metrics(
+    task: str,
+    y_true: np.ndarray,
+    predictions: np.ndarray,
+    probabilities: np.ndarray | None,
+) -> dict[str, float]:
     if task == "binary_classification":
         if probabilities is None:
             raise ValueError("Binary classification outer evaluation requires probabilities.")
