@@ -76,6 +76,7 @@ def test_sqlite_migrations_apply_in_order_and_create_stale_job_index(tmp_path: P
         "0011_dataset_upload_idempotency",
         "0012_model_registry",
         "0013_model_drift_monitor_runs",
+        "0014_model_drift_alert_outbox",
     ]
     assert all(item["status"] == "applied" for item in results)
 
@@ -99,6 +100,7 @@ def test_sqlite_migrations_apply_in_order_and_create_stale_job_index(tmp_path: P
         "0011_dataset_upload_idempotency",
         "0012_model_registry",
         "0013_model_drift_monitor_runs",
+        "0014_model_drift_alert_outbox",
     ]
     assert indexes == [{"name": "jobs_stale_heartbeat_idx"}]
 
@@ -128,6 +130,7 @@ def test_sqlite_in_memory_database_persists_across_transactions() -> None:
         "0011_dataset_upload_idempotency",
         "0012_model_registry",
         "0013_model_drift_monitor_runs",
+        "0014_model_drift_alert_outbox",
     ]
 
 
