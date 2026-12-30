@@ -21,6 +21,10 @@ PASSWORD = "Browser-ML-E2E-Only-2026!"
 EMAIL = f"browser-ml-{uuid.uuid4().hex[:12]}@example.test"
 SECOND_PASSWORD = "Browser-ML-Tenant-B-Only-2026!"
 SECOND_EMAIL = f"browser-ml-b-{uuid.uuid4().hex[:12]}@example.test"
+REVIEWER_PASSWORD = "Browser-ML-Reviewer-Only-2026!"
+REVIEWER_EMAIL = f"browser-ml-reviewer-{uuid.uuid4().hex[:12]}@example.test"
+RELEASE_MANAGER_PASSWORD = "Browser-ML-Release-Only-2026!"
+RELEASE_MANAGER_EMAIL = f"browser-ml-release-{uuid.uuid4().hex[:12]}@example.test"
 
 
 def _seed_owner(instance: Path) -> str:
@@ -39,6 +43,22 @@ def _seed_owner(instance: Path) -> str:
             email=EMAIL,
             password=PASSWORD,
             display_name="Browser ML E2E Owner",
+            role="owner",
+        )
+        provision_user(
+            db,
+            organization_id=organization["id"],
+            email=REVIEWER_EMAIL,
+            password=REVIEWER_PASSWORD,
+            display_name="Browser ML E2E Independent Reviewer",
+            role="owner",
+        )
+        provision_user(
+            db,
+            organization_id=organization["id"],
+            email=RELEASE_MANAGER_EMAIL,
+            password=RELEASE_MANAGER_PASSWORD,
+            display_name="Browser ML E2E Release Manager",
             role="owner",
         )
         with db.transaction() as session:
@@ -258,6 +278,16 @@ def main() -> int:
                 f"Login returned a redirect but the browser remained on the login page: {page.url}"
             )
 
+        for route, phase in (
+            ("/workspace", "Authenticated workspace"),
+            ("/datasets", "Dataset collection"),
+            ("/models", "Model collection"),
+            ("/jobs", "Job collection"),
+            ("/audit", "Audit event collection"),
+        ):
+            page.goto(f"{base_url}{route}", wait_until="networkidle")
+            assert_axe_clean(page, phase)
+
         page.goto(f"{base_url}/datasets/upload", wait_until="networkidle")
         page.locator("#dataset-file").set_input_files(
             {
@@ -305,9 +335,125 @@ def main() -> int:
         model_url = urljoin(base_url, model_href)
         model_id = model_url.rstrip("/").split("/")[-1]
 
-        # Single-record prediction runs through the authenticated browser form.
+        # The model card is a tenant-authorized JSON export with lineage and fingerprints.
+        model_card_response = page.context.request.get(
+            f"{base_url}/models/{model_id}/card.json"
+        )
+        if model_card_response.status != 200:
+            raise AssertionError(
+                f"Model card export failed: HTTP {model_card_response.status}."
+            )
+        model_card = model_card_response.json()
+        if (
+            model_card.get("model", {}).get("model_run_id") != model_id
+            or not model_card.get("reproducibility", {}).get("dataset_fingerprint_sha256")
+            or not model_card.get("lineage", {}).get("source_dataset_id")
+        ):
+            raise AssertionError(
+                "Model card omitted its run identity, fingerprint or source lineage."
+            )
+
+        # The model page and the feature-drift report are checked by axe-core.
         page.goto(f"{base_url}/models/{model_id}", wait_until="networkidle")
         assert_axe_clean(page, "Model evaluation page")
+
+        # Exercise the model registry through the authenticated owner UI.
+        page.get_by_label("Registration reason").fill(
+            "E2E registration after model-card review"
+        )
+        page.get_by_role("button", name="Register model version").click()
+        page.wait_for_load_state("networkidle")
+        # Enforce maker/checker using distinct authenticated users in the same tenant.
+        reviewer_page = browser.new_page()
+        reviewer_page.set_default_timeout(20_000)
+        reviewer_page.goto(f"{base_url}/login", wait_until="networkidle")
+        reviewer_page.locator("#login-email").fill(REVIEWER_EMAIL)
+        reviewer_page.locator("#login-password").fill(REVIEWER_PASSWORD)
+        with reviewer_page.expect_response(
+            lambda response: (
+                response.request.method == "POST"
+                and response.url.endswith("/login")
+            )
+        ) as reviewer_login_info:
+            reviewer_page.get_by_role("button", name=re.compile("Sign in")).click()
+        reviewer_login = reviewer_login_info.value
+        if reviewer_login.status != 302:
+            raise AssertionError(
+                f"Independent reviewer login failed: HTTP {reviewer_login.status}."
+            )
+        reviewer_page.wait_for_load_state("networkidle")
+        reviewer_page.goto(f"{base_url}/models/{model_id}", wait_until="networkidle")
+        reviewer_page.get_by_label("Approval evidence / review reason").fill(
+            "E2E independent reviewer checked validation evidence"
+        )
+        reviewer_page.get_by_role("button", name="Approve version").click()
+        reviewer_page.wait_for_load_state("networkidle")
+
+        release_page = browser.new_page()
+        release_page.set_default_timeout(20_000)
+        release_page.goto(f"{base_url}/login", wait_until="networkidle")
+        release_page.locator("#login-email").fill(RELEASE_MANAGER_EMAIL)
+        release_page.locator("#login-password").fill(RELEASE_MANAGER_PASSWORD)
+        with release_page.expect_response(
+            lambda response: (
+                response.request.method == "POST"
+                and response.url.endswith("/login")
+            )
+        ) as release_login_info:
+            release_page.get_by_role("button", name=re.compile("Sign in")).click()
+        release_login = release_login_info.value
+        if release_login.status != 302:
+            raise AssertionError(
+                f"Separate release-manager login failed: HTTP {release_login.status}."
+            )
+        release_page.wait_for_load_state("networkidle")
+        release_page.goto(f"{base_url}/models/{model_id}", wait_until="networkidle")
+        release_page.get_by_label("Promotion reason").fill(
+            "E2E separate release manager promotes independently approved version"
+        )
+        release_page.get_by_role("button", name="Promote to production").click()
+        release_page.wait_for_load_state("networkidle")
+        registry_response = release_page.context.request.get(
+            f"{base_url}/models/{model_id}/registry"
+        )
+        if registry_response.status != 200:
+            raise AssertionError(
+                f"Model registry read failed: HTTP {registry_response.status}."
+            )
+        registry_state = registry_response.json()
+        reviewer_page.close()
+        release_page.close()
+        if (
+            registry_state.get("entry", {}).get("lifecycle_state") != "production"
+            or not any(
+                event.get("action") == "promoted"
+                for event in registry_state.get("events", [])
+            )
+        ):
+            raise AssertionError(
+                "Owner registry workflow did not persist production state and promotion history."
+            )
+        assert_axe_clean(page, "Model page after independent production promotion")
+
+        drift_file = page.locator("#drift-file")
+        if not drift_file.count():
+            raise AssertionError("Model page does not expose the drift comparison form.")
+        drift_file.set_input_files({
+            "name": "browser-drift-comparison.csv",
+            "mimeType": "text/csv",
+            "buffer": _scoring_csv(),
+        })
+        page.get_by_role("button", name=re.compile("Run drift comparison")).click()
+        page.get_by_role("heading", name="Drift comparison").wait_for()
+        assert_axe_clean(page, "Unlabelled model drift report")
+        drift_text = page.locator("body").inner_text()
+        if "Performance not measurable" not in drift_text:
+            raise AssertionError(
+                "Unlabelled drift input was incorrectly treated as a labelled "
+                "performance evaluation."
+            )
+
+        # Single-record prediction runs through the authenticated browser form.
         page.goto(f"{base_url}/models/{model_id}/predict", wait_until="networkidle")
         assert_axe_clean(page, "Single-record prediction page")
         _assert_form_accessibility(page, "#predict-form", "Single-record prediction form")

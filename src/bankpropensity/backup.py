@@ -220,6 +220,23 @@ def postgres_environment(dsn: str) -> tuple[dict[str, str], str]:
     return env, database_name
 
 
+
+def _postgres_tool_detail(result: subprocess.CompletedProcess[str]) -> str:
+    """Return a bounded client diagnostic without echoing connection secrets."""
+    raw = (result.stderr or result.stdout or "").strip()
+    if not raw:
+        return ""
+    lines = raw.splitlines()[-8:]
+    safe_lines: list[str] = []
+    for line in lines:
+        lowered = line.lower()
+        if any(secret_marker in lowered for secret_marker in ("password=", "sslkey=", "passfile=")):
+            continue
+        safe_lines.append(line[:400])
+    detail = " | ".join(safe_lines)
+    return detail[:1200]
+
+
 def _run_pg_dump(dsn: str, output: Path) -> str:
     binary = shutil.which("pg_dump")
     if not binary:
@@ -242,8 +259,11 @@ def _run_pg_dump(dsn: str, output: Path) -> str:
     ]
     result = subprocess.run(command, env=env, capture_output=True, text=True, check=False)
     if result.returncode != 0:
+        detail = _postgres_tool_detail(result)
+        suffix = f" Client diagnostic: {detail}" if detail else ""
         raise BackupError(
             "pg_dump failed. Review PostgreSQL connectivity and backup-role privileges."
+            + suffix
         )
     return database_name
 
@@ -274,9 +294,12 @@ def _run_pg_restore(dsn: str, dump_path: Path, confirmed_database: str) -> None:
     ]
     result = subprocess.run(command, env=env, capture_output=True, text=True, check=False)
     if result.returncode != 0:
+        detail = _postgres_tool_detail(result)
+        suffix = f" Client diagnostic: {detail}" if detail else ""
         raise BackupError(
             "pg_restore failed and the database transaction was rolled back. "
             "Review extension availability and restore-role privileges."
+            + suffix
         )
 
 

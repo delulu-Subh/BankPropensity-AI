@@ -3,7 +3,7 @@
 # before any resource is provisioned. Existing Free demo resources remain untouched.
 
 previews:
-  generation: off
+  generation: "off"
 
 envVarGroups:
   - name: bankpropensity-production-shared-secrets
@@ -52,7 +52,7 @@ services:
     branch: main
     plan: 1c-2g
     numInstances: 1
-    autoDeployTrigger: off
+    autoDeployTrigger: "off"
     healthCheckPath: /health/ready
     maxShutdownDelaySeconds: 120
     envVars:
@@ -91,8 +91,57 @@ services:
         sync: false
       - key: AWS_REGION
         value: ap-southeast-1
-      # Configure AWS_ROLE_ARN for Render Pro OIDC, or add a restricted
-      # AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY pair manually on Hobby.
+      # This workspace currently cannot use Render Pro workload OIDC.
+      # Supply a dedicated application IAM access key in the Render Dashboard.
+      # On a future Pro upgrade, replace these keys with the service-specific role ARN.
+      - key: AWS_ACCESS_KEY_ID
+        sync: false
+      - key: AWS_SECRET_ACCESS_KEY
+        sync: false
+
+  # One Cron resource per tenant. Each instance receives exactly one organization ID.
+  # Cron has no persistent disk; S3 remains the authoritative artifact store.
+  - type: cron
+    name: bankpropensity-production-drift-monitor
+    runtime: docker
+    region: singapore
+    branch: main
+    plan: starter
+    schedule: "0 */6 * * *"
+    autoDeployTrigger: "off"
+    dockerCommand: python scripts/run_scheduled_drift_monitor.py
+    envVars:
+      - fromGroup: bankpropensity-production-shared-secrets
+      - key: BANKPROPENSITY_ORG_ID
+        sync: false
+      - key: BANKPROPENSITY_MONITOR_DATABASE_URL
+        sync: false
+      # Use a separate read-only IAM access key for this tenant's monitor service.
+      # Never reuse the web/worker application key or backup-operator credentials.
+      - key: AWS_ACCESS_KEY_ID
+        sync: false
+      - key: AWS_SECRET_ACCESS_KEY
+        sync: false
+      - key: BANKPROPENSITY_POSTGRES_CA_FILE
+        value: /etc/ssl/certs/ca-certificates.crt
+      - key: BANKPROPENSITY_INSTANCE
+        value: /var/lib/bankpropensity
+      - key: BANKPROPENSITY_STORAGE_BACKEND
+        value: s3
+      - key: BANKPROPENSITY_S3_BUCKET
+        sync: false
+      - key: BANKPROPENSITY_S3_REGION
+        value: ap-southeast-1
+      - key: BANKPROPENSITY_S3_PREFIX
+        value: bankpropensity-production
+      - key: BANKPROPENSITY_S3_KMS_KEY_ID
+        sync: false
+      - key: BANKPROPENSITY_ALERT_WEBHOOK_URL
+        sync: false
+      - key: BANKPROPENSITY_ALERT_WEBHOOK_SECRET
+        sync: false
+      - key: AWS_REGION
+        value: ap-southeast-1
 
   - type: worker
     name: bankpropensity-production-worker
@@ -101,7 +150,7 @@ services:
     branch: main
     plan: 2c-8g
     numInstances: 1
-    autoDeployTrigger: off
+    autoDeployTrigger: "off"
     maxShutdownDelaySeconds: 120
     dockerCommand: python -m bankpropensity.worker
     envVars:
@@ -134,5 +183,10 @@ services:
         sync: false
       - key: AWS_REGION
         value: ap-southeast-1
-      # Configure AWS_ROLE_ARN for Render Pro OIDC, or add a restricted
-      # AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY pair manually on Hobby.
+      # This workspace currently cannot use Render Pro workload OIDC.
+      # Supply a dedicated application IAM access key in the Render Dashboard.
+      # On a future Pro upgrade, replace these keys with the service-specific role ARN.
+      - key: AWS_ACCESS_KEY_ID
+        sync: false
+      - key: AWS_SECRET_ACCESS_KEY
+        sync: false

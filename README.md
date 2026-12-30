@@ -2,13 +2,30 @@
 
 **Domain-agnostic structured data intelligence, automated analysis, and predictive modelling workspace**
 
-BankPropensity AI is a Flask application for analysing structured CSV and XLSX datasets across business domains. It profiles data quality and feature roles, detects supported prediction tasks, queues applicable supervised and target-free analyses, compares models, explains computed results, scores new records, and exports reports. Banking propensity is the original use case, not a hard-coded schema requirement. The current application includes login, organization-scoped access control, a database-backed job queue, and signed model-artifact manifests.
+BankPropensity AI is a Flask application for analysing structured tabular datasets across business domains. It accepts bounded CSV, TSV, XLSX, flat JSON, JSONL/NDJSON and optional PyArrow Parquet inputs. It profiles data quality and feature roles, detects supported prediction tasks, queues applicable supervised and target-free analyses, compares models, explains computed results, scores new records, and exports reports. Banking propensity is the original use case, not a hard-coded schema requirement. The current application includes login, organization-scoped access control, a database-backed job queue, and signed model-artifact manifests.
 
 The initial modelling task is **bank-product subscription propensity** (for example, term-deposit subscription). It is not a credit-default, creditworthiness, loan-approval, fraud, solvency, or causal-uplift model.
 
 ## Live demo
 
 Try the deployed application: **[Open BankPropensity AI](https://bankpropensity-ai-free-kcwr.onrender.com/)**. The demo runs on Render's free tier, so the first request may take a little time while the service wakes up. Use synthetic or non-confidential data only; see the limitations below before uploading anything.
+
+## Recruiter quick tour
+
+**Best way to evaluate the project:** use the [5–7 minute recruiter walkthrough](docs/RECRUITER_DEMO_GUIDE.md) and the ready-to-upload [1,500-row synthetic demo dataset](examples/recruiter_demo_synthetic.csv).
+
+1. Open the live demo and start an anonymous guest workspace.
+2. Upload the synthetic CSV and inspect its automated data-quality profile, feature roles, target candidates and warnings.
+3. Run binary classification using `subscribed` as the target; inspect the validation design, metrics and feature handling.
+4. Open the completed model, try an individual prediction or batch scoring, and inspect the generated report.
+5. Review the source and tests to see the Flask/Python application, task-aware ML workflows, background job processing, model lineage, artifact integrity, tenant controls and automated QA.
+
+The sample is **artificially generated data**, not real banking data. Its target is deliberately learnable so the workflow can be demonstrated; its metrics must not be represented as evidence of real-world predictive performance. The guide includes an interview pitch, technical talking points and questions to prepare for.
+
+**Portfolio positioning:** this is an end-to-end applied ML engineering project. The strongest demonstration is the complete data-to-model-to-prediction workflow and the engineering decisions behind it—not a claim of enterprise production certification.
+
+For a concise explanation of the problem, architecture, technical decisions, test evidence and resume-ready project bullets, see the [BankPropensity AI project case study](docs/PROJECT_CASE_STUDY.md).
+
 
 ## Storage security and public demo limitations
 
@@ -17,15 +34,24 @@ Dataset file contents and metadata, trained model artifacts and metadata, export
 ## Main workflow
 
 1. In local loopback SQLite development, the application opens a private local workspace automatically without an administrator password or login page. Remote and production deployments require authenticated user accounts; there is no public self-registration.
-2. An authenticated user uploads a bounded CSV or XLSX file. The current reader enforces a 50,000-row and 200-column limit, plus cell-size and expanded-workbook safeguards. Parquet, JSON/NDJSON, TSV and direct database imports are not supported yet.
+2. An authenticated user uploads a bounded CSV, TSV, XLSX, flat JSON, JSONL/NDJSON or optional Parquet file. The reader enforces a 50,000-row and 200-column limit, cell-size and text-content bounds, plus workbook/Parquet expansion safeguards. Parquet requires the optional `parquet` extra. Nested JSON and direct database imports are not supported.
 3. The upload request saves the source dataset and computes a bounded, deterministic profile. It inventories every original column, infers value types and likely roles, checks missingness, duplicates, identifiers, sensitive attributes and target leakage, and produces descriptive statistics. Numeric correlations, Cramér's V categorical associations, bounded association rules (support/confidence/lift), and aggregate-only free-text quality diagnostics use bounded samples; category labels are anonymized in rule metadata and raw text tokens/samples are never stored. Expensive model fitting runs outside the upload request.
 4. The planner queues each workflow that is supported by the dataset and whose choices are defensible: binary/multiclass classification, regression, clustering, anomaly detection, or forecasting. Suitable jobs run independently in the background and expose status/progress on the dataset page. A dataset can have several compatible jobs at once.
 5. The application does not guess when a material choice is ambiguous. It requests a target or positive class when unclear, and requests a date axis or measure/aggregation when forecasting evidence is insufficient. Numeric-looking values are parsed for analysis when appropriate without rewriting the original uploaded values. Missing/blank target rows are omitted from supervised fits and their counts are reported.
 6. Supervised jobs compare task-compatible estimators using validation data and report metrics on a held-out test partition. Validation can be stratified-random, chronological/out-of-time, or customer/group-disjoint. Feature inclusion and exclusions are disclosed in the model result. Optional subgroup diagnostics are descriptive only; they are not a fairness certification.
 7. Target-free jobs can run Mini-batch K-Means segmentation or Isolation Forest anomaly detection when enough usable, non-sensitive features and records exist. Their XLSX workbooks include method details, a summary, and row-level cluster/anomaly labels.
 8. Forecasting aggregates a selected numeric measure by day, week, or month and supports horizons of up to 24 periods. The worker compares a last-value baseline, Ridge autoregression, and a seasonal-naive baseline when enough history exists, using three expanding-window backtests. Forecast workbooks include historical series, fold predictions, model comparison, and empirical forecast ranges.
-9. Users can download a consolidated dataset PDF combining profile findings, schema/feature handling, automated workflow recommendations, association rules, text-quality diagnostics, model-run metrics, and job history. Once a supervised model exists, users can also score individual records or batches, review explanations, and download model/report exports. Job and export access is organization-scoped and report downloads are audited.
+9. Users can download a consolidated dataset PDF combining profile findings, schema/feature handling, automated workflow recommendations, association rules, text-quality diagnostics, model-run metrics, and job history. Once a supervised model exists, users can score individual records or batches, review explanations, and download model/report exports, including a generated model card with reproducibility fingerprints and lineage. Job and export access is organization-scoped and report downloads are audited.
+10. Model pages can compare a new dataset with training-only feature references. The drift report checks schema, missingness, unseen categories and population stability index (PSI). Fresh predictive metrics are calculated only when the comparison dataset includes valid target labels; unlabeled data cannot establish performance drift.
 
+
+## Reproducible ML experiments and monitoring
+
+Supervised model bundles record SHA-256 dataset/schema fingerprints, a run fingerprint built from training configuration and dependency versions, and lineage to the source dataset and training job. A portable JSON model card describes intended use, validation design, target coverage, feature inclusion/exclusion, subgroup diagnostics, held-out performance, limitations and review status. It is generated from training evidence and is not an independent fairness or model-risk approval.
+
+The on-demand drift comparison uses reference distributions from the training partition only. Numeric and categorical feature shifts, missingness and levels outside the top-50 retained training categories are reported with heuristic PSI signals. The categorical tail is pooled, so an outside-top-50 value may be a previously rare training level rather than a genuinely new value. If the comparison file contains actual target labels, the system also computes task-appropriate fresh metrics and compares them with the original held-out baseline. Without labels, performance drift remains unknown.
+
+The repository includes `scripts/run_ml_benchmarks.py`, which runs fixed-seed estimator comparisons on bundled scikit-learn binary, multiclass and regression datasets plus a deterministic synthetic imbalanced dataset. CI retains the machine-readable JSON benchmark artifact and runs five fixed seeds. The binary trainer compares unweighted, class-weighted and (when the training-fit minority share is below 40%) random-oversampled logistic candidates; resampling is restricted to the training-fit partition. Target-free anomaly analysis compares Isolation Forest with a bounded Local Outlier Factor sample and a robust numeric median/MAD baseline. These small benchmarks support engineering regression checks; they do not prove generalization to external populations or production capacity.
 
 ## Dataset compatibility and preparation
 
@@ -37,8 +63,9 @@ BankPropensity AI works with **structured, tabular data** from many domains. Ban
 
 | Requirement | Current application behaviour |
 | --- | --- |
-| Accepted formats | CSV (`.csv`) and Excel Open XML (`.xlsx`) |
-| Not currently accepted | Legacy Excel (`.xls`), TSV, Parquet, JSON/NDJSON, and direct database imports |
+| Accepted formats | CSV (`.csv`), tab-separated text (`.tsv`), Excel Open XML (`.xlsx`), flat JSON records (`.json`), JSON Lines (`.jsonl` / `.ndjson`), and Parquet (`.parquet`, optional engine) |
+| Optional Parquet engine | Install the optional extra with `pip install bankpropensity-ai[parquet]` |
+| Not currently accepted | Legacy Excel (`.xls`), nested JSON values, and direct database imports |
 | Header | A header row is required |
 | Column names | Must be non-empty and unique after trimming whitespace |
 | Maximum rows | 50,000 |
@@ -48,6 +75,8 @@ BankPropensity AI works with **structured, tabular data** from many domains. Ban
 | XLSX safety checks | Expanded workbook content is limited to 128 MiB, with ZIP-entry and compression-ratio safeguards |
 
 These are upload and resource-safety limits, **not** recommendations for statistical sample size. A file can satisfy every upload limit and still be unsuitable for a particular model.
+
+Structured JSON must be a non-empty top-level array of flat row objects; JSONL/NDJSON must contain one flat object per non-empty line. Nested object/array cells are rejected until a field is explicitly flattened. The Parquet reader requires the optional PyArrow extra and enforces row/column/cell plus compressed/expanded-size bounds. TSV uses the same strict rectangular-row validation as CSV.
 
 ### Recommended table structure
 

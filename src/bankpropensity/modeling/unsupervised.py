@@ -15,9 +15,11 @@ from openpyxl import Workbook
 from scipy import sparse
 from sklearn.cluster import MiniBatchKMeans
 from sklearn.compose import ColumnTransformer
+from sklearn.covariance import EllipticEnvelope
 from sklearn.ensemble import IsolationForest
 from sklearn.impute import SimpleImputer
-from sklearn.metrics import silhouette_score
+from sklearn.metrics import adjusted_rand_score, silhouette_score
+from sklearn.neighbors import LocalOutlierFactor
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
@@ -40,6 +42,7 @@ MIN_CLUSTER_ROWS = 10
 MIN_ANOMALY_ROWS = 20
 MAX_AUTO_CLUSTER_SAMPLE = 4_000
 MAX_SILHOUETTE_SAMPLE = 1_200
+MAX_ANOMALY_COMPARISON_SAMPLE = 2_000
 MAX_CATEGORICAL_VALUES = 20
 RANDOM_STATE = 42
 
@@ -291,6 +294,295 @@ def _silhouette(
         return None
 
 
+
+def _cluster_stability(
+    matrix: sparse.csr_matrix, cluster_count: int
+) -> dict[str, Any]:
+    """Measure label repeatability using adjusted Rand scores across fixed-seed refits."""
+    seeds = (RANDOM_STATE, RANDOM_STATE + 17, RANDOM_STATE + 37)
+    label_runs = []
+    for seed in seeds:
+        estimator = MiniBatchKMeans(
+            n_clusters=cluster_count,
+            random_state=seed,
+            n_init=3,
+            max_iter=80,
+            batch_size=min(1_024, matrix.shape[0]),
+            reassignment_ratio=0.01,
+        )
+        label_runs.append(estimator.fit_predict(matrix))
+    pairwise = [
+        float(adjusted_rand_score(label_runs[left], label_runs[right]))
+        for left in range(len(label_runs))
+        for right in range(left + 1, len(label_runs))
+    ]
+    mean_score = float(np.mean(pairwise))
+    if mean_score < 0.50:
+        interpretation = "low repeatability; assignments are sensitive to initialization"
+    elif mean_score < 0.75:
+        interpretation = "moderate repeatability; review segments before interpretation"
+    else:
+        interpretation = "high repeatability across tested initializations"
+    return {
+        "method": "adjusted_rand_index",
+        "refit_count": len(seeds),
+        "pairwise_scores": [round(score, 4) for score in pairwise],
+        "mean_score": round(mean_score, 4),
+        "minimum_score": round(float(np.min(pairwise)), 4),
+        "interpretation": interpretation,
+        "note": (
+            "Internal initialization-stability diagnostic on a deterministic sample; "
+            "not evidence of temporal stability, population validity or business usefulness."
+        ),
+    }
+
+
+def _robust_numeric_anomaly_baseline(
+    frame: pd.DataFrame,
+    numeric_columns: list[str],
+    isolation_scores: np.ndarray,
+    contamination: float,
+) -> dict[str, Any]:
+    """Compare Isolation Forest ranking with a robust numeric median/MAD baseline."""
+    score_columns = []
+    for column in numeric_columns[:20]:
+        values = pd.to_numeric(frame[column], errors="coerce").replace(
+            [np.inf, -np.inf], np.nan
+        )
+        median = float(values.median()) if values.notna().any() else 0.0
+        deviations = (values - median).abs()
+        mad = float(deviations.median()) if deviations.notna().any() else 0.0
+        scale = 1.4826 * mad
+        if not np.isfinite(scale) or scale <= 1e-12:
+            std = float(values.std(ddof=0)) if values.notna().any() else 0.0
+            scale = std if np.isfinite(std) and std > 1e-12 else 0.0
+        if scale <= 1e-12:
+            continue
+        z_scores = ((values - median).abs() / scale).replace(
+            [np.inf, -np.inf], np.nan
+        ).fillna(0.0)
+        score_columns.append(z_scores.to_numpy(dtype=float))
+    if not score_columns:
+        return {
+            "available": False,
+            "reason": (
+                "No numeric features with measurable spread were available for the "
+                "robust z-score baseline."
+            ),
+        }
+    baseline_scores = np.max(np.column_stack(score_columns), axis=1)
+    iso = np.asarray(isolation_scores, dtype=float)
+    valid = np.isfinite(iso) & np.isfinite(baseline_scores)
+    if (
+        int(valid.sum()) < 3
+        or np.unique(iso[valid]).size < 2
+        or np.unique(baseline_scores[valid]).size < 2
+    ):
+        return {
+            "available": False,
+            "reason": "There was insufficient score variation for a rank comparison.",
+        }
+    top_count = max(1, int(np.ceil(float(contamination) * int(valid.sum()))))
+    positions = np.flatnonzero(valid)
+    isolation_top = set(positions[np.argsort(iso[valid])[-top_count:]].tolist())
+    baseline_top = set(positions[np.argsort(baseline_scores[valid])[-top_count:]].tolist())
+    correlation = pd.Series(iso[valid]).corr(
+        pd.Series(baseline_scores[valid]), method="spearman"
+    )
+    return {
+        "available": True,
+        "method": "max_absolute_median_mad_robust_z_score",
+        "numeric_features_compared": len(score_columns),
+        "records_compared": int(valid.sum()),
+        "spearman_rank_correlation": (
+            round(float(correlation), 4) if pd.notna(correlation) else None
+        ),
+        "top_k_overlap_pct": round(
+            100.0 * len(isolation_top & baseline_top) / top_count, 2
+        ),
+        "top_k_count": int(top_count),
+        "note": (
+            "A univariate numeric baseline cannot detect all multivariate or categorical "
+            "anomalies. Agreement is descriptive, not ground truth or a fraud finding."
+        ),
+    }
+
+
+
+def _compare_isolation_forest_with_lof(
+    matrix: sparse.csr_matrix,
+    isolation_scores: np.ndarray,
+    contamination: float,
+) -> dict[str, Any]:
+    """Compare Isolation Forest and LOF rankings on one deterministic bounded sample."""
+    sample_indices = _sample_indices(
+        matrix.shape[0], MAX_ANOMALY_COMPARISON_SAMPLE
+    )
+    sample_matrix = matrix[sample_indices]
+    if sample_matrix.shape[0] < 5:
+        return {
+            "available": False,
+            "reason": "At least five sampled records are required for the LOF comparison.",
+        }
+    neighbors = min(35, sample_matrix.shape[0] - 1)
+    try:
+        model = LocalOutlierFactor(
+            n_neighbors=neighbors,
+            contamination=float(contamination),
+            novelty=False,
+            n_jobs=-1,
+        )
+        labels = model.fit_predict(sample_matrix)
+        lof_scores = -np.asarray(model.negative_outlier_factor_, dtype=float)
+        forest_scores = np.asarray(isolation_scores, dtype=float)[sample_indices]
+        valid = np.isfinite(lof_scores) & np.isfinite(forest_scores)
+        if int(valid.sum()) < 3:
+            return {
+                "available": False,
+                "reason": "Insufficient finite scores were produced for the LOF comparison.",
+            }
+        forest_valid = forest_scores[valid]
+        lof_valid = lof_scores[valid]
+        top_count = max(1, int(np.ceil(float(contamination) * int(valid.sum()))))
+        valid_positions = np.flatnonzero(valid)
+        forest_top = set(
+            valid_positions[np.argsort(forest_valid)[-top_count:]].tolist()
+        )
+        lof_top = set(
+            valid_positions[np.argsort(lof_valid)[-top_count:]].tolist()
+        )
+        correlation = pd.Series(forest_valid).corr(
+            pd.Series(lof_valid), method="spearman"
+        )
+        return {
+            "available": True,
+            "comparison_sample_rows": int(len(sample_indices)),
+            "valid_score_rows": int(valid.sum()),
+            "n_neighbors": int(neighbors),
+            "top_k_count": int(top_count),
+            "spearman_rank_correlation": (
+                round(float(correlation), 4) if pd.notna(correlation) else None
+            ),
+            "top_k_overlap_pct": round(
+                100.0 * len(forest_top & lof_top) / top_count, 2
+            ),
+            "lof_flagged_pct": round(100.0 * float(np.mean(labels == -1)), 2),
+            "note": (
+                "LOF and Isolation Forest are unsupervised rankings, not fraud labels. "
+                "The comparison uses a deterministic sample capped at 2,000 rows; "
+                "agreement is not ground truth."
+            ),
+        }
+    except (ValueError, MemoryError) as exc:
+        return {
+            "available": False,
+            "reason": (
+                f"LOF comparison could not be computed safely: {type(exc).__name__}."
+            ),
+        }
+
+
+
+def _compare_isolation_forest_with_elliptic_envelope(
+    frame: pd.DataFrame,
+    numeric_columns: list[str],
+    isolation_scores: np.ndarray,
+    contamination: float,
+) -> dict[str, Any]:
+    """Compare Isolation Forest with robust covariance on a bounded numeric sample."""
+    sample_indices = _sample_indices(
+        len(frame), MAX_ANOMALY_COMPARISON_SAMPLE
+    )
+    selected_columns = [
+        column
+        for column in numeric_columns
+        if column in frame.columns
+        and pd.api.types.is_numeric_dtype(frame[column].dtype)
+    ][:20]
+    if len(selected_columns) < 2:
+        return {
+            "available": False,
+            "reason": "At least two numeric features are required for robust covariance.",
+        }
+    values = frame.iloc[sample_indices][selected_columns].apply(
+        pd.to_numeric, errors="coerce"
+    ).replace([np.inf, -np.inf], np.nan)
+    usable_columns = [
+        column for column in values.columns
+        if values[column].notna().any() and values[column].nunique(dropna=True) > 1
+    ]
+    values = values[usable_columns]
+    if values.shape[1] < 2:
+        return {
+            "available": False,
+            "reason": "Fewer than two numeric features had usable variation.",
+        }
+    if values.shape[0] < max(25, values.shape[1] + 2):
+        return {
+            "available": False,
+            "reason": "The bounded sample is too small for robust covariance estimation.",
+        }
+    try:
+        dense = SimpleImputer(strategy="median").fit_transform(values)
+        dense = StandardScaler().fit_transform(dense)
+        model = EllipticEnvelope(
+            contamination=float(contamination),
+            random_state=RANDOM_STATE,
+            support_fraction=None,
+        )
+        labels = model.fit_predict(dense)
+        covariance_scores = -np.asarray(model.decision_function(dense), dtype=float)
+        forest_scores = np.asarray(isolation_scores, dtype=float)[sample_indices]
+        valid = np.isfinite(covariance_scores) & np.isfinite(forest_scores)
+        if int(valid.sum()) < 3:
+            return {
+                "available": False,
+                "reason": "Insufficient finite scores were produced for the covariance comparison.",
+            }
+        forest_valid = forest_scores[valid]
+        covariance_valid = covariance_scores[valid]
+        top_count = max(1, int(np.ceil(float(contamination) * int(valid.sum()))))
+        positions = np.flatnonzero(valid)
+        forest_top = set(positions[np.argsort(forest_valid)[-top_count:]].tolist())
+        covariance_top = set(
+            positions[np.argsort(covariance_valid)[-top_count:]].tolist()
+        )
+        correlation = pd.Series(forest_valid).corr(
+            pd.Series(covariance_valid), method="spearman"
+        )
+        return {
+            "available": True,
+            "method": "elliptic_envelope_robust_covariance",
+            "comparison_sample_rows": int(len(sample_indices)),
+            "valid_score_rows": int(valid.sum()),
+            "numeric_features_compared": int(values.shape[1]),
+            "top_k_count": int(top_count),
+            "spearman_rank_correlation": (
+                round(float(correlation), 4) if pd.notna(correlation) else None
+            ),
+            "top_k_overlap_pct": round(
+                100.0 * len(forest_top & covariance_top) / top_count, 2
+            ),
+            "covariance_flagged_pct": round(
+                100.0 * float(np.mean(labels == -1)), 2
+            ),
+            "note": (
+                "Elliptic Envelope assumes an approximately elliptical numeric feature "
+                "distribution and may be unsuitable for multimodal or high-dimensional data. "
+                "Its scores are not outcome labels or verified anomalies."
+            ),
+        }
+    except (ValueError, MemoryError, FloatingPointError, np.linalg.LinAlgError) as exc:
+        return {
+            "available": False,
+            "reason": (
+                "Robust covariance comparison could not be computed safely: "
+                f"{type(exc).__name__}."
+            ),
+        }
+
+
+
 def _safe_excel_value(value: Any) -> Any:
     if value is None:
         return None
@@ -504,6 +796,7 @@ def run_unsupervised_analysis(
         final_silhouette = _silhouette(evaluation_matrix, sample_labels)
         if final_silhouette is None and chosen_k in silhouette_by_k:
             final_silhouette = silhouette_by_k[chosen_k]
+        stability = _cluster_stability(evaluation_matrix, chosen_k)
 
         cluster_column = "bp_cluster_id"
         suffix = 2
@@ -546,6 +839,7 @@ def run_unsupervised_analysis(
                 "silhouette_score": (
                     round(final_silhouette, 4) if final_silhouette is not None else None
                 ),
+                "cluster_stability": stability,
                 "cluster_column": cluster_column,
                 "cluster_sizes": {
                     str(int(key)): int(value) for key, value in counts.items()
@@ -564,6 +858,15 @@ def run_unsupervised_analysis(
         labels = model.fit_predict(matrix)
         _notify(progress_callback, 70)
         anomaly_scores = -np.asarray(model.decision_function(matrix), dtype=float)
+        baseline_comparison = _robust_numeric_anomaly_baseline(
+            frame, numeric_columns, anomaly_scores, float(contamination)
+        )
+        lof_comparison = _compare_isolation_forest_with_lof(
+            matrix, anomaly_scores, float(contamination)
+        )
+        elliptic_envelope_comparison = _compare_isolation_forest_with_elliptic_envelope(
+            frame, numeric_columns, anomaly_scores, float(contamination)
+        )
         anomaly_percentile = (
             pd.Series(anomaly_scores).rank(method="average", pct=True).to_numpy() * 100.0
         )
@@ -600,6 +903,9 @@ def run_unsupervised_analysis(
                 "normal_count": int(len(frame) - anomaly_count),
                 "anomaly_score_median": round(float(np.median(anomaly_scores)), 6),
                 "anomaly_score_p95": round(float(np.quantile(anomaly_scores, 0.95)), 6),
+                "baseline_comparison": baseline_comparison,
+                "lof_comparison": lof_comparison,
+                "elliptic_envelope_comparison": elliptic_envelope_comparison,
                 "anomaly_flag_column": anomaly_column,
                 "anomaly_score_column": score_column,
                 "anomaly_percentile_column": percentile_column,

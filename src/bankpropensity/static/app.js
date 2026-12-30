@@ -79,12 +79,12 @@
   function validateFileSelection(input, file, errorBox) {
     if (errorBox) errorBox.textContent = "";
     if (!file) return true;
-    const allowedAttr = input.getAttribute("accept") || ".csv,.xlsx";
+    const allowedAttr = input.getAttribute("accept") || ".csv,.tsv,.xlsx,.json,.jsonl,.ndjson,.parquet";
     const allowed = allowedAttr.split(",").map(function (s) { return s.trim().toLowerCase(); });
     const dotIdx = file.name.lastIndexOf(".");
     const ext = dotIdx >= 0 ? file.name.slice(dotIdx).toLowerCase() : "";
     if (!allowed.includes(ext)) {
-      if (errorBox) errorBox.textContent = "Unsupported file type. Choose a .csv or .xlsx file.";
+      if (errorBox) errorBox.textContent = "Unsupported file type. Choose one of the supported tabular formats listed above.";
       return false;
     }
     const maxMb = Number(input.dataset.maxMb || "20");

@@ -1,4 +1,5 @@
-"""Guard the temporary Pillow advisory exception against new application exposure."""
+"""Guard the remaining Pillow advisory exposure boundaries."""
+
 
 from __future__ import annotations
 
@@ -12,7 +13,9 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SOURCE_ROOT = ROOT / "src" / "bankpropensity"
 INGESTION_MODULE = SOURCE_ROOT / "data" / "io.py"
-EXPECTED_UPLOAD_EXTENSIONS = {".csv", ".xlsx"}
+EXPECTED_UPLOAD_EXTENSIONS = {
+    ".csv", ".tsv", ".xlsx", ".json", ".jsonl", ".ndjson", ".parquet"
+}
 
 
 def _allowed_upload_extensions(source: str) -> set[str]:
@@ -287,9 +290,9 @@ def main() -> int:
 
     if extensions != EXPECTED_UPLOAD_EXTENSIONS:
         print(
-            "Dependency exception guard failed: supported upload extensions changed "
+            "Dependency exception guard failed: supported structured tabular formats changed "
             f"from {sorted(EXPECTED_UPLOAD_EXTENSIONS)} to {sorted(extensions)}. "
-            "Reassess the Pillow exception before adding image formats.",
+            "Reassess this allowlist before adding image or other binary media formats.",
             file=sys.stderr,
         )
         return 1
@@ -312,8 +315,8 @@ def main() -> int:
         return 1
 
     print(
-        "Pillow advisory exception remains constrained: CSV/XLSX-only ingestion; "
-        "no Pillow ImageMath reference in application source."
+        "Temporary Pillow advisory mitigation verified: only structured tabular uploads; "
+        "no direct/dynamic Pillow or ImageMath source reference."
     )
     return 0
 

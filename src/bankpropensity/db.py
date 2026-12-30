@@ -675,6 +675,138 @@ def validate_postgres_runtime_role(db: Database, *, worker: bool) -> None:
             )
 
 
+def validate_postgres_monitor_role(db: Database) -> None:
+    """Fail closed unless a scheduled drift-monitor process uses its narrow DB identity."""
+    if db.backend != "postgres":
+        raise RuntimeError("Production drift monitoring requires PostgreSQL.")
+
+    try:
+        with db.transaction() as session:
+            role = session.fetchone(
+                "SELECT current_user AS role_name, r.rolsuper, r.rolbypassrls, "
+                "r.rolcanlogin, r.rolinherit, "
+                "pg_has_role(current_user, 'bankpropensity_monitor_runtime', 'MEMBER') "
+                "AS monitor_member, "
+                "pg_has_role(current_user, 'bankpropensity_runtime', 'MEMBER') AS runtime_member, "
+                "pg_has_role(current_user, 'bankpropensity_web_runtime', 'MEMBER') AS web_member, "
+                "pg_has_role(current_user, 'bankpropensity_worker_runtime', 'MEMBER') "
+                "AS worker_member, "
+                "pg_has_role(current_user, 'bankpropensity_definer', 'MEMBER') AS definer_member, "
+                "has_schema_privilege(current_user, 'public', 'CREATE') AS can_create_public, "
+                "has_table_privilege(current_user, 'datasets', 'SELECT') AS can_read_datasets, "
+                "has_table_privilege(current_user, 'model_runs', 'SELECT') AS can_read_models, "
+                "has_table_privilege(current_user, 'model_registry_versions', 'SELECT') "
+                "AS can_read_registry, "
+                "has_table_privilege(current_user, 'model_drift_monitor_runs', 'SELECT') "
+                "AS can_read_monitor_runs, "
+                "has_table_privilege(current_user, 'model_drift_monitor_runs', 'INSERT') "
+                "AS can_insert_monitor_runs, "
+                "has_table_privilege(current_user, 'model_drift_monitor_runs', 'UPDATE') "
+                "AS can_update_monitor_runs, "
+                "has_table_privilege(current_user, 'model_drift_alert_outbox', 'SELECT') "
+                "AS can_read_alert_outbox, "
+                "has_table_privilege(current_user, 'model_drift_alert_outbox', 'INSERT') "
+                "AS can_insert_alert_outbox, "
+                "has_table_privilege(current_user, 'model_drift_alert_outbox', 'UPDATE') "
+                "AS can_update_alert_outbox, "
+                "has_table_privilege(current_user, 'audit_events', 'INSERT') AS can_insert_audit, "
+                "has_sequence_privilege(current_user, 'public.audit_events_id_seq', 'USAGE') "
+                "AS can_use_audit_sequence, "
+                "has_table_privilege(current_user, 'audit_events', 'SELECT') AS can_read_audit, "
+                "has_table_privilege(current_user, 'organizations', 'SELECT') "
+                "AS can_read_organizations, "
+                "has_table_privilege(current_user, 'memberships', 'SELECT') "
+                "AS can_read_memberships, "
+                "has_table_privilege(current_user, 'users', 'SELECT') AS can_read_users, "
+                "has_table_privilege(current_user, 'jobs', 'SELECT') AS can_read_jobs, "
+                "has_table_privilege(current_user, 'job_outbox', 'SELECT') AS can_read_job_outbox, "
+                "has_table_privilege(current_user, 'idempotency_keys', 'SELECT') "
+                "AS can_read_idempotency, "
+                "has_function_privilege(current_user, 'lookup_user_for_login(citext)', 'EXECUTE') "
+                "AS can_lookup_login, "
+                "has_function_privilege(current_user, 'claim_next_queued_job(text)', 'EXECUTE') "
+                "AS can_claim, "
+                "EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
+                "WHERE n.nspname='public' AND c.relname IN ('organizations','users','memberships',"
+                "'datasets','model_runs','jobs','job_outbox','idempotency_keys','audit_events',"
+                "'model_registry_versions','model_drift_monitor_runs','model_drift_alert_outbox') "
+                "AND c.relowner=r.oid) AS owns_tenant_tables "
+                "FROM pg_roles r WHERE r.rolname = current_user"
+            )
+            rls = session.fetchone(
+                "SELECT COUNT(*) AS total, "
+                "COUNT(*) FILTER (WHERE c.relrowsecurity AND c.relforcerowsecurity) AS protected "
+                "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+                "WHERE n.nspname = 'public' AND c.relkind IN ('r','p') "
+                "AND c.relname IN ('datasets','model_runs','model_registry_versions',"
+                "'model_drift_monitor_runs','model_drift_alert_outbox','audit_events')"
+            )
+    except Exception as exc:
+        raise RuntimeError(
+            "Could not validate the production PostgreSQL monitor role. "
+            "Apply migration 0017 and configure a dedicated monitor login."
+        ) from exc
+
+    if not role:
+        raise RuntimeError("The production PostgreSQL monitor login was not found.")
+    if bool(role["rolsuper"]) or bool(role["rolbypassrls"]):
+        raise RuntimeError("The production monitor login must be NOSUPERUSER and NOBYPASSRLS.")
+    if not bool(role["rolcanlogin"]) or not bool(role["rolinherit"]):
+        raise RuntimeError("The production monitor login must have LOGIN and INHERIT enabled.")
+    if (
+        not bool(role["monitor_member"])
+        or bool(role["runtime_member"])
+        or bool(role["web_member"])
+        or bool(role["worker_member"])
+        or bool(role["definer_member"])
+    ):
+        raise RuntimeError(
+            "The monitor login must inherit only bankpropensity_monitor_runtime; "
+            "web, worker, shared-runtime and definer memberships are forbidden."
+        )
+    if bool(role["can_create_public"]) or bool(role["owns_tenant_tables"]):
+        raise RuntimeError("The monitor login must not create in public or own tenant tables.")
+
+    required = (
+        "can_read_datasets",
+        "can_read_models",
+        "can_read_registry",
+        "can_read_monitor_runs",
+        "can_insert_monitor_runs",
+        "can_update_monitor_runs",
+        "can_read_alert_outbox",
+        "can_insert_alert_outbox",
+        "can_update_alert_outbox",
+        "can_insert_audit",
+        "can_use_audit_sequence",
+    )
+    if any(not bool(role[key]) for key in required):
+        raise RuntimeError(
+            "The monitor role lacks required dataset/model/registry read or "
+            "monitor-report/audit insert and sequence privileges."
+        )
+    forbidden = (
+        "can_read_audit",
+        "can_read_organizations",
+        "can_read_memberships",
+        "can_read_users",
+        "can_read_jobs",
+        "can_read_job_outbox",
+        "can_read_idempotency",
+        "can_lookup_login",
+        "can_claim",
+    )
+    if any(bool(role[key]) for key in forbidden):
+        raise RuntimeError(
+            "The monitor role has privileges outside its scheduled drift-monitor scope."
+        )
+    if not rls or int(rls["total"] or 0) != 6 or int(rls["protected"] or 0) != 6:
+        raise RuntimeError(
+            "Production monitoring requires ENABLE and FORCE ROW LEVEL SECURITY "
+            "on datasets, models, registry, monitor reports and audit events."
+        )
+
+
 def json_dumps(payload: Any) -> str:
     return json.dumps(payload, ensure_ascii=False, default=str)
 

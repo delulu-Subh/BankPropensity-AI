@@ -7,7 +7,7 @@
 <div class="page-heading compact">
   <p class="eyebrow">CUSTOMER-LEVEL SCORING / 05</p>
   <h1>Batch score customers</h1>
-  <p>Upload a CSV or Excel file to queue a durable background scoring job. You can track progress and download the sanitized CSV once complete.</p>
+  <p>Upload a CSV, TSV, XLSX, JSON, JSONL/NDJSON, or Parquet file to queue a durable background scoring job. You can track progress and download the sanitized CSV once complete.</p>
 </div>
 <section class="upload-panel narrow">
   <div class="panel-heading"><div><p class="eyebrow">ACTIVE MODEL</p><h2>{{ bundle.champion_name }}</h2><p class="panel-subtitle">Target: {{ bundle.target_column }} · Task: {{ bundle.get('task_type', 'binary_classification')|replace('_', ' ')|title }}{% if bundle.get('task_type', 'binary_classification') == 'binary_classification' %} · Positive class: {{ bundle.positive_label }}{% endif %}</p></div></div>
@@ -17,11 +17,11 @@
     <label class="dropzone compact-dropzone" for="batch-file">
       <span class="upload-symbol" aria-hidden="true">↑</span>
       <b>Drag &amp; drop or choose batch file</b>
-      <small>CSV or XLSX · Maximum {{ max_upload_mb }} MB</small>
+      <small>CSV · TSV · XLSX · JSON/JSONL · Parquet* · Maximum {{ max_upload_mb }} MB · *Parquet requires optional PyArrow support</small>
       <span class="button secondary" aria-hidden="true">Browse files</span>
       <span class="file-name" data-file-name aria-live="polite">No file selected</span>
     </label>
-    <input id="batch-file" class="visually-hidden" type="file" name="file" accept=".csv,.xlsx" data-max-mb="{{ max_upload_mb }}" required>
+    <input id="batch-file" class="visually-hidden" type="file" name="file" accept=".csv,.tsv,.xlsx,.json,.jsonl,.ndjson,.parquet" data-max-mb="{{ max_upload_mb }}" required>
     <div class="client-error" data-file-error role="alert" aria-live="assertive"></div>
     <button class="button primary full-button" type="submit">Queue batch scoring job →</button>
   </form>

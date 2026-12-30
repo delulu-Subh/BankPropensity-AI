@@ -65,6 +65,53 @@ def test_runtime_role_passwords_must_not_be_reused():
         )
 
 
+def test_optional_monitor_role_uses_a_distinct_least_privilege_group():
+    monitor_password = "monitor-db-password-with-strong-entropy-0003"
+    web, worker, monitor = _load_roles(
+        {
+            "BANKPROPENSITY_WEB_DB_PASSWORD": WEB_PASSWORD,
+            "BANKPROPENSITY_WORKER_DB_PASSWORD": WORKER_PASSWORD,
+            "BANKPROPENSITY_MONITOR_DB_PASSWORD": monitor_password,
+        },
+        include_monitor=True,
+    )
+
+    assert monitor.login_name == "bankpropensity_monitor_login"
+    assert monitor.group_name == "bankpropensity_monitor_runtime"
+    assert monitor.password == monitor_password
+    assert len({web.password, worker.password, monitor.password}) == 3
+
+
+def test_monitor_role_is_optional_for_existing_web_worker_provisioning():
+    roles = _load_roles(
+        {
+            "BANKPROPENSITY_WEB_DB_PASSWORD": WEB_PASSWORD,
+            "BANKPROPENSITY_WORKER_DB_PASSWORD": WORKER_PASSWORD,
+        }
+    )
+    assert len(roles) == 2
+
+
+def test_monitor_role_requires_a_distinct_strong_password():
+    with pytest.raises(ValueError, match="MONITOR_DB_PASSWORD"):
+        _load_roles(
+            {
+                "BANKPROPENSITY_WEB_DB_PASSWORD": WEB_PASSWORD,
+                "BANKPROPENSITY_WORKER_DB_PASSWORD": WORKER_PASSWORD,
+            },
+            include_monitor=True,
+        )
+    with pytest.raises(ValueError, match="must be different"):
+        _load_roles(
+            {
+                "BANKPROPENSITY_WEB_DB_PASSWORD": WEB_PASSWORD,
+                "BANKPROPENSITY_WORKER_DB_PASSWORD": WORKER_PASSWORD,
+                "BANKPROPENSITY_MONITOR_DB_PASSWORD": WEB_PASSWORD,
+            },
+            include_monitor=True,
+        )
+
+
 def test_managed_postgres_accepts_createrole_without_superuser():
     assert _migration_privilege_sufficient(
         is_superuser=False,

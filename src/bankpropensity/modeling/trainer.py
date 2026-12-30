@@ -24,11 +24,13 @@ from bankpropensity.data.column_detection import (
     is_sensitive_column_name,
 )
 from bankpropensity.data.validation import validate_binary_target
+from bankpropensity.modeling.governance import attach_reproducibility_metadata
 from bankpropensity.modeling.metrics import (
     classification_metrics,
     select_cost_threshold,
     select_f1_threshold,
 )
+from bankpropensity.modeling.monitoring import build_feature_drift_reference
 from bankpropensity.modeling.preprocessing import (
     align_scoring_features,
     build_preprocessor,
@@ -290,7 +292,7 @@ def train_models(
     if task_type in {"multiclass_classification", "regression"}:
         from bankpropensity.modeling.multitask import train_multitask_models
 
-        return train_multitask_models(
+        bundle = train_multitask_models(
             frame,
             target_column,
             task_type=task_type,
@@ -304,6 +306,17 @@ def train_models(
             split_strategy=split_strategy,
             time_column=time_column,
             group_column=group_column,
+        )
+        return attach_reproducibility_metadata(
+            bundle, frame,
+            {
+                "task_type": task_type, "target_column": target_column,
+                "test_size": test_size, "random_state": random_state,
+                "rf_estimators": rf_estimators, "max_fit_rows": max_fit_rows,
+                "exclude_columns": exclude_columns or [],
+                "include_columns": include_columns, "split_strategy": split_strategy,
+                "time_column": time_column, "group_column": group_column,
+            },
         )
     if task_type != "binary_classification":
         raise ValueError("Choose binary classification, multiclass classification, or regression.")
@@ -558,8 +571,22 @@ def train_models(
     max_dense_bytes = int(os.environ.get("BANKPROPENSITY_MAX_DENSE_BYTES", str(256 * 1024 * 1024)))
     if max_dense_bytes <= 0:
         raise RuntimeError("BANKPROPENSITY_MAX_DENSE_BYTES must be a positive integer.")
+    fit_labels = y_fit.to_numpy(dtype=int)
+    fit_classes, fit_class_counts = np.unique(fit_labels, return_counts=True)
+    fit_minority_index = int(np.argmin(fit_class_counts))
+    fit_minority_label = int(fit_classes[fit_minority_index])
+    fit_minority_count = int(fit_class_counts[fit_minority_index])
+    fit_majority_count = int(np.max(fit_class_counts))
+    fit_minority_share = float(fit_minority_count / max(1, int(fit_class_counts.sum())))
+    oversampling_enabled = fit_minority_share < 0.40 and len(fit_classes) == 2
+    oversampling_extra_rows = (
+        fit_majority_count - fit_minority_count if oversampling_enabled else 0
+    )
     single_matrix_bytes = int(len(X) * len(feature_names) * np.dtype(np.float64).itemsize)
-    estimated_peak_bytes = single_matrix_bytes * 4
+    oversampling_bytes = int(
+        oversampling_extra_rows * len(feature_names) * np.dtype(np.float64).itemsize
+    )
+    estimated_peak_bytes = single_matrix_bytes * 4 + oversampling_bytes
     if estimated_peak_bytes > max_dense_bytes:
         raise ValueError(
             "This dataset is estimated to require approximately "
@@ -586,6 +613,12 @@ def train_models(
             solver="lbfgs",
             random_state=random_state,
         ),
+        "Logistic Regression (balanced)": LogisticRegression(
+            max_iter=300,
+            solver="lbfgs",
+            class_weight="balanced",
+            random_state=random_state,
+        ),
         "Random Forest": RandomForestClassifier(
             n_estimators=effective_rf_estimators,
             max_depth=14,
@@ -599,11 +632,81 @@ def train_models(
     validation_results: dict[str, dict[str, Any]] = {}
     thresholds: dict[str, float] = {}
     test_results: dict[str, dict[str, Any]] = {}
-    y_train_np = y_fit.to_numpy(dtype=int)
+    y_train_np = fit_labels
     y_val_np = y_val.to_numpy(dtype=int)
     y_test_np = y_test.to_numpy(dtype=int)
+    oversampled_X_train_t: np.ndarray | None = None
+    oversampled_y_train: np.ndarray | None = None
+    imbalance_handling: dict[str, Any] = {
+        "method": "none",
+        "applied": False,
+        "minority_share_before": round(fit_minority_share, 6),
+        "training_fit_class_counts_before": {
+            str(positive_label).strip(): int(np.sum(y_train_np == 1)),
+            str(negative_label): int(np.sum(y_train_np == 0)),
+        },
+        "training_fit_class_counts_after": {
+            str(positive_label).strip(): int(np.sum(y_train_np == 1)),
+            str(negative_label): int(np.sum(y_train_np == 0)),
+        },
+        "training_fit_rows_before": int(len(y_train_np)),
+        "training_fit_rows_after": int(len(y_train_np)),
+        "validation_test_resampled": False,
+        "scope": "training_fit_partition_only",
+        "activation_minority_share": 0.40,
+    }
+    if oversampling_enabled:
+        rng = np.random.default_rng(random_state)
+        minority_indices = np.flatnonzero(y_train_np == fit_minority_label)
+        additional_indices = rng.choice(
+            minority_indices,
+            size=oversampling_extra_rows,
+            replace=True,
+        )
+        oversampled_X_train_t = np.vstack(
+            [X_train_t, X_train_t[additional_indices]]
+        )
+        oversampled_y_train = np.concatenate(
+            [y_train_np, y_train_np[additional_indices]]
+        )
+        permutation = rng.permutation(len(oversampled_y_train))
+        oversampled_X_train_t = oversampled_X_train_t[permutation]
+        oversampled_y_train = oversampled_y_train[permutation]
+        imbalance_handling = {
+            "method": "random_oversampling_with_replacement",
+            "applied": True,
+            "candidate_name": "Logistic Regression (random oversampled)",
+            "minority_class": (
+                str(positive_label).strip()
+                if fit_minority_label == 1
+                else str(negative_label)
+            ),
+            "minority_share_before": round(fit_minority_share, 6),
+            "training_fit_class_counts_before": {
+                str(positive_label).strip(): int(np.sum(y_train_np == 1)),
+                str(negative_label): int(np.sum(y_train_np == 0)),
+            },
+            "training_fit_class_counts_after": {
+                str(positive_label).strip(): int(np.sum(oversampled_y_train == 1)),
+                str(negative_label): int(np.sum(oversampled_y_train == 0)),
+            },
+            "training_fit_rows_before": int(len(y_train_np)),
+            "training_fit_rows_after": int(len(oversampled_y_train)),
+            "validation_test_resampled": False,
+            "scope": "training_fit_partition_only",
+            "activation_minority_share": 0.40,
+            "note": (
+                "Only the bounded training-fit partition is oversampled. Validation and test "
+                "rows remain at their original distributions; probability calibration can "
+                "change under resampling and must be reviewed."
+            ),
+        }
+        estimators["Logistic Regression (random oversampled)"] = LogisticRegression(
+            max_iter=300,
+            solver="lbfgs",
+            random_state=random_state,
+        )
 
-    step_progress = [50, 70, 90]
     _report(28)
     for idx, (name, estimator) in enumerate(estimators.items()):
         if name == "Logistic Regression (from scratch)":
@@ -614,6 +717,10 @@ def train_models(
                     28 + int(17 * epoch / max(1, total))
                 ),
             )
+        elif name == "Logistic Regression (random oversampled)":
+            if oversampled_X_train_t is None or oversampled_y_train is None:
+                raise RuntimeError("The oversampling candidate was not prepared safely.")
+            estimator.fit(oversampled_X_train_t, oversampled_y_train)
         else:
             estimator.fit(X_train_t, y_train_np)
         val_probabilities = estimator.predict_proba(X_val_t)[:, 1]
@@ -630,7 +737,7 @@ def train_models(
         validation_results[name] = classification_metrics(y_val_np, val_probabilities, threshold)
         test_probabilities = estimator.predict_proba(X_test_t)[:, 1]
         test_results[name] = classification_metrics(y_test_np, test_probabilities, threshold)
-        _report(step_progress[idx])
+        _report(28 + int(62 * (idx + 1) / max(1, len(estimators))))
 
     def validation_rank(name: str) -> tuple[float, float]:
         metrics = validation_results[name]
@@ -782,7 +889,8 @@ def train_models(
             "may remain unless records are independently and identically distributed."
         )
 
-    return {
+    bundle = {
+        "task_type": "binary_classification",
         "created_at": datetime.now(timezone.utc).isoformat(),
         "preprocessor": preprocessor,
         "estimators": estimators,
@@ -820,6 +928,7 @@ def train_models(
         "target_rows_used": target_rows_used,
         "target_rows_dropped": target_rows_dropped,
         "reference_values": reference_values(X_train, date_columns=date_columns),
+        "drift_reference": build_feature_drift_reference(X_train),
         "training_sample": {
             "sampled": sampled_training,
             "fit_rows": int(len(X_fit)),
@@ -859,7 +968,24 @@ def train_models(
         "champion_validation_metrics": validation_results[champion_name],
         "champion_test_metrics": test_results[champion_name],
         "importance_by_model": importance_by_model,
+        "imbalance_handling": imbalance_handling,
     }
+    return attach_reproducibility_metadata(
+        bundle, frame,
+        {
+            "task_type": "binary_classification", "target_column": target_column,
+            "positive_label": str(positive_label), "test_size": test_size,
+            "random_state": random_state, "scratch_epochs": scratch_epochs,
+            "scratch_learning_rate": scratch_learning_rate, "scratch_l2": scratch_l2,
+            "rf_estimators": rf_estimators, "max_fit_rows": max_fit_rows,
+            "exclude_columns": exclude_columns or [], "include_columns": include_columns,
+            "split_strategy": split_strategy, "time_column": time_column,
+            "group_column": group_column, "threshold_objective": threshold_objective,
+            "false_positive_cost": false_positive_cost,
+            "false_negative_cost": false_negative_cost, "subgroup_column": subgroup_column,
+            "imbalance_handling": imbalance_handling,
+        },
+    )
 
 
 def score_frame(

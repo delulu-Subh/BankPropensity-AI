@@ -247,3 +247,79 @@ def test_forecast_route_rejects_non_numeric_targets_and_invalid_horizons(tmp_pat
         },
     )
     assert invalid_horizon.status_code == 400
+
+
+
+def test_forecast_preflight_rejects_long_gaps_without_creating_jobs(tmp_path):
+    from bankpropensity.auth import create_organization, provision_user
+
+    app = _make_app(tmp_path)
+    db = app.extensions["db"]
+    organization = create_organization(
+        db,
+        name="Forecast Gap Validation",
+        slug="forecast-gap-validation",
+    )
+    provision_user(
+        db,
+        organization_id=organization["id"],
+        email="gap-validation@forecast.test",
+        password="ForecastGapValidate!123",
+        display_name="Forecast Gap Analyst",
+        role="analyst",
+    )
+    client = app.test_client()
+    _login(client, "gap-validation@forecast.test", "ForecastGapValidate!123")
+
+    frame = pd.DataFrame(_forecast_frame(90))
+    frame.loc[30:44, "sales"] = np.nan
+    upload = client.post(
+        "/datasets/upload",
+        data={
+            "file": (
+                BytesIO(frame.to_csv(index=False).encode()),
+                "gapped_daily_sales.csv",
+            )
+        },
+        content_type="multipart/form-data",
+    )
+    assert upload.status_code == 302
+    dataset_id = upload.headers["Location"].rstrip("/").split("/")[-1]
+
+    # Upload-triggered analysis must not enqueue a forecast that the worker
+    # will inevitably reject because of a long interior gap.
+    with db.transaction(org_id=organization["id"]) as session:
+        automatic_forecasts = int(
+            session.scalar(
+                "SELECT COUNT(*) FROM jobs WHERE organization_id = ? "
+                "AND kind = 'time_series_forecast'",
+                (organization["id"],),
+            )
+            or 0
+        )
+    assert automatic_forecasts == 0
+
+    # The manual route must return a validation response synchronously rather
+    # than creating a doomed background job.
+    response = client.post(
+        f"/datasets/{dataset_id}/forecast",
+        data={
+            "date_column": "event_date",
+            "target_column": "sales",
+            "frequency": "D",
+            "aggregation": "sum",
+            "horizon": "7",
+        },
+    )
+    assert response.status_code == 400
+
+    with db.transaction(org_id=organization["id"]) as session:
+        total_forecasts = int(
+            session.scalar(
+                "SELECT COUNT(*) FROM jobs WHERE organization_id = ? "
+                "AND kind = 'time_series_forecast'",
+                (organization["id"],),
+            )
+            or 0
+        )
+    assert total_forecasts == 0

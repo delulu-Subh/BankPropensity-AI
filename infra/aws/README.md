@@ -24,7 +24,7 @@ The backup scripts use the standard boto3 credential chain. For a local operator
 
 Preferred: use Render's AWS OIDC integration. In AWS IAM, add an OIDC provider with URL `oidc.render.com/<WORKSPACE_ID>` and audience `sts.amazonaws.com`. Create separate application roles for web and worker with trust policies restricted to each exact subject: `workspace:<WORKSPACE_ID>:environment:<ENVIRONMENT_ID>:service:<SERVICE_ID>`. For services outside an environment, Render uses `default` as the environment ID. Use `render-oidc-trust-policy.json` as the trust-policy template and create one role per service ID. Attach `production-app-role-policy.json` to both roles. Set the matching role ARN as `AWS_ROLE_ARN` on each Render service. Render automatically sets and rotates `AWS_WEB_IDENTITY_TOKEN_FILE`; do not set that path yourself. Remove static AWS key variables if switching to OIDC so the SDK selects web identity. OIDC requires a Render Pro workspace or higher. Do not use a wildcard subject.
 
-Fallback for a Hobby workspace: create a dedicated IAM user with only the application policy above, create an access key, and enter the access key ID and secret only in Render's Environment UI for the production web and worker. Rotate it regularly. Never put it in YAML, source control, issue comments or chat. Use separate operator credentials for backup/restore.
+Fallback for the currently connected Free/Hobby workspace: create separately scoped IAM principals for web and worker, each with only the application policy above, and enter each access key ID/secret only in the matching service's Render Environment UI as `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. The production Blueprint declares these as required dashboard-supplied fields; no credential value is committed. Rotate keys and do not share the worker/web keys with the monitor or backup operator. The monitor Cron requires a separate read-only principal with only `production-monitor-readonly-policy.json`; set its own access-key pair on that Cron service.
 
 ## Required Render application environment
 
@@ -37,7 +37,7 @@ For both web and worker:
 - `BANKPROPENSITY_S3_KMS_KEY_ID=<artifact KMS key ARN>`
 - `AWS_REGION=ap-southeast-1`
 
-For the key-based fallback only, also set `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` as Render secrets. For OIDC, set the service-specific `AWS_ROLE_ARN` and do not configure long-lived keys.
+The current production Blueprint represents the key-based fallback: `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` are required dashboard-supplied secrets on web, worker and monitor. Use a unique principal/key pair per service; attach the application policy to web/worker and the read-only monitor policy to Cron. If the workspace is upgraded to Pro and OIDC is configured, replace the corresponding key pair with that service's `AWS_ROLE_ARN` and remove both static key variables so boto3 selects web identity.
 
 ## Operator backup environment
 
@@ -56,3 +56,10 @@ Restore into a separate, empty PostgreSQL target and a new artifact path using `
 ## Explicitly unconfigured
 
 No AWS bucket, KMS key, IAM user/role, OIDC trust relationship, or backup object was created by this repository change. All values in the policy files are placeholders. Apply the policies in the AWS account and verify them with AWS IAM Access Analyzer / policy simulation before use.
+
+
+## Dedicated scheduled-monitor IAM role
+
+Do not attach the web/worker application policy to the scheduled monitor. The monitor only reads model and dataset artifacts; its database role owns the report/outbox writes. On the current Free/Hobby workspace, create a separate IAM principal for each tenant monitor Cron service and store its access key ID/secret as `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` on that Cron service. Attach only `production-monitor-readonly-policy.json` to the principal. For a future Render Pro/OIDC deployment, use a service-specific IAM role restricted to the exact service subject and set its ARN as `AWS_ROLE_ARN` instead of static keys. The policy grants only `s3:ListBucket` scoped to the application prefix, `s3:GetObject` under that prefix, and `kms:Decrypt` on the artifact KMS key. It cannot upload, overwrite, delete, change bucket policy or access the backup bucket.
+
+Use the same customer-managed KMS key for server-side encrypted artifact reads. The monitor role must not receive backup-bucket access, backup-operator permissions, `s3:PutObject`, `s3:DeleteObject`, or KMS key administration privileges.

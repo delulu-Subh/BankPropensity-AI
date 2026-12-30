@@ -1,0 +1,36 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ListOnlyApplicationArtifactPrefix",
+      "Effect": "Allow",
+      "Action": "s3:ListBucket",
+      "Resource": "arn:aws:s3:::REPLACE_WITH_ARTIFACT_BUCKET",
+      "Condition": {
+        "StringLike": {
+          "s3:prefix": [
+            "bankpropensity-production",
+            "bankpropensity-production/*"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "ReadOnlyApplicationArtifacts",
+      "Effect": "Allow",
+      "Action": "s3:GetObject",
+      "Resource": "arn:aws:s3:::REPLACE_WITH_ARTIFACT_BUCKET/bankpropensity-production/*"
+    },
+    {
+      "Sid": "DecryptOnlyArtifactKmsKeyThroughS3",
+      "Effect": "Allow",
+      "Action": "kms:Decrypt",
+      "Resource": "arn:aws:kms:ap-southeast-1:REPLACE_WITH_ACCOUNT_ID:key/REPLACE_WITH_ARTIFACT_KEY_ID",
+      "Condition": {
+        "StringEquals": {
+          "kms:ViaService": "s3.ap-southeast-1.amazonaws.com"
+        }
+      }
+    }
+  ]
+}

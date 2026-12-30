@@ -19,6 +19,7 @@ from bankpropensity.db import Database, json_dumps, json_loads, utcnow_iso
 from bankpropensity.metrics_obs import metrics
 from bankpropensity.modeling.exports import csv_bytes, metrics_xlsx_bytes
 from bankpropensity.modeling.forecasting import run_time_series_forecast
+from bankpropensity.modeling.governance import build_model_card
 from bankpropensity.modeling.trainer import score_frame, train_models
 from bankpropensity.modeling.unsupervised import run_unsupervised_analysis
 from bankpropensity.reporting import build_decision_report
@@ -572,6 +573,17 @@ def _execute_job_inner(
                 ),
             )
             run_id = new_id()
+            bundle["lineage"] = {
+                "model_run_id": run_id, "source_dataset_id": dataset_id,
+                "training_job_id": job_id, "parent_model_run_id": None,
+                "dataset_fingerprint_sha256": (
+                    bundle.get("dataset_fingerprint") or {}
+                ).get("sha256"),
+            }
+            bundle["model_card"] = build_model_card(
+                bundle, {"model_run_id": run_id, "dataset_id": dataset_id,
+                         "filename": str(ds["filename"])}
+            )
             metadata = {
                 "created_at": bundle["created_at"],
                 "dataset_id": dataset_id,
@@ -588,6 +600,10 @@ def _execute_job_inner(
                 "target_rows_dropped": bundle.get("target_rows_dropped", 0),
                 "training_sample": bundle.get("training_sample", {}),
                 "date_parse_diagnostics": bundle.get("date_parse_diagnostics", []),
+                "dataset_fingerprint": bundle.get("dataset_fingerprint", {}),
+                "reproducibility": bundle.get("reproducibility", {}),
+                "lineage": bundle.get("lineage", {}),
+                "model_card": bundle.get("model_card", {}),
                 "schema_version": 2,
             }
             manifest = store.save_model(run_id, bundle, metadata, organization_id=org_id)
@@ -781,8 +797,11 @@ def _execute_job_inner(
                 "features_used": list(analysis_summary["features_used"]),
                 "cluster_count": analysis_summary.get("cluster_count"),
                 "silhouette_score": analysis_summary.get("silhouette_score"),
+                "cluster_stability": analysis_summary.get("cluster_stability"),
                 "anomaly_count": analysis_summary.get("anomaly_count"),
                 "anomaly_pct": analysis_summary.get("anomaly_pct"),
+                "baseline_comparison": analysis_summary.get("baseline_comparison"),
+                "lof_comparison": analysis_summary.get("lof_comparison"),
             }
 
         elif kind == "time_series_forecast":

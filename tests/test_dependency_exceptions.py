@@ -1,4 +1,4 @@
-"""Regression tests for the temporary Pillow dependency exception guard."""
+"""Regression tests for the Pillow dependency security guard."""
 
 from __future__ import annotations
 
@@ -94,8 +94,8 @@ def test_non_image_dependencies_remain_allowed(source):
 
 def test_supported_upload_formats_are_read_from_literal_allowlist():
     assert allowed_upload_extensions(
-        'ALLOWED_EXTENSIONS = {".csv", ".xlsx"}'
-    ) == {".csv", ".xlsx"}
+        'ALLOWED_EXTENSIONS = {".csv", ".tsv", ".xlsx", ".json", ".jsonl", ".ndjson", ".parquet"}'
+    ) == {".csv", ".tsv", ".xlsx", ".json", ".jsonl", ".ndjson", ".parquet"}
 
 
 def test_non_literal_upload_allowlist_fails_closed():

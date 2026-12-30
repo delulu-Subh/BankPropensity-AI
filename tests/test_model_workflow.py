@@ -122,9 +122,23 @@ def test_train_compare_and_score_full_workflow():
         rf_estimators=25,
     )
 
-    assert len(bundle["estimators"]) == 3
+    assert len(bundle["estimators"]) == 5
+    assert "Logistic Regression (balanced)" in bundle["estimators"]
+    assert "Logistic Regression (random oversampled)" in bundle["estimators"]
+    assert bundle["imbalance_handling"]["applied"] is True
+    assert bundle["imbalance_handling"]["validation_test_resampled"] is False
     assert bundle["champion_name"] in bundle["estimators"]
     assert bundle["champion_test_metrics"]["roc_auc"] is not None
+    assert len(bundle["dataset_fingerprint"]["sha256"]) == 64
+    assert len(bundle["dataset_fingerprint"]["schema_sha256"]) == 64
+    assert len(bundle["reproducibility"]["run_fingerprint_sha256"]) == 64
+    assert bundle["model_card"]["model"]["task_type"] == "binary_classification"
+    assert bundle["model_card"]["data"]["labelled_rows_used"] == len(frame)
+    assert bundle["model_card"]["review_status"] == "not_independently_reviewed"
+    assert (
+        bundle["model_card"]["methodology"]["class_imbalance_handling"]["method"]
+        == bundle["imbalance_handling"]["method"]
+    )
 
     assert bundle["split"]["train_rows"] + bundle["split"]["validation_rows"] + bundle["split"][
         "test_rows"
@@ -623,3 +637,137 @@ def test_binary_training_omits_missing_or_blank_target_rows_and_reports_coverage
         == 509
     )
     assert bundle["target_counts"]["yes"] + bundle["target_counts"]["no"] == 509
+
+
+def test_dataset_fingerprint_is_stable_and_changes_when_data_changes():
+    from bankpropensity.modeling.governance import dataset_fingerprint
+
+    frame = make_frame(rows=120, seed=113)
+    first = dataset_fingerprint(frame)
+    second = dataset_fingerprint(frame.copy(deep=True))
+    changed = frame.copy(deep=True)
+    changed.loc[0, "balance"] = 123456.0
+    third = dataset_fingerprint(changed)
+
+    assert first["sha256"] == second["sha256"]
+    assert first["schema_sha256"] == second["schema_sha256"]
+    assert first["sha256"] != third["sha256"]
+
+
+def test_model_card_discloses_validation_design_and_non_causal_limitations():
+    frame = make_frame(rows=180, seed=211)
+    bundle = train_models(frame, "subscribed", "yes", scratch_epochs=200, rf_estimators=25)
+    card = bundle["model_card"]
+    assert card["methodology"]["validation_strategy"] == "random"
+    assert card["methodology"]["test_rows"] == bundle["split"]["test_rows"]
+    assert (
+        card["reproducibility"]["dataset_fingerprint_sha256"]
+        == bundle["dataset_fingerprint"]["sha256"]
+    )
+    assert any("causal" in item.lower() for item in card["limitations"])
+    assert card["lineage"]["parent_model_run_id"] is None
+
+
+
+def test_training_bundle_contains_drift_reference_and_detects_feature_shift():
+    from bankpropensity.modeling.monitoring import analyze_model_drift
+
+    frame = make_frame(rows=360, seed=602)
+    bundle = train_models(
+        frame, "subscribed", "yes", scratch_epochs=200, rf_estimators=25
+    )
+    assert bundle["drift_reference"]["version"] == 1
+    assert bundle["drift_reference"]["reference_rows"] == bundle["split"]["train_rows"]
+
+    comparison = frame.drop(columns=["subscribed"]).copy()
+    comparison["balance"] = comparison["balance"].fillna(0.0) + 20_000.0
+    report = analyze_model_drift(bundle, comparison)
+
+    assert report["drift"]["summary"]["features_compared"] > 0
+    assert report["performance"]["labels_available"] is False
+    assert "cannot be measured" in report["performance_note"].lower()
+
+
+def test_drift_check_evaluates_performance_only_when_valid_target_labels_are_present():
+    from bankpropensity.modeling.monitoring import analyze_model_drift
+
+    frame = make_frame(rows=360, seed=603)
+    bundle = train_models(
+        frame, "subscribed", "yes", scratch_epochs=200, rf_estimators=25
+    )
+    report = analyze_model_drift(bundle, frame)
+
+    assert report["performance"]["labels_available"] is True
+    assert report["performance"]["evaluation_available"] is True
+    assert report["performance"]["rows_used"] == len(frame)
+    assert "roc_auc" in report["performance"]["current_metrics"]
+
+
+def test_binary_training_compares_unweighted_and_balanced_logistic_regression():
+    frame = make_frame(rows=500, seed=712)
+    bundle = train_models(
+        frame, "subscribed", "yes", scratch_epochs=200, rf_estimators=25
+    )
+    assert "Logistic Regression (reference)" in bundle["validation_metrics"]
+    assert "Logistic Regression (balanced)" in bundle["validation_metrics"]
+    assert "Logistic Regression (random oversampled)" in bundle["validation_metrics"]
+    assert bundle["validation_metrics"]["Logistic Regression (balanced)"]["roc_auc"] is not None
+    assert bundle["test_metrics"]["Logistic Regression (balanced)"]["recall"] is not None
+
+
+
+def test_categorical_drift_reports_levels_outside_top_fifty_as_a_pooled_signal():
+    from bankpropensity.modeling.monitoring import (
+        build_feature_drift_reference,
+        compare_feature_drift,
+    )
+
+    training = pd.DataFrame({
+        "segment": (
+            [f"group-{index:02d}" for index in range(50) for _ in range(10)]
+            + [f"group-{index:02d}" for index in range(50, 60)]
+        )
+    })
+    reference = build_feature_drift_reference(training)
+    comparison = pd.DataFrame(
+        {"segment": ["group-59", "new-group", "group-01", "new-group"]}
+    )
+    result = compare_feature_drift(reference, comparison)
+    item = result["features"][0]
+
+    assert "outside_top50_training_levels_pct" in item
+    assert item["outside_top50_training_levels_pct"] == 75.0
+    assert "unseen_category_pct" not in item
+
+
+def test_random_oversampling_is_confined_to_training_fit_partition():
+    frame = make_frame(rows=900, seed=2041)
+    rng = np.random.default_rng(2041)
+    labels = np.where(rng.random(len(frame)) < 0.05, "yes", "no")
+    frame["subscribed"] = labels
+
+    bundle = train_models(
+        frame,
+        "subscribed",
+        "yes",
+        test_size=0.2,
+        scratch_epochs=200,
+        rf_estimators=25,
+        random_state=2041,
+    )
+    handling = bundle["imbalance_handling"]
+
+    assert handling["method"] == "random_oversampling_with_replacement"
+    assert handling["applied"] is True
+    assert handling["scope"] == "training_fit_partition_only"
+    assert handling["validation_test_resampled"] is False
+    assert handling["training_fit_rows_after"] > handling["training_fit_rows_before"]
+    assert (
+        handling["training_fit_class_counts_after"]["yes"]
+        == handling["training_fit_class_counts_after"]["no"]
+    )
+    assert bundle["split"]["validation_rows"] > 0
+    assert bundle["split"]["test_rows"] > 0
+    assert "Logistic Regression (random oversampled)" in bundle["validation_metrics"]
+    assert "Logistic Regression (random oversampled)" in bundle["test_metrics"]
+

@@ -4,6 +4,11 @@ This runbook is for the separate production candidate in `render-production.yaml
 
 ## 1. Current account state and deployment gate
 
+**Owner decision recorded 2026-12-30:** Render billing is not available, no AWS account exists yet, the monthly budget is undecided, and independent assurance is deferred. Do not provision paid resources, create cloud credentials, merge the application PR, or deploy without a later explicit owner decision.
+
+The separate Render production candidate Blueprint has now been created as `exs-dcqa6ltg1s2s73fmq42g`, sourced from `fix/enterprise-stlc-closeout-20261230/render-production.yaml`, with `autoSync=false`. Its first plan failed with `need_payment_info` for the database, Key Value, web, worker and monitor Cron. The Blueprint remains unapproved with zero managed resources. No AWS resources or credentials exist. The public Free demo remains separate and unchanged.
+
+
 The connected Render workspace currently has no PostgreSQL instance. Its Redis-compatible test instance is suspended and Free. The public demo is a separate Free web service on `main`. The production Blueprint must use `create_new` and remain separate.
 
 A previous Render planning attempt returned `need_payment_info` for the paid production database, web, worker and persistent Key Value resources. No paid resource has been created. Do not approve a Blueprint sync until billing is enabled and the full plan is reviewed. No application should be deployed with the current empty network allowlists or missing external credentials.
@@ -11,7 +16,7 @@ A previous Render planning attempt returned `need_payment_info` for the paid pro
 ## 2. Provision Render resources without exposing the demo
 
 1. Enable billing on the intended Render workspace.
-2. Create/plan the production Blueprint from `render-production.yaml` using `qa/enterprise-stlc-2.3.30`, `create_new`, and automatic deployment disabled.
+2. Create/plan the production Blueprint from `render-production.yaml` using the reviewed feature branch `fix/enterprise-stlc-closeout-20261230` as the Blueprint source, `create_new`, and automatic deployment disabled. The production service definitions inside that Blueprint remain pinned to `main`; do not approve a deploy until the reviewed application changes have been merged to `main`.
 3. Review the proposed database, Key Value, web and worker resources, regions, compute plans and recurring charges. Confirm no resource adopts or changes the public demo.
 4. Approve only after reviewing the exact plan and required manual values. Keep production web and worker deploys off until the network and secrets below are configured.
 
@@ -46,7 +51,7 @@ The application principal must not read or write the backup bucket. The backup o
 
 **Credential option A — Render OIDC:** preferred when the workspace is upgraded to Render Pro. Add the workspace-specific AWS identity provider with provider URL `oidc.render.com/<WORKSPACE_ID>` and audience `sts.amazonaws.com`. Create a separate IAM role/trust policy for the web and worker service IDs, restricted to each exact `sub` value `workspace:<WORKSPACE_ID>:environment:<ENVIRONMENT_ID>:service:<SERVICE_ID>`. For services outside an environment, Render uses `default` as the environment ID. Set each role ARN as `AWS_ROLE_ARN` on its matching Render service. Do not set `AWS_WEB_IDENTITY_TOKEN_FILE` manually; Render creates and rotates it automatically. Remove any stale static AWS key variables so boto3 does not select them ahead of the OIDC provider.
 
-**Credential option B — IAM access key:** for a Hobby workspace, use a dedicated IAM user with only `production-app-role-policy.json` permissions. Add its access key ID/secret through the Render Dashboard's secret environment-variable UI, never in Git. Do not reuse the operator credentials. Rotate the key. The operator must use a separate IAM role/profile with `production-backup-operator-policy.json`.
+**Credential option B — IAM access key:** for the currently connected Free/Hobby workspace, create separate web and worker IAM principals with only `production-app-role-policy.json` permissions. Set each principal's key pair as `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` on its matching Render service. The monitor Cron must receive a third, separate read-only principal governed by `production-monitor-readonly-policy.json`. These three key pairs are dashboard-supplied fields in `render-production.yaml`; never put values in Git. Rotate each key independently. The backup/restore operator must use separate credentials with `production-backup-operator-policy.json`.
 
 No AWS resources or credentials are created by these repository changes.
 

@@ -82,8 +82,16 @@ from bankpropensity.jobs import (
 )
 from bankpropensity.logging_utils import configure_logging
 from bankpropensity.metrics_obs import metrics
+from bankpropensity.model_registry import (
+    ModelRegistryError,
+    registry_snapshot,
+    transition_model_registry,
+)
 from bankpropensity.modeling.explain import explain_record
 from bankpropensity.modeling.exports import metrics_xlsx_bytes
+from bankpropensity.modeling.forecasting import validate_time_series_history
+from bankpropensity.modeling.governance import build_model_card
+from bankpropensity.modeling.monitoring import analyze_model_drift
 from bankpropensity.modeling.trainer import score_frame
 from bankpropensity.reporting import (
     build_dataset_intelligence_report,
@@ -1122,7 +1130,28 @@ def _queue_automatic_dataset_analyses(
                 }
             )
         elif measures:
+            queued_forecasts = 0
             for target_column, aggregation in measures:
+                try:
+                    validate_time_series_history(
+                        frame,
+                        date_column=date_column,
+                        target_column=target_column,
+                        frequency=frequency,
+                        aggregation=aggregation,
+                    )
+                except (TypeError, ValueError) as exc:
+                    state["not_applicable"].append(
+                        {
+                            "task": "forecasting",
+                            "measure": target_column,
+                            "reason": (
+                                "The selected date/measure/frequency does not contain "
+                                f"eligible forecast history: {str(exc)[:240]}"
+                            ),
+                        }
+                    )
+                    continue
                 queue(
                     "time_series_forecast",
                     f"Automatic forecast: {target_column}",
@@ -1133,6 +1162,16 @@ def _queue_automatic_dataset_analyses(
                         "aggregation": aggregation,
                         "horizon": 12,
                     },
+                )
+                queued_forecasts += 1
+            if queued_forecasts == 0 and not any(
+                item.get("task") == "forecasting" for item in state["not_applicable"]
+            ):
+                state["not_applicable"].append(
+                    {
+                        "task": "forecasting",
+                        "reason": "No candidate measure has a valid, continuous forecast history.",
+                    }
                 )
         elif profile.get("numeric_columns"):
             state["pending_decisions"].append(
@@ -1293,7 +1332,10 @@ def upload_dataset():
 
     upload = request.files.get("file")
     if upload is None or not upload.filename:
-        flash("Choose a CSV or XLSX file to upload.", "error")
+        flash(
+            "Choose a supported CSV, TSV, XLSX, JSON, JSONL/NDJSON, or Parquet file to upload.",
+            "error",
+        )
         return redirect(url_for("main.upload_dataset"))
 
     try:
@@ -1867,7 +1909,7 @@ def forecast_dataset(dataset_id: str):
             raise ValueError("Choose a numeric target to forecast.")
         if known_columns and date_column not in known_columns:
             raise ValueError("Choose a date/time column from this dataset.")
-        if numeric_columns and target_column not in numeric_columns:
+        if target_column not in numeric_columns:
             raise ValueError(
                 f"'{target_column}' is not a numeric feature. Forecasting requires "
                 "a numeric target column."
@@ -1881,6 +1923,16 @@ def forecast_dataset(dataset_id: str):
         horizon = int(horizon_raw)
         if not 1 <= horizon <= 24:
             raise ValueError("Forecast horizon must be between 1 and 24 periods.")
+
+        # Validate the actual uploaded values and aggregated time axis before creating
+        # an asynchronous job. This keeps unsuitable datasets out of the worker queue.
+        validate_time_series_history(
+            _storage().load_dataset(dataset_id),
+            date_column=date_column,
+            target_column=target_column,
+            frequency=frequency,
+            aggregation=aggregation,
+        )
 
         job = enqueue_job(
             _db(),
@@ -2176,11 +2228,86 @@ def list_models_page():
 @require_permission("read")
 def model_detail(run_id: str):
     bundle, metadata, _row = _load_verified_bundle(run_id)
+    registry = registry_snapshot(
+        _db(), organization_id=g.user["organization_id"], model_run_id=run_id
+    )
     return render_template(
         "model.html", run_id=run_id, bundle=bundle, metadata=metadata,
+        registry=registry,
         report_idempotency_key=secrets.token_urlsafe(24),
     )
 
+
+@bp.get("/models/<run_id>/registry")
+@login_required
+@require_permission("read")
+@limiter.limit("60 per minute")
+def get_model_registry(run_id: str):
+    _get_org_model(run_id)
+    snapshot = registry_snapshot(
+        _db(), organization_id=g.user["organization_id"], model_run_id=run_id
+    )
+    return jsonify(snapshot)
+
+
+@bp.post("/models/<run_id>/registry")
+@login_required
+@require_permission("manage_models")
+@limiter.limit("20 per hour")
+def update_model_registry(run_id: str):
+    _load_verified_bundle(run_id)
+    payload = request.get_json(silent=True) or request.form
+    action = str(payload.get("action", "")).strip().lower()
+    target_model_run_id = str(payload.get("target_model_run_id", "")).strip() or None
+    if action == "rollback" and target_model_run_id:
+        _load_verified_bundle(target_model_run_id)
+    try:
+        snapshot = transition_model_registry(
+            _db(),
+            organization_id=g.user["organization_id"],
+            actor_user_id=g.user["user_id"],
+            model_run_id=run_id,
+            action=action,
+            note=str(payload.get("note", "")),
+            target_model_run_id=target_model_run_id,
+        )
+    except ModelRegistryError:
+        # Registry exceptions may wrap storage/driver failures. Never return their
+        # detail text to a remote caller; expose a stable non-diagnostic response.
+        safe_error = (
+            "The model registry transition was rejected. Check model state and "
+            "separation-of-duties permissions, then retry."
+        )
+        if request.is_json or _wants_json():
+            return jsonify({"error": safe_error}), 409
+        flash(safe_error, "error")
+        return redirect(url_for("main.model_detail", run_id=run_id))
+
+    entry = snapshot.get("entry") or {}
+    with _db().transaction(
+        org_id=g.user["organization_id"], user_id=g.user["user_id"]
+    ) as session:
+        record_audit_event(
+            session,
+            organization_id=g.user["organization_id"],
+            actor_user_id=g.user["user_id"],
+            action=f"model.registry.{action}",
+            resource_type="model_registry",
+            resource_id=str(entry.get("id") or run_id),
+            outcome="success",
+            request_id=g.request_id,
+            source_ip=request.remote_addr,
+            details={
+                "model_run_id": str(entry.get("model_run_id") or run_id),
+                "version": entry.get("version"),
+                "lifecycle_state": entry.get("lifecycle_state"),
+                "target_model_run_id": target_model_run_id,
+            },
+        )
+    if request.is_json or _wants_json():
+        return jsonify(snapshot)
+    flash("Model registry transition recorded.", "success")
+    return redirect(url_for("main.model_detail", run_id=run_id))
 
 @bp.post("/models/<run_id>/delete")
 @login_required
@@ -2363,7 +2490,7 @@ def batch_score(run_id: str):
     if request.method == "POST":
         upload = request.files.get("file")
         if upload is None or not upload.filename:
-            flash("Choose a CSV or XLSX file containing the model input columns.", "error")
+            flash("Choose a supported tabular file containing the model input columns.", "error")
             return render_template(
                 "batch.html", run_id=run_id, bundle=bundle, metadata=metadata
             ), 400
@@ -2515,6 +2642,100 @@ def export_metrics_xlsx(run_id: str):
         mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         as_attachment=True,
         download_name=f"bankpropensity_metrics_{run_id[:8]}.xlsx",
+    )
+
+
+@bp.get("/models/<run_id>/card.json")
+@login_required
+@require_permission("export")
+@limiter.limit("20 per hour")
+def export_model_card_json(run_id: str):
+    bundle, metadata, _row = _load_verified_bundle(run_id)
+    card = bundle.get("model_card") or metadata.get("model_card")
+    if not isinstance(card, dict) or not card:
+        card = build_model_card(
+            bundle,
+            {
+                "model_run_id": run_id,
+                "dataset_id": metadata.get("dataset_id"),
+                "filename": metadata.get("filename"),
+            },
+        )
+    payload = json.dumps(card, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8")
+    with _db().transaction(org_id=g.user["organization_id"], user_id=g.user["user_id"]) as s:
+        record_audit_event(
+            s,
+            organization_id=g.user["organization_id"],
+            actor_user_id=g.user["user_id"],
+            action="model.exported_card_json",
+            resource_type="model_run",
+            resource_id=run_id,
+            outcome="success",
+            request_id=g.request_id,
+            source_ip=request.remote_addr,
+        )
+    return send_file(
+        BytesIO(payload),
+        mimetype="application/json",
+        as_attachment=True,
+        download_name=f"bankpropensity_model_card_{run_id[:8]}.json",
+    )
+
+
+@bp.post("/models/<run_id>/drift-check")
+@login_required
+@require_permission("score")
+@limiter.limit("5 per hour")
+def check_model_drift(run_id: str):
+    bundle, metadata, _row = _load_verified_bundle(run_id)
+    upload = request.files.get("file")
+    if upload is None or not upload.filename:
+        flash("Choose a supported tabular file to compare with this model.", "error")
+        return redirect(url_for("main.model_detail", run_id=run_id))
+    try:
+        display_name, _extension = validate_and_sanitize_filename(upload.filename)
+        comparison_frame = read_dataset(
+            upload.stream,
+            display_name,
+            sheet_name=request.form.get("sheet_name", "").strip() or None,
+        )
+        report = analyze_model_drift(bundle, comparison_frame)
+        report["comparison_dataset"] = {
+            "filename": display_name,
+            "rows": int(len(comparison_frame)),
+            "columns": int(len(comparison_frame.columns)),
+        }
+    except (DatasetReadError, ValueError, TypeError) as exc:
+        flash(str(exc), "error")
+        return redirect(url_for("main.model_detail", run_id=run_id))
+
+    with _db().transaction(
+        org_id=g.user["organization_id"], user_id=g.user["user_id"]
+    ) as session:
+        record_audit_event(
+            session,
+            organization_id=g.user["organization_id"],
+            actor_user_id=g.user["user_id"],
+            action="model.drift_checked",
+            resource_type="model_run",
+            resource_id=run_id,
+            outcome="success",
+            request_id=g.request_id,
+            source_ip=request.remote_addr,
+            details={
+                "comparison_rows": int(len(comparison_frame)),
+                "labels_available": bool(
+                    report.get("performance", {}).get("labels_available")
+                ),
+            },
+        )
+    if _wants_json():
+        return jsonify(report)
+    return render_template(
+        "drift_report.html",
+        run_id=run_id,
+        metadata=metadata,
+        report=report,
     )
 
 

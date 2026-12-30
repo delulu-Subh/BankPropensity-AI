@@ -48,11 +48,11 @@ Categorical pairwise association is summarized with bias-corrected Cramer's V. B
 - [x] Audit report downloads and enforce organization scope, export permission, and a request rate limit.
 - [x] Preserve SQLite export lookup performance when the unsupervised-job migration rebuilds the jobs table; accept the `Sept` date abbreviation.
 
-**Still not operationally complete:** semantic sentiment/topic/entity extraction, multi-item frequent-itemset mining, ongoing production drift monitoring, model retirement/rollback automation, provisioning and validating a durable shared object store, executing an off-site backup/restore drill, and production-scale capacity validation. The 2.3.30 hardening candidate contains S3 storage and encrypted backup/restore code, but no live S3 bucket/KMS/IAM setup or isolated restore has been performed.
+**Still not operationally complete:** semantic sentiment/topic/entity extraction, multi-item frequent-itemset mining, production scheduler provisioning and external alert delivery, external model-risk sign-off, live S3/KMS/IAM provisioning, an off-site backup/restore drill, measured RPO/RTO, independent penetration testing, manual assistive-technology testing, and production-scale capacity validation. The current remediation branch adds a tenant-scoped model registry, auditable approval/promotion/rollback, persisted scheduled-drift monitoring, delayed-outcome rechecks, nested-CV benchmarks and Elliptic Envelope comparisons; these are code changes awaiting CI and deployment validation, not proof that operational services have been provisioned.
 
 ### Phase 2 — Broader ingestion and larger datasets
 
-- [ ] Add validated Parquet, JSON/NDJSON, and TSV ingestion.
+- [x] Add bounded TSV, flat JSON records, JSONL/NDJSON and optional PyArrow Parquet ingestion; Parquet requires the `parquet` extra.
 - [ ] Add controlled database imports through read-only, tenant-scoped connectors; do not accept arbitrary SQL credentials without a secure connection workflow.
 - [ ] Move large-file profiling and preprocessing toward streaming/chunked execution and bounded-memory column processing.
 - [ ] Add explicit per-plan file, row, column, runtime, and memory budgets, with clear upgrade/limit messages.
@@ -64,9 +64,12 @@ Categorical pairwise association is summarized with bias-corrected Cramer's V. B
 ### Phase 3 — Stronger AutoML and execution speed
 
 - [ ] Expand estimator families and add time-budgeted hyperparameter search with early stopping and a reproducible search budget.
-- [ ] Add explicit class-imbalance strategies and compare them without contaminating validation or test partitions.
+- [x] Compare unweighted and class-weighted binary logistic regression candidates on the same validation partition; the multiclass family also uses balanced class weighting.
+- [x] Add a deterministic random-oversampled Logistic Regression candidate when the training-fit minority share is below 40%. Resampling is confined to the training-fit partition; validation/test distributions remain untouched. SMOTE-like synthetic sampling and broader calibration analysis remain future work.
 - [x] Bound fit-row sampling, encoded feature count, dense-memory estimates, and batch-scoring chunk size; use sparse matrices for supported unsupervised workflows. Broader sparse supervised estimators still need work.
-- [ ] Add a benchmark suite for profiling, preprocessing, training, scoring, report generation, and concurrent worker throughput.
+- [x] Add a fixed-seed ML estimator benchmark across public scikit-learn and synthetic imbalanced datasets, recording per-trial held-out metrics, runtime, fingerprints and software versions.
+- [x] Add repeated nested cross-validation (5 outer folds × 2 repeats, 3 inner folds) with hyperparameter selection confined to inner folds and untouched outer-fold metrics; the CI artifact records fold-level timings, fingerprints and software versions. External temporal/group/prospective validation remains separate.
+- [ ] Add profiling, scoring, report and concurrent-worker throughput benchmarks against production-equivalent infrastructure.
 - [ ] Add job cancellation, queue back-pressure, retry visibility, and resource-aware worker limits where missing.
 - [ ] Keep quick profile insights independent of expensive model fitting.
 
@@ -75,8 +78,11 @@ Categorical pairwise association is summarized with bias-corrected Cramer's V. B
 ### Phase 4 — Deeper unsupervised and forecasting methods
 
 - [ ] Add additional clustering families where justified, such as density-based or probabilistic clustering, with suitability checks rather than offering every algorithm for every dataset.
-- [ ] Add cluster stability, separation, segment profiling, and sensible warnings for weak or unseparated clusters.
-- [ ] Compare anomaly methods and make clear that anomaly scores are not fraud labels.
+- [x] Add repeated-initialization adjusted-Rand cluster stability diagnostics alongside silhouette separation, with explicit limitations.
+- [x] Compare Isolation Forest rankings with a robust numeric median/MAD z-score baseline; agreement is descriptive rather than ground truth.
+- [x] Add a bounded Local Outlier Factor comparison against Isolation Forest with rank correlation and top-k overlap, alongside the robust median/MAD baseline.
+- [x] Add a bounded Elliptic Envelope robust-covariance comparison against Isolation Forest, with suitability failure reporting and explicit elliptical-distribution assumptions.
+- [ ] Add temporal cluster stability, richer segment profiling, and supervised validation of alternative anomaly families.
 - [ ] Extend forecasting with seasonality diagnostics, additional validated baselines/models, optional exogenous regressors, and clearer handling of irregular/intermittent series.
 - [ ] Report forecast errors by horizon and compare every model with a naive baseline.
 
@@ -86,9 +92,12 @@ Categorical pairwise association is summarized with bias-corrected Cramer's V. B
 
 - [x] Add equal-width probability reliability bins, expected calibration error, Brier score, and log loss for binary classification; retain the calibration caveat in reports.
 - [x] Add optional binary-classification subgroup diagnostics on held-out test rows, suppressing groups with fewer than 20 rows and explicitly distinguishing diagnostics from fairness certification. Multiclass/regression subgroup parity and legal fairness assessment remain future work.
-- [ ] Add model cards, data fingerprints, reproducible run metadata, model lineage, and versioned model registry.
-- [ ] Add drift checks for schema, feature distributions, target prevalence, and model performance when outcome labels become available.
-- [ ] Add configurable review alerts and model retirement/rollback workflows.
+- [x] Add model cards, SHA-256 dataset/schema fingerprints, reproducible run metadata, and source-dataset/model lineage.
+- [x] Add a tenant-scoped versioned model registry with registered/approved/production/retired lifecycle, explicit approval, promotion, rollback, supersession history, audit reasons and DB-enforced single-production-version constraints.
+- [x] Add training-partition feature references, PSI/outside-top-50 category-level/schema diagnostics, and optional labelled performance comparison for binary, multiclass and regression models.
+- [x] Add a tenant-scoped scheduled-monitor command with persistent per-model/dataset reports, audit alerts, unchanged-fingerprint suppression and re-evaluation when dataset content changes or mature labels are provided. Production cron provisioning and external notification delivery remain operational tasks.
+- [x] Add an auditable model approval, promotion, retirement and rollback lifecycle; external model-risk approval and independent review remain required.
+- [ ] Add external notification delivery and an independently operated model-risk review process.
 - [ ] Preserve holdout isolation, leakage checks, and a human approval gate for high-impact use.
 
 **Acceptance:** governance reports must state the data window, population, limitations, metrics, subgroup support, known risks, and reviewer decision. No automated fairness or causal claim without an appropriate, documented design.
@@ -97,7 +106,9 @@ Categorical pairwise association is summarized with bias-corrected Cramer's V. B
 
 - [ ] Add versioned inference APIs with authentication, tenant scoping, rate limits, schema validation, and model-version pinning.
 - [ ] Add repeatable scheduled batch scoring and delivery of approved outputs.
-- [ ] Add score monitoring, data-quality alerts, and controlled model promotion/rollback.
+- [x] Add persisted scheduled feature-drift and delayed-outcome monitoring with audit alerts for registered production models; configure the scheduler per tenant.
+- [x] Add controlled model promotion and rollback through the tenant-scoped model registry.
+- [ ] Add versioned inference APIs and external notification delivery.
 - [ ] Keep single-record and batch scoring aligned with the exact training feature schema.
 - [ ] Add export provenance and traceability from every report to its dataset and run.
 
@@ -127,3 +138,14 @@ Categorical pairwise association is summarized with bias-corrected Cramer's V. B
 ## Explicit scope boundary
 
 The target product is a structured tabular analytics and ML platform. It is not an arbitrary parser for PDFs, images, audio, video, or unrestricted unstructured content. It does not promise every algorithm for every dataset, and it does not make autonomous lending, creditworthiness, fraud, or other consequential decisions. Unsupported input or task combinations must fail safely with an actionable explanation.
+
+
+## Independent security and accessibility closeout (2.3.36)
+
+- [x] Add authenticated dynamic security regression probes in an isolated CI browser environment for session rotation, secure cookie attributes, CSRF rejection, open redirects, reflected XSS output encoding, security headers and cross-tenant dataset/job lookups.
+- [x] Expand axe-core checks to authenticated workspace, dataset, model, job and audit collection views in addition to the existing upload/training/prediction/batch/model-registry pages.
+- [x] Prepare an independent security-assessment scope with explicit staging-only boundaries, test identities, prohibited tests, evidence and retest requirements.
+- [x] Prepare a manual assistive-technology test plan covering NVDA, Narrator, VoiceOver, keyboard, dynamic announcements, contrast, forced-colors and actual 200%/400% zoom.
+- [ ] Execute a formal independent penetration test and authenticated DAST against an authorized isolated staging environment.
+- [ ] Execute human assistive-technology testing and record signed browser/AT results.
+- [ ] Resolve the Pillow CVE-2026-137940 when upstream publishes an installable patched Pillow release; keep the dependency audit finding visible until then.

@@ -16,7 +16,15 @@ def test_csv_reader_trims_columns_and_drops_empty_rows():
 
 def test_reader_rejects_unsupported_extension():
     with pytest.raises(DatasetReadError, match="Unsupported"):
-        read_dataset(BytesIO(b"data"), "dataset.json")
+        read_dataset(BytesIO(b"data"), "dataset.txt")
+
+
+def test_dataset_reader_rejects_filesystem_paths(tmp_path):
+    path = tmp_path / "customers.csv"
+    path.write_text("age,outcome\n25,yes\n", encoding="utf-8")
+
+    with pytest.raises(DatasetReadError, match="filesystem paths are not accepted"):
+        read_dataset(path, "customers.csv")
 
 
 def test_reader_rejects_duplicate_columns_after_trim():
@@ -213,4 +221,83 @@ def test_automl_detects_supported_regression_and_multiclass_targets():
         if item["name"] == "risk_grade"
     )
     assert candidate["classes"] == ["high", "low", "medium"]
+
+
+
+def test_tsv_reader_uses_tab_delimiter_and_shared_structural_limits():
+    frame = read_dataset(BytesIO(b"age\toutcome\n25\tyes\n30\tno\n"), "students.tsv")
+    assert frame.to_dict(orient="records") == [
+        {"age": 25, "outcome": "yes"}, {"age": 30, "outcome": "no"}
+    ]
+
+
+def test_json_array_reader_preserves_missing_fields_as_null():
+    frame = read_dataset(
+        BytesIO(b'[{"age":25,"region":"east"},{"age":30,"outcome":"yes"}]'),
+        "customers.json",
+    )
+    assert list(frame.columns) == ["age", "region", "outcome"]
+    assert pd.isna(frame.loc[1, "region"])
+    assert frame.loc[1, "outcome"] == "yes"
+
+
+def test_ndjson_reader_accepts_one_object_per_line():
+    frame = read_dataset(
+        BytesIO(b'{"age":25,"outcome":"yes"}\n{"age":30,"outcome":"no"}\n'),
+        "customers.ndjson",
+    )
+    assert frame["outcome"].tolist() == ["yes", "no"]
+
+
+@pytest.mark.parametrize(
+    "payload,filename,match",
+    [
+        (b'[{"age":1,"age":2}]', "bad.json", "duplicate key"),
+        (b'[{"age":{"nested":1}}]', "nested.json", "Nested JSON"),
+        (b'{"age":25}', "object.json", "array of row objects"),
+        (b'[{"age":NaN}]', "nan.json", "not finite"),
+    ],
+)
+def test_json_reader_rejects_ambiguous_or_nested_records(payload, filename, match):
+    with pytest.raises(DatasetReadError, match=match):
+        read_dataset(BytesIO(payload), filename)
+
+
+def test_parquet_reader_requires_optional_engine_with_actionable_error(monkeypatch):
+    import sys
+
+    monkeypatch.setitem(sys.modules, "pyarrow", None)
+    monkeypatch.setitem(sys.modules, "pyarrow.parquet", None)
+    with pytest.raises(DatasetReadError, match="parquet extra"):
+        read_dataset(BytesIO(b"not parquet"), "data.parquet")
+
+
+
+def test_parquet_reader_round_trips_when_optional_engine_is_installed():
+    pytest.importorskip("pyarrow")
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    source = BytesIO()
+    original = pd.DataFrame({"age": [21, 34, 45], "outcome": ["yes", "no", "yes"]})
+    pq.write_table(pa.Table.from_pandas(original, preserve_index=False), source)
+    source.seek(0)
+    loaded = read_dataset(source, "customers.parquet")
+    pd.testing.assert_frame_equal(loaded, original)
+
+
+def test_supported_filename_extensions_cover_structured_tabular_inputs():
+    from bankpropensity.data.io import validate_and_sanitize_filename
+
+    for filename, expected in (
+        ("records.csv", ".csv"),
+        ("records.tsv", ".tsv"),
+        ("records.xlsx", ".xlsx"),
+        ("records.json", ".json"),
+        ("records.jsonl", ".jsonl"),
+        ("records.ndjson", ".ndjson"),
+        ("records.parquet", ".parquet"),
+    ):
+        _display_name, extension = validate_and_sanitize_filename(filename)
+        assert extension == expected
 

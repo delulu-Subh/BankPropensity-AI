@@ -1,5 +1,55 @@
 # Changelog
 
+## 2.3.36 — 2026-12-30 · Model lifecycle, scheduled monitoring and recovery evidence
+
+- Add a tenant-scoped versioned model registry with registered, approved, production and retired states, audited approvals/promotions, rollback to approved versions, immutable event history, and database-enforced single-production-version constraints.
+- Add a scheduled per-organization drift monitor that stores reports, emits moderate/high drift audit events, skips unchanged dataset fingerprints, and rechecks changed or outcome-enriched data; production scheduler provisioning and external notification delivery remain deployment tasks.
+- Add repeated nested cross-validation with five outer folds repeated twice and three inner folds, keeping hyperparameter selection inside each outer training partition and reporting untouched outer-fold metrics.
+- Add a bounded Elliptic Envelope robust-covariance anomaly comparison to the Isolation Forest, LOF and robust MAD diagnostics.
+- Add CI-only two-cluster PostgreSQL 16 encrypted backup/restore verification using TLS and AES-256-GCM; attach observed backup/restore timings while explicitly leaving off-site durability and production RPO/RTO unverified.
+- Add a four-worker, 45-second local container readiness baseline and publish latency/error/throughput evidence; this is not authenticated production load or a production SLA.
+- Add authenticated browser E2E coverage for model registry registration, approval, promotion and persisted lifecycle history.
+- Retain a narrowly scoped, temporary `pip-audit` exception for CVE-2026-137940 while Pillow 13.1.0 remains unreleased; add a source guard against direct Pillow/ImageMath use and upload-format expansion. Reassess the exception on or after 2027-01-02 and remove it only after a verified patched release is available.
+- Keep production managed database/object storage/KMS/IAM provisioning, independent penetration testing, external DAST sign-off and manual assistive-technology testing as explicit release gates.
+
+## 2.3.35 — 2026-12-30 · Training-only imbalance comparison
+
+- Add a deterministic random-oversampled Logistic Regression candidate when the training-fit minority class share is below 40%.
+- Restrict duplication to the training-fit partition; validation and test rows retain their original distributions.
+- Record original/resampled fit class counts, row counts, scope and strategy in model bundles, run fingerprints and model cards.
+- Include oversampling memory overhead in the per-job dense-memory estimate and add regression tests for leakage boundaries.
+
+## 2.3.34 — 2026-12-30 · Multi-method anomaly comparison and benchmark dispersion
+
+- Compare Isolation Forest rankings with bounded Local Outlier Factor rankings on a deterministic sample and report rank correlation/top-k overlap alongside the robust numeric baseline.
+- Surface LOF comparison evidence on completed anomaly-analysis jobs.
+- Expand CI ML benchmark from two to five fixed seeds and record median/minimum/maximum as well as mean and sample standard deviation.
+
+## 2.3.33 — 2026-12-30 · Drift monitoring and reproducible ML benchmarks
+
+- Capture numeric and hashed-categorical feature distributions from the training partition and compare new data with missingness, unseen-category, schema and PSI drift diagnostics.
+- Add an authorized model-page drift check; evaluate new performance only when valid target labels are supplied.
+- Compare unweighted and class-weighted logistic regression candidates on the same validation split.
+- Add a fixed-seed benchmark runner for public scikit-learn datasets and a synthetic imbalanced dataset, with CI artifact reporting for metrics, runtime, fingerprints and library versions.
+
+## 2.3.32 — 2026-12-30 · Model governance and structured ingestion
+
+- Attach deterministic SHA-256 dataset/schema fingerprints and run fingerprints including configuration and dependency versions to supervised model bundles.
+- Generate model cards with intended use, validation design, held-out metrics, training coverage, included/excluded predictors, limitations, reproducibility and lineage metadata; expose an authorized, audited JSON download.
+- Expand bounded dataset ingestion to TSV, flat JSON records, JSONL/NDJSON and optional PyArrow Parquet; reject duplicate keys, nested records and non-finite values.
+- Add repeated-fit adjusted-Rand cluster stability diagnostics and an Isolation Forest versus robust median/MAD numeric anomaly-ranking comparison.
+- Add a balanced Logistic Regression candidate to the binary model comparison; select it only when it wins the existing validation ranking.
+- Add regression tests for model fingerprints/cards, input-format parsing and unsupervised diagnostic outputs.
+
+## 2.3.31 — 2026-12-30 · Forecast eligibility and STLC closeout
+
+- Validate actual date/value history, resampling gaps and minimum aggregated periods before automatic or manual forecast jobs are enqueued; return actionable validation feedback instead of creating guaranteed-to-fail background jobs.
+- Add a regression proving long time-series gaps are rejected synchronously and no forecast job is created.
+- Expand the CI interpreter matrix to Python 3.13.
+- Add scheduled CodeQL security analysis for Python source and GitHub Actions workflows.
+- Add an authenticated k6 workflow covering login, dataset upload/profile, supervised training, job polling, single-record scoring, metrics workbook export and logout; keep execution scoped to isolated HTTPS staging.
+- Refresh current QA and enterprise audit status; retain the live production-infrastructure and restore blockers as open.
+
 ## 2.3.30 — 2026-12-29 to 2026-12-30 · Enterprise STLC and production Compose hardening
 
 - Verify decoded PostgreSQL login identities, not only DSN string inequality, in the Compose release contract.

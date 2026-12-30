@@ -44,6 +44,30 @@
             {% endif %}
           </div>
           <p class="footnote">{{ job.result.get('method_label', 'Unsupervised analysis') }}. Features used: {{ job.result.get('features_used', [])|join(', ') }}.</p>
+          {% if job.result.get('cluster_stability') %}
+            <p class="footnote">Initialization stability (mean adjusted Rand index): <b>{{ '%.3f'|format(job.result.cluster_stability.mean_score) }}</b> · Minimum pairwise score: {{ '%.3f'|format(job.result.cluster_stability.minimum_score) }}. {{ job.result.cluster_stability.interpretation }}. This is repeatability across initializations, not proof of business usefulness or population stability.</p>
+          {% endif %}
+          {% if job.result.get('lof_comparison') %}
+            {% if job.result.lof_comparison.get('available') %}
+              <p class="footnote">Isolation Forest vs Local Outlier Factor (LOF): Spearman rank correlation {% if job.result.lof_comparison.spearman_rank_correlation is not none %}{{ '%.3f'|format(job.result.lof_comparison.spearman_rank_correlation) }}{% else %}N/A{% endif %}; top-k overlap {{ job.result.lof_comparison.top_k_overlap_pct }}%; LOF flagged {{ job.result.lof_comparison.lof_flagged_pct }}% in the bounded comparison sample. These are unsupervised rankings, not outcome labels.</p>
+            {% else %}
+              <p class="footnote">LOF comparison unavailable: {{ job.result.lof_comparison.get('reason', 'Insufficient sample') }}</p>
+            {% endif %}
+          {% endif %}
+          {% if job.result.get('elliptic_envelope_comparison') %}
+            {% if job.result.elliptic_envelope_comparison.get('available') %}
+              <p class="footnote">Isolation Forest vs Elliptic Envelope (robust covariance): Spearman rank correlation {% if job.result.elliptic_envelope_comparison.spearman_rank_correlation is not none %}{{ '%.3f'|format(job.result.elliptic_envelope_comparison.spearman_rank_correlation) }}{% else %}N/A{% endif %}; top-k overlap {{ job.result.elliptic_envelope_comparison.top_k_overlap_pct }}%. This method assumes approximately elliptical numeric data and may not suit multimodal distributions.</p>
+            {% else %}
+              <p class="footnote">Elliptic Envelope comparison unavailable: {{ job.result.elliptic_envelope_comparison.get('reason', 'Insufficient numeric sample') }}</p>
+            {% endif %}
+          {% endif %}
+          {% if job.result.get('baseline_comparison') %}
+            {% if job.result.baseline_comparison.get('available') %}
+              <p class="footnote">Isolation Forest vs robust numeric baseline: Spearman rank correlation {% if job.result.baseline_comparison.spearman_rank_correlation is not none %}{{ '%.3f'|format(job.result.baseline_comparison.spearman_rank_correlation) }}{% else %}N/A{% endif %}; top-k overlap {{ job.result.baseline_comparison.top_k_overlap_pct }}%. Agreement is descriptive, not ground truth.</p>
+            {% else %}
+              <p class="footnote">Robust numeric anomaly baseline unavailable: {{ job.result.baseline_comparison.get('reason', 'Insufficient numeric variation') }}</p>
+            {% endif %}
+          {% endif %}
           {% if job.result.get('excluded_features') %}
             <details class="form-note">
               <summary><b>Why fields were excluded</b></summary>

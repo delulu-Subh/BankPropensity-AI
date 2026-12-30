@@ -1,4 +1,4 @@
-# BankPropensity AI — Setup and Deployment (2.3.30)
+# BankPropensity AI — Setup and Deployment (2.3.36)
 
 ## Local development (Windows PowerShell)
 
@@ -40,6 +40,7 @@ Production startup requires:
 | `BANKPROPENSITY_TRUSTED_PROXIES` | Exact trusted hop count, `0`–`5` |
 | `BANKPROPENSITY_DATABASE_URL` | PostgreSQL DSN for the web-only restricted runtime login |
 | `BANKPROPENSITY_WORKER_DATABASE_URL` | Separate PostgreSQL DSN for `bankpropensity_worker_runtime`; never share with web |
+| `BANKPROPENSITY_MONITOR_DATABASE_URL` | Scheduled Cron only; dedicated `bankpropensity_monitor_login` in `bankpropensity_monitor_runtime`; do not reuse web, worker or admin DSNs |
 | `BANKPROPENSITY_RATE_LIMIT_STORAGE_URI` | Production requires `rediss://` with certificate and hostname verification; unavailable store fails requests closed with 503 |
 | `BANKPROPENSITY_POSTGRES_CA_FILE` | Required in production; readable trusted CA file for PostgreSQL `sslmode=verify-full` |
 | `BANKPROPENSITY_REDIS_CA_FILE` | Optional production CA file for Redis/Valkey; system trust is used when omitted |
@@ -55,7 +56,7 @@ Production startup requires:
 | `BANKPROPENSITY_S3_PREFIX` | Optional object prefix; defaults to `bankpropensity` |
 | `BANKPROPENSITY_S3_ENDPOINT_URL` | Optional S3-compatible endpoint; production requires HTTPS |
 | `BANKPROPENSITY_S3_KMS_KEY_ID` | Optional KMS key ID; when absent uploads use S3-managed AES256 server-side encryption |
-| AWS credentials | Prefer workload IAM roles. On Render, provide a dedicated restricted `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` pair as secret environment variables. Never share backup-bucket credentials. |
+| AWS identity | Prefer workload IAM/OIDC identity scoped per service. Render's workload OIDC integration is available only on Pro workspaces and above; the currently connected workspace is Free. Until the workspace is eligible, use a dedicated, restricted service-specific IAM key as a secret (not in the repository), rotate it, and never reuse backup-bucket credentials. The drift-monitor Cron identity must be read-only for its configured artifact prefix and must not inherit web/worker or backup permissions. |
 
 `BANKPROPENSITY_STORAGE_ENCRYPTION_KEY` protects stored dataset CSVs/metadata, trained model artifacts/metadata, exports, and staged batch inputs using AES-256-GCM. It is a separate key from the Flask session and model-signing secrets and must be identical in the web and worker processes. Back it up in a secret manager. Loss of the key makes ciphertext unreadable; rotating it requires a controlled decrypt/re-encrypt procedure. The application does not encrypt SQLite database pages, so this is file-level encryption and not a complete database encryption-at-rest guarantee.
 
@@ -87,6 +88,7 @@ Provision the runtime logins using the operator-only script. Store these values 
 - BANKPROPENSITY_ADMIN_DATABASE_URL: verified-TLS DSN for a PostgreSQL migration owner. Self-hosted bootstrap uses superuser. Render-managed PostgreSQL uses the `--managed-postgres-no-superuser` profile and requires CREATEROLE but not superuser.
 - BANKPROPENSITY_POSTGRES_CA_FILE: readable CA file used by sslmode=verify-full.
 - BANKPROPENSITY_WEB_DB_PASSWORD and BANKPROPENSITY_WORKER_DB_PASSWORD: two distinct, independently generated passwords, each at least 32 characters.
+- BANKPROPENSITY_MONITOR_DB_PASSWORD: a third, distinct 32+ character password when scheduled drift monitoring is enabled.
 
 The script creates or rotates `bankpropensity_web_login` and `bankpropensity_worker_login`, validates their attributes and exact group memberships, and refuses existing roles with extra memberships or unsafe attributes. It checks privileges before applying migrations. In managed mode it sets the managed migration profile only for the migration call, then restores the previous process environment. It never prints passwords or connection strings.
 
@@ -96,14 +98,14 @@ PowerShell operator sequence for a Render-managed database:
     $env:BANKPROPENSITY_ADMIN_DATABASE_URL = "<verified-TLS-external-managed-Postgres-DSN>"
     $env:BANKPROPENSITY_POSTGRES_CA_FILE = "C:\\secure\\postgres-ca.crt"
     # Populate both password variables from your secret manager; never put them in command arguments.
-    python scripts/provision_postgres_runtime_roles.py --managed-postgres-no-superuser
-    python scripts/provision_postgres_runtime_roles.py --managed-postgres-no-superuser --apply
+    python scripts/provision_postgres_runtime_roles.py --managed-postgres-no-superuser --include-monitor
+    python scripts/provision_postgres_runtime_roles.py --managed-postgres-no-superuser --include-monitor --apply
 
-The first command is a no-write preflight. The second requires `CREATEROLE` (or superuser), registers the original checksums for legacy migrations `0003` and `0007` without executing their superuser-only SQL, applies `0013` to create the scoped `NOBYPASSRLS` function owner, and provisions the two login roles. Do not use this profile on an existing database that already ran the legacy BYPASSRLS migrations unless you have verified the new `0013` conversion path against a restorable copy first. For self-hosted PostgreSQL, omit `--managed-postgres-no-superuser` and run with a superuser migration DSN.
+The first command is a no-write preflight. The second requires `CREATEROLE` (or superuser), registers the original checksums for legacy migrations `0003` and `0007` without executing their superuser-only SQL, applies `0013` to create the scoped `NOBYPASSRLS` function owner, and provisions the web, worker and monitor login roles when `--include-monitor` is supplied. Do not use this profile on an existing database that already ran the legacy BYPASSRLS migrations unless you have verified the new `0013` conversion path against a restorable copy first. For self-hosted PostgreSQL, omit `--managed-postgres-no-superuser` and run with a superuser migration DSN.
 
 The script can rotate the login passwords on a rerun, so refresh the corresponding secret-manager entries before reconfiguring services. The two runtime users must never inherit each other's groups. Neither application login may inherit `bankpropensity_definer`.
 
-Set BANKPROPENSITY_DATABASE_URL to the bankpropensity_web_login DSN in the web service and BANKPROPENSITY_WORKER_DATABASE_URL to the separate bankpropensity_worker_login DSN in the worker service. Keep BANKPROPENSITY_ADMIN_DATABASE_URL out of all long-running web/worker services. Startup fails if the web or worker DSN does not have its expected role membership, forced RLS, or exact queue-function privileges. On Render, use each database's external hostname/URL with sslmode=verify-full and a trusted CA bundle; the internal URL uses self-signed TLS and cannot satisfy the application's hostname-verification requirement. Keep the Postgres external IP allowlist empty until you obtain the Render web and worker outbound CIDRs, then add only those CIDRs. Do not use sslmode=require or disable verification to make an internal URL work.
+Set BANKPROPENSITY_DATABASE_URL to the bankpropensity_web_login DSN in the web service, BANKPROPENSITY_WORKER_DATABASE_URL to the separate bankpropensity_worker_login DSN in the worker service, and BANKPROPENSITY_MONITOR_DATABASE_URL to bankpropensity_monitor_login on each scheduled monitor Cron service. Keep BANKPROPENSITY_ADMIN_DATABASE_URL out of all long-running services. Startup fails if the web or worker DSN does not have its expected role membership, forced RLS, or exact queue-function privileges. On Render, use each database's external hostname/URL with sslmode=verify-full and a trusted CA bundle; the internal URL uses self-signed TLS and cannot satisfy the application's hostname-verification requirement. Keep the Postgres external IP allowlist empty until you obtain the Render web and worker outbound CIDRs, then add only those CIDRs. Do not use sslmode=require or disable verification to make an internal URL work.
 
 For an existing login that you deliberately retain, do not reuse it until a database administrator has removed unintended inherited roles and verified it cannot execute the other process's capabilities. The new script intentionally refuses logins with unexpected direct privilege-group memberships.
 
@@ -190,13 +192,44 @@ The retry command refuses a non-empty target prefix; remove/inspect any partial 
 
 The scripts are recovery tooling, not proof of a completed backup or restore drill. A production release still requires an actual encrypted off-site backup, object-retention configuration, a successful restore in an isolated environment, and recorded RPO/RTO results. Install PostgreSQL client tools (`pg_dump`, `pg_restore`) and AWS CLI on the operator host when using S3.
 
+
+
+## Scheduled drift and delayed-outcome monitoring
+
+The scheduled monitor is a tenant-scoped command, not a cross-tenant administrator scan. Configure one scheduler invocation per organization so PostgreSQL row-level security remains active and the job can only inspect that organization's promoted models and uploaded datasets.
+
+Apply PostgreSQL migrations through `0018_model_drift_alert_outbox.sql` before enabling the scheduler. The task uses the dedicated `bankpropensity_monitor_login` (not the web, worker or migration-owner login), the same artifact signing/encryption keys as the web service, and the same object-storage backend and prefix. Its database group is a separate `NOLOGIN`, `NOBYPASSRLS` role with tenant-scoped read access to datasets/models/registry, drift-report/outbox writes, and audit inserts only. For S3, give the monitor service a separate read-only artifact-prefix IAM identity; on the current Free/Hobby workspace this is a dedicated key pair using `production-monitor-readonly-policy.json`, while a future Pro/OIDC deployment may use a service-specific IAM role. It does not need object writes or deletes. The script requires a valid organization UUID and caps a single invocation at 500 model/dataset pairs.
+
+Example Linux/Render Cron environment (store values in secret environment settings, not in this file):
+
+```bash
+export BANKPROPENSITY_ENV=production
+export BANKPROPENSITY_MONITOR_DATABASE_URL='<dedicated monitor-runtime PostgreSQL DSN with verified TLS>'
+export BANKPROPENSITY_POSTGRES_CA_FILE='/etc/bankpropensity/postgres-ca.crt'
+export BANKPROPENSITY_ORG_ID='<one organization UUID>'
+export BANKPROPENSITY_INSTANCE='/var/lib/bankpropensity'
+export BANKPROPENSITY_ARTIFACT_SIGNING_KEY='<same external signing key as web>'
+export BANKPROPENSITY_STORAGE_ENCRYPTION_KEY='<same application storage key as web>'
+export BANKPROPENSITY_STORAGE_BACKEND=s3
+export BANKPROPENSITY_S3_BUCKET='<application artifact bucket>'
+export BANKPROPENSITY_S3_REGION='<bucket region>'
+export BANKPROPENSITY_S3_PREFIX='bankpropensity'
+python scripts/run_scheduled_drift_monitor.py --max-pairs 250
+```
+
+Schedule this command at an approved interval (for example, daily) using a persistent scheduled-job host with network access to PostgreSQL and the artifact store. On Render, a Cron Job is a separately provisioned service and may incur plan charges; this repository change does not create or activate a paid service. Do not schedule it on the public Free demo or use its ephemeral local filesystem for durable model artifacts.
+
+The monitor compares new, ready datasets uploaded after a registry version was promoted. It persists the feature-drift report and emits immutable audit events for moderate/high drift signals. A feature-only upload does not establish predictive-performance drift. When outcomes mature, upload a target-labelled follow-up dataset; the next scheduled scan then evaluates the actual labels against the model. Repeated scans of an unchanged dataset fingerprint are skipped. A changed fingerprint is re-evaluated and the report check count is incremented.
+
+Moderate/high alerts are persisted in a tenant-scoped outbox in the same transaction as the drift report and audit event. When `BANKPROPENSITY_ALERT_WEBHOOK_URL` and a 32+ character `BANKPROPENSITY_ALERT_WEBHOOK_SECRET` are configured, the scheduler sends HTTPS-only HMAC-SHA256 signed JSON with a stable idempotency key, a two-minute lease, exponential retry and dead-lettering after eight attempts. The receiver must verify the HMAC over the exact raw body and deduplicate by `Idempotency-Key`. Until these variables are configured, alerts remain durably queued, not delivered.
+
 ## Release verification
 
 The CI workflow builds the production Docker image, exercises upload/profile/delete in Chromium, checks SQLite and PostgreSQL migrations, verifies repository/package migration copies, and audits the full production dependency extra. The Render demo is configured to deploy from main after successful GitHub checks and uses /health/ready; this does not make the free ephemeral filesystem suitable for durable production data.
 
 ## Remaining production verification
 
-- Execute PostgreSQL migrations 0001-0011 and cross-tenant negative tests against the exact production PostgreSQL version and dedicated web/worker runtime roles. Existing web logins must be granted membership in `bankpropensity_web_runtime` before deploying this revision.
+- Execute all PostgreSQL migrations through 0018 and cross-tenant negative tests against the exact production PostgreSQL version and dedicated web/worker/monitor runtime roles. Existing web logins must be granted membership in `bankpropensity_web_runtime` before deploying this revision.
 - Validate Redis/Valkey outage handling and shared rate-limit behaviour.
 - Verify web and worker logins are distinct, the web login cannot execute cross-tenant queue functions, and the worker login can execute only the maintenance routines it requires.
 - Run browser E2E tests and repeatable load tests in staging.
@@ -204,3 +237,55 @@ The CI workflow builds the production Docker image, exercises upload/profile/del
 - Configure a separate versioned S3/KMS backup destination and IAM identity, execute a real encrypted offsite backup, restore to a clean isolated PostgreSQL + S3 target, verify tenant/model/artifact counts and ownership, and record measured RPO/RTO.
 
 A local SQLite test suite and a small `/health` load smoke test do not demonstrate high availability or 100,000-user capacity.
+
+
+## CI backup/restore recovery evidence
+
+The PostgreSQL integration workflow boots two isolated PostgreSQL 16 clusters with certificate-verified TLS, migrates both, and provisions the same runtime roles. It inserts a known database marker and artifact marker, creates an AES-256-GCM encrypted backup from the source cluster, restores it to the separate recovery cluster and a new artifact directory, then verifies both markers. The workflow uploads `ci_backup_restore_drill.json` with observed backup/restore timings and backup size.
+
+This is an automated recovery-code integration test in disposable CI infrastructure. It does **not** prove off-site durability, AWS S3/KMS/IAM access, production traffic recovery, operational RPO, or production RTO. The measured restore timing excludes infrastructure provisioning, service warm-up, DNS, secret retrieval, external storage latency and traffic cutover. Production RPO/RTO remain unmeasured until the same exercise is run against an approved isolated production-equivalent environment and the full recovery process is timed.
+
+
+## Local CI readiness load baseline
+
+The container build job sends four concurrent workers to the loopback-only readiness endpoint for 45 seconds and stores request rate, error rate and p50/p95/p99 response latency in `ci_local_load_baseline.json`. This is an inexpensive regression signal for the containerized demo process. It is not authenticated traffic, an ML workload, a sustained soak test or a production-equivalent capacity test; it must not be used to set customer-facing SLA limits.
+
+
+## Scheduled drift-monitor database identity
+
+Production drift monitoring must run with a dedicated PostgreSQL login, not the web or worker login. Apply migrations `0017_scheduled_monitor_runtime.sql` and `0018_model_drift_alert_outbox.sql`, then set a third, distinct password from the secret manager in `BANKPROPENSITY_MONITOR_DB_PASSWORD`. Run the operator script with `--include-monitor`; it provisions `bankpropensity_monitor_login` as a member of `bankpropensity_monitor_runtime` and validates the role boundary. Do not hand-create a different monitor login or grant it shared runtime memberships.
+
+Set `BANKPROPENSITY_MONITOR_DATABASE_URL` on each scheduled job to this login's external PostgreSQL URL with `sslmode=verify-full` and the configured CA bundle. The scheduled process rejects the web, worker, shared-runtime and definer identities. Its privileges are limited to reading tenant-scoped datasets, trained models and approved registry entries, writing drift reports, and appending audit alerts. It cannot read user identities, jobs, audit history, or enumerate organizations.
+
+Each cron instance is pinned to exactly one tenant using `BANKPROPENSITY_ORG_ID`. Provision one job per tenant; do not grant the monitor role cross-tenant enumeration. The checked-in production Blueprint declares a six-hour schedule for one tenant and serves as a template to duplicate for each additional tenant. Do not approve its sync until the tenant ID, monitor DB login, dedicated read-only S3 key pair/role, outbound network allowlists and alert destination have been configured.
+
+### Durable external drift alerts
+
+Every high/moderate drift event is written to `model_drift_alert_outbox` in the same tenant transaction as its drift report and audit event. The scheduler delivers pending events with HTTPS-only HMAC-SHA256 signed JSON, an `Idempotency-Key`, two-minute delivery leases, exponential retry, and a dead-letter state after eight attempts. A failed send does not erase the alert.
+
+Configure `BANKPROPENSITY_ALERT_WEBHOOK_URL` and a random 32+ character `BANKPROPENSITY_ALERT_WEBHOOK_SECRET` on each tenant's cron resource. The receiver must verify `X-BankPropensity-Signature: sha256=<hex HMAC>` over the exact raw request body and de-duplicate by `Idempotency-Key`. The payload contains organization/model/dataset identifiers, drift status, label availability and a source fingerprint; it does not include customer rows or features. An HTTPS incident gateway can fan out to email, Slack, Teams or PagerDuty. Until those two variables are configured, alerts remain durably queued and are not represented as delivered.
+
+
+See docs/DEPENDENCY_SECURITY_EXCEPTIONS.md for the temporary one-CVE Pillow exception and mandatory 2027-01-02 revalidation.
+
+
+## Production model approval and release separation
+
+The model registry enforces two-person maker/checker controls:
+
+- A model creator cannot approve, promote or roll back their own model.
+- The user who approved a registry version cannot promote or roll back that same version.
+- Approval and production promotion are recorded as separate lifecycle events with distinct user IDs.
+- Production release managers must review the recorded validation/model-card evidence before promotion. Rollback is also an audited state transition.
+
+This is an application-level separation-of-duties control, not an independent model-risk audit. Production must additionally require an authorized model-risk reviewer, documented approval evidence, and a periodic revalidation sign-off under the operator's model-risk policy.
+
+### Render production candidate — prerequisites
+
+The checked-in `render-production.yaml` is a separate candidate Blueprint; it does not replace the public Free demo's `render.yaml`. A production Blueprint registration/initial-planning attempt was blocked because the connected Render workspace requires payment information. A successful planned sync was not confirmed, so do not treat the Blueprint as registered or applied. No resource was provisioned.
+
+Before planning a sync, enable the necessary Render billing, verify the exact plan and monthly cost for each proposed service, and establish the production AWS identity and S3/KMS resources. The workspace currently uses the Free plan; Render workload OIDC requires Pro or higher. See the [Render OIDC documentation](https://render.com/docs/oidc) before choosing the Pro OIDC route or a separately scoped secret-based AWS identity.
+
+The production Blueprint deliberately leaves PostgreSQL and Key Value IP allowlists empty. After the new web/worker services exist, copy their exact outbound CIDRs from their Render Connect settings and allow only those ranges. Do not use `0.0.0.0/0`. The Postgres/Key Value external URLs must use verified TLS. The production S3 bucket, KMS key ID, bucket policy, IAM identity, monitor login, tenant organization UUID and alert receiver URL/signing secret are manual prerequisites; do not deploy with placeholders.
+
+The scheduled drift Cron expression `0 */6 * * *` is interpreted in UTC by Render. Cron instances do not have persistent disks; the monitor uses S3 as the durable artifact store and only its local path as cache/staging. Provision one Cron service per tenant with one `BANKPROPENSITY_ORG_ID`; do not create a single cross-tenant monitor login.
