@@ -271,3 +271,15 @@ Configure `BANKPROPENSITY_ALERT_WEBHOOK_URL` and a random 32+ character `BANKPRO
 
 
 See docs/DEPENDENCY_RISK_EXCEPTIONS.md for the temporary one-CVE Pillow exception and mandatory 2027-01-02 revalidation.
+
+
+## Production model approval and release separation
+
+The model registry enforces two-person maker/checker controls:
+
+- A model creator cannot approve, promote or roll back their own model.
+- The user who approved a registry version cannot promote or roll back that same version.
+- Approval and production promotion are recorded as separate lifecycle events with distinct user IDs.
+- Production release managers must review the recorded validation/model-card evidence before promotion. Rollback is also an audited state transition.
+
+This is an application-level separation-of-duties control, not an independent model-risk audit. Production must additionally require an authorized model-risk reviewer, documented approval evidence, and a periodic revalidation sign-off under the operator's model-risk policy.
