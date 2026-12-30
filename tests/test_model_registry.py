@@ -159,8 +159,12 @@ def test_registry_requires_approval_and_supports_promotion_and_rollback(tmp_path
         target_model_run_id=run_a,
         note="Rollback after verified operational regression",
     )
-    assert rolled_back["entry"]["model_run_id"] == run_a
-    assert rolled_back["entry"]["lifecycle_state"] == "production"
+    assert rolled_back["entry"]["model_run_id"] == run_b
+    assert rolled_back["entry"]["lifecycle_state"] == "approved"
+    assert next(
+        version for version in rolled_back["versions"]
+        if version["model_run_id"] == run_a
+    )["lifecycle_state"] == "production"
     assert any(event["action"] == "rollback" for event in rolled_back["events"])
     assert len(rolled_back["events"]) >= 7
 
