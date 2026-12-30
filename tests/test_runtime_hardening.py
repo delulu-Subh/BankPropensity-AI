@@ -97,6 +97,8 @@ def test_sqlite_migrations_apply_in_order_and_create_stale_job_index(tmp_path: P
         "0009_guest_last_activity",
         "0010_unsupervised_job_kind",
         "0011_dataset_upload_idempotency",
+        "0012_model_registry",
+        "0013_model_drift_monitor_runs",
     ]
     assert indexes == [{"name": "jobs_stale_heartbeat_idx"}]
 
@@ -124,6 +126,8 @@ def test_sqlite_in_memory_database_persists_across_transactions() -> None:
         "0009_guest_last_activity",
         "0010_unsupervised_job_kind",
         "0011_dataset_upload_idempotency",
+        "0012_model_registry",
+        "0013_model_drift_monitor_runs",
     ]
 
 
