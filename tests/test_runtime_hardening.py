@@ -74,6 +74,8 @@ def test_sqlite_migrations_apply_in_order_and_create_stale_job_index(tmp_path: P
         "0009_guest_last_activity",
         "0010_unsupervised_job_kind",
         "0011_dataset_upload_idempotency",
+        "0012_model_registry",
+        "0013_model_drift_monitor_runs",
     ]
     assert all(item["status"] == "applied" for item in results)
 
