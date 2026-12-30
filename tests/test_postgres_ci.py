@@ -2285,6 +2285,7 @@ def test_postgres_monitor_identity_is_tenant_scoped_and_least_privilege():
             assert session.fetchall("SELECT id FROM datasets") == []
             assert session.fetchall("SELECT id FROM model_runs") == []
             assert session.fetchall("SELECT id FROM model_registry_versions") == []
+            assert session.fetchall("SELECT id FROM model_drift_alert_outbox") == []
             record_audit_event(
                 session,
                 organization_id=str(organization_id),
