@@ -14,7 +14,7 @@ from typing import Any
 
 from bankpropensity.artifacts import resolve_signing_key
 from bankpropensity.auth import record_audit_event
-from bankpropensity.db import Database, json_dumps, utcnow_iso, validate_postgres_runtime_role
+from bankpropensity.db import Database, json_dumps, utcnow_iso, validate_postgres_monitor_role
 from bankpropensity.modeling.governance import dataset_fingerprint
 from bankpropensity.modeling.monitoring import analyze_model_drift
 from bankpropensity.storage import create_storage
@@ -233,17 +233,28 @@ def main() -> int:
     data_root = Path(
         os.environ.get("BANKPROPENSITY_INSTANCE", Path.cwd() / "instance")
     ).resolve()
-    database_url = os.environ.get("BANKPROPENSITY_DATABASE_URL", "").strip()
-    if not database_url:
-        default_db = data_root / "bankpropensity.db"
-        database_url = f"sqlite:///{default_db.as_posix()}"
+    if environment == "production":
+        database_url = os.environ.get("BANKPROPENSITY_MONITOR_DATABASE_URL", "").strip()
+        if not database_url:
+            parser.error(
+                "Set BANKPROPENSITY_MONITOR_DATABASE_URL to a dedicated monitor-runtime "
+                "PostgreSQL login using sslmode=verify-full."
+            )
+    else:
+        database_url = (
+            os.environ.get("BANKPROPENSITY_MONITOR_DATABASE_URL", "").strip()
+            or os.environ.get("BANKPROPENSITY_DATABASE_URL", "").strip()
+        )
+        if not database_url:
+            default_db = data_root / "bankpropensity.db"
+            database_url = f"sqlite:///{default_db.as_posix()}"
     database = Database(
         database_url,
         require_tls=environment == "production",
         ca_file=os.environ.get("BANKPROPENSITY_POSTGRES_CA_FILE"),
     )
     if environment == "production":
-        validate_postgres_runtime_role(database, worker=False)
+        validate_postgres_monitor_role(database)
 
     signing_key = resolve_signing_key(
         os.environ.get("BANKPROPENSITY_ARTIFACT_SIGNING_KEY"),
