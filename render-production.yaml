@@ -94,6 +94,40 @@ services:
       # Configure AWS_ROLE_ARN for Render Pro OIDC, or add a restricted
       # AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY pair manually on Hobby.
 
+  # One Cron resource per tenant. Each instance receives exactly one organization ID.
+  # Cron has no persistent disk; S3 remains the authoritative artifact store.
+  - type: cron
+    name: bankpropensity-production-drift-monitor
+    runtime: docker
+    region: singapore
+    branch: main
+    plan: starter
+    schedule: "0 */6 * * *"
+    autoDeployTrigger: off
+    dockerCommand: python scripts/run_scheduled_drift_monitor.py
+    envVars:
+      - fromGroup: bankpropensity-production-shared-secrets
+      - key: BANKPROPENSITY_ORG_ID
+        sync: false
+      - key: BANKPROPENSITY_MONITOR_DATABASE_URL
+        sync: false
+      - key: BANKPROPENSITY_POSTGRES_CA_FILE
+        value: /etc/ssl/certs/ca-certificates.crt
+      - key: BANKPROPENSITY_INSTANCE
+        value: /var/lib/bankpropensity
+      - key: BANKPROPENSITY_STORAGE_BACKEND
+        value: s3
+      - key: BANKPROPENSITY_S3_BUCKET
+        sync: false
+      - key: BANKPROPENSITY_S3_REGION
+        value: ap-southeast-1
+      - key: BANKPROPENSITY_S3_PREFIX
+        value: bankpropensity-production
+      - key: BANKPROPENSITY_S3_KMS_KEY_ID
+        sync: false
+      - key: AWS_REGION
+        value: ap-southeast-1
+
   - type: worker
     name: bankpropensity-production-worker
     runtime: docker
