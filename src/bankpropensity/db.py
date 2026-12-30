@@ -703,6 +703,12 @@ def validate_postgres_monitor_role(db: Database) -> None:
                 "AS can_insert_monitor_runs, "
                 "has_table_privilege(current_user, 'model_drift_monitor_runs', 'UPDATE') "
                 "AS can_update_monitor_runs, "
+                "has_table_privilege(current_user, 'model_drift_alert_outbox', 'SELECT') "
+                "AS can_read_alert_outbox, "
+                "has_table_privilege(current_user, 'model_drift_alert_outbox', 'INSERT') "
+                "AS can_insert_alert_outbox, "
+                "has_table_privilege(current_user, 'model_drift_alert_outbox', 'UPDATE') "
+                "AS can_update_alert_outbox, "
                 "has_table_privilege(current_user, 'audit_events', 'INSERT') AS can_insert_audit, "
                 "has_table_privilege(current_user, 'audit_events', 'SELECT') AS can_read_audit, "
                 "has_table_privilege(current_user, 'organizations', 'SELECT') "
@@ -720,7 +726,7 @@ def validate_postgres_monitor_role(db: Database) -> None:
                 "EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
                 "WHERE n.nspname='public' AND c.relname IN ('organizations','users','memberships',"
                 "'datasets','model_runs','jobs','job_outbox','idempotency_keys','audit_events',"
-                "'model_registry_versions','model_drift_monitor_runs') "
+                "'model_registry_versions','model_drift_monitor_runs','model_drift_alert_outbox') "
                 "AND c.relowner=r.oid) AS owns_tenant_tables "
                 "FROM pg_roles r WHERE r.rolname = current_user"
             )
@@ -730,7 +736,7 @@ def validate_postgres_monitor_role(db: Database) -> None:
                 "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
                 "WHERE n.nspname = 'public' AND c.relkind IN ('r','p') "
                 "AND c.relname IN ('datasets','model_runs','model_registry_versions',"
-                "'model_drift_monitor_runs','audit_events')"
+                "'model_drift_monitor_runs','model_drift_alert_outbox','audit_events')"
             )
     except Exception as exc:
         raise RuntimeError(
@@ -765,6 +771,9 @@ def validate_postgres_monitor_role(db: Database) -> None:
         "can_read_monitor_runs",
         "can_insert_monitor_runs",
         "can_update_monitor_runs",
+        "can_read_alert_outbox",
+        "can_insert_alert_outbox",
+        "can_update_alert_outbox",
         "can_insert_audit",
     )
     if any(not bool(role[key]) for key in required):
@@ -787,7 +796,7 @@ def validate_postgres_monitor_role(db: Database) -> None:
         raise RuntimeError(
             "The monitor role has privileges outside its scheduled drift-monitor scope."
         )
-    if not rls or int(rls["total"] or 0) != 5 or int(rls["protected"] or 0) != 5:
+    if not rls or int(rls["total"] or 0) != 6 or int(rls["protected"] or 0) != 6:
         raise RuntimeError(
             "Production monitoring requires ENABLE and FORCE ROW LEVEL SECURITY "
             "on datasets, models, registry, monitor reports and audit events."
