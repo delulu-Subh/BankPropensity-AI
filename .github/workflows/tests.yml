@@ -325,12 +325,24 @@ jobs:
                 docker logs bankpropensity-demo-ci
                 exit 1
               fi
+              python scripts/run_local_readiness_load.py \
+                --base-url http://127.0.0.1:8000 \
+                --duration-seconds 45 \
+                --workers 4 \
+                --output artifacts/ci_local_load_baseline.json
               exit 0
             fi
             sleep 2
           done
           docker logs bankpropensity-demo-ci
           exit 1
+
+      - name: Upload local CI readiness baseline
+        uses: actions/upload-artifact@v4.6.2
+        with:
+          name: bankpropensity-ci-local-load-baseline
+          path: artifacts/ci_local_load_baseline.json
+          if-no-files-found: error
 
   browser-e2e:
     runs-on: ubuntu-latest
