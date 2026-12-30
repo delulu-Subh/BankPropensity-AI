@@ -1,7 +1,7 @@
 """Scheduled, tenant-scoped drift and delayed-outcome monitoring.
 
-Run one invocation per organization from a scheduler. The web-runtime DSN keeps
-PostgreSQL RLS active; this command intentionally cannot enumerate other tenants.
+Run one invocation per organization from a scheduler. A dedicated monitor-runtime
+DSN keeps PostgreSQL RLS active; this command intentionally cannot enumerate tenants.
 """
 from __future__ import annotations
 
