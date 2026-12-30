@@ -211,6 +211,17 @@ def test_registry_requires_approval_and_supports_promotion_and_rollback(tmp_path
         if version["model_run_id"] == run_a
     )["lifecycle_state"] == "approved"
 
+    with pytest.raises(ModelRegistryError, match="approver cannot independently promote"):
+        transition_model_registry(
+            db,
+            organization_id=org["id"],
+            actor_user_id=reviewer["id"],
+            model_run_id=run_b,
+            action="rollback",
+            target_model_run_id=run_a,
+            note="Reviewer attempted to roll back a version they approved",
+        )
+
     rolled_back = transition_model_registry(
         db,
         organization_id=org["id"],
