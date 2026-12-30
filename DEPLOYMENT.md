@@ -242,3 +242,8 @@ A local SQLite test suite and a small `/health` load smoke test do not demonstra
 The PostgreSQL integration workflow boots two isolated PostgreSQL 16 clusters with certificate-verified TLS, migrates both, and provisions the same runtime roles. It inserts a known database marker and artifact marker, creates an AES-256-GCM encrypted backup from the source cluster, restores it to the separate recovery cluster and a new artifact directory, then verifies both markers. The workflow uploads `ci_backup_restore_drill.json` with observed backup/restore timings and backup size.
 
 This is an automated recovery-code integration test in disposable CI infrastructure. It does **not** prove off-site durability, AWS S3/KMS/IAM access, production traffic recovery, operational RPO, or production RTO. The measured restore timing excludes infrastructure provisioning, service warm-up, DNS, secret retrieval, external storage latency and traffic cutover. Production RPO/RTO remain unmeasured until the same exercise is run against an approved isolated production-equivalent environment and the full recovery process is timed.
+
+
+## Local CI readiness load baseline
+
+The container build job sends four concurrent workers to the loopback-only readiness endpoint for 45 seconds and stores request rate, error rate and p50/p95/p99 response latency in `ci_local_load_baseline.json`. This is an inexpensive regression signal for the containerized demo process. It is not authenticated traffic, an ML workload, a sustained soak test or a production-equivalent capacity test; it must not be used to set customer-facing SLA limits.
