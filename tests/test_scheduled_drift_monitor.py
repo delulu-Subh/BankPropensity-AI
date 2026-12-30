@@ -163,6 +163,14 @@ def test_scheduled_drift_monitor_records_alerts_and_rechecks_matured_outcomes(
         "model.drift.alert.high",
         "model.drift.alert.moderate",
     ]
+    with db.transaction(org_id=org["id"]) as session:
+        queued = session.fetchall(
+            "SELECT state, attempt_count, drift_status FROM model_drift_alert_outbox "
+            "WHERE organization_id = ? ORDER BY drift_status",
+            (org["id"],),
+        )
+    assert len(queued) == 2
+    assert all(item["state"] == "pending" and item["attempt_count"] == 0 for item in queued)
 
 
 def test_scheduled_drift_monitor_refuses_unbounded_pair_counts(tmp_path):
@@ -171,4 +179,86 @@ def test_scheduled_drift_monitor_refuses_unbounded_pair_counts(tmp_path):
         scheduled.run_scheduled_drift_monitor(
             app.extensions["db"], _StorageStub(),
             organization_id=org["id"], max_pairs=501,
+        )
+
+
+
+def test_drift_alert_outbox_retries_delivery_and_uses_idempotent_event_ids(tmp_path, monkeypatch):
+    application, org, _user = _seed_org_and_production_model(tmp_path)
+    db = application.extensions["db"]
+    storage = _StorageStub()
+
+    monkeypatch.setattr(
+        scheduled,
+        "analyze_model_drift",
+        lambda _bundle, _frame: {
+            "drift": {"status": "high_drift_signal", "summary": {"features_compared": 2}},
+            "performance": {"labels_available": False},
+        },
+    )
+    result = scheduled.run_scheduled_drift_monitor(
+        db, storage, organization_id=org["id"], max_pairs=10
+    )
+    assert result["alerts_recorded"] == 1
+
+    calls = []
+    def fail_once(url, secret, payload):
+        calls.append((url, secret, payload))
+        raise TimeoutError("test transport timeout")
+
+    first = scheduled.dispatch_pending_drift_alerts(
+        db,
+        organization_id=org["id"],
+        webhook_url="https://alerts.example.test/bankpropensity",
+        webhook_secret="s" * 40,
+        send=fail_once,
+    )
+    assert first["attempted"] == 1
+    assert first["retry_scheduled"] == 1
+    assert first["pending"] == 1
+    stable_alert_id = calls[0][2]["alert_id"]
+    assert calls[0][2]["organization_id"] == org["id"]
+    assert calls[0][2]["event"] == "bankpropensity.model.drift.detected"
+
+    with db.transaction(org_id=org["id"], immediate=True) as session:
+        session.execute(
+            "UPDATE model_drift_alert_outbox SET next_attempt_at = ? "
+            "WHERE organization_id = ? AND id = ?",
+            (utcnow_iso(), org["id"], stable_alert_id),
+        )
+
+    delivered_payloads = []
+    def succeed(url, secret, payload):
+        delivered_payloads.append(payload)
+
+    second = scheduled.dispatch_pending_drift_alerts(
+        db,
+        organization_id=org["id"],
+        webhook_url="https://alerts.example.test/bankpropensity",
+        webhook_secret="s" * 40,
+        send=succeed,
+    )
+    assert second["delivered"] == 1
+    assert second["pending"] == 0
+    assert delivered_payloads[0]["alert_id"] == stable_alert_id
+    with db.transaction(org_id=org["id"]) as session:
+        saved = session.fetchone(
+            "SELECT state, attempt_count, delivered_at, last_error "
+            "FROM model_drift_alert_outbox WHERE organization_id = ? AND id = ?",
+            (org["id"], stable_alert_id),
+        )
+    assert saved["state"] == "delivered"
+    assert saved["attempt_count"] == 2
+    assert saved["delivered_at"]
+    assert saved["last_error"] is None
+
+
+def test_drift_alert_delivery_rejects_non_https_endpoints(tmp_path):
+    app, org, _user = _seed_org_and_production_model(tmp_path)
+    with pytest.raises(ValueError, match="HTTPS"):
+        scheduled.dispatch_pending_drift_alerts(
+            app.extensions["db"],
+            organization_id=org["id"],
+            webhook_url="http://alerts.example.test/bankpropensity",
+            webhook_secret="s" * 40,
         )
