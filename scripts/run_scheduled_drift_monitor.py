@@ -268,7 +268,9 @@ def _post_signed_alert(
         or parsed.password
         or parsed.fragment
     ):
-        raise ValueError("The drift alert endpoint must be an HTTPS URL without user-info or fragment.")
+        raise ValueError(
+            "The drift alert endpoint must be HTTPS without user-info or a fragment."
+        )
     if len(webhook_secret) < 32:
         raise ValueError("The drift alert signing secret must contain at least 32 characters.")
 
@@ -327,7 +329,9 @@ def dispatch_pending_drift_alerts(
             or parsed.password
             or parsed.fragment
         ):
-            raise ValueError("The drift alert endpoint must be an HTTPS URL without user-info or fragment.")
+            raise ValueError(
+                "The drift alert endpoint must be HTTPS without user-info or a fragment."
+            )
         if len(secret) < 32:
             raise ValueError("Set a 32-character minimum BANKPROPENSITY_ALERT_WEBHOOK_SECRET.")
     sender = send or _post_signed_alert
@@ -352,7 +356,8 @@ def dispatch_pending_drift_alerts(
                 attempt_number = int(row["attempt_count"]) + 1
                 session.execute(
                     "UPDATE model_drift_alert_outbox SET state = 'sending', "
-                    "attempt_count = ?, last_attempt_at = ?, lease_expires_at = ?, last_error = NULL "
+                    "attempt_count = ?, last_attempt_at = ?, lease_expires_at = ?, "
+                    "last_error = NULL "
                     "WHERE organization_id = ? AND id = ?",
                     (
                         attempt_number,
