@@ -56,3 +56,10 @@ Restore into a separate, empty PostgreSQL target and a new artifact path using `
 ## Explicitly unconfigured
 
 No AWS bucket, KMS key, IAM user/role, OIDC trust relationship, or backup object was created by this repository change. All values in the policy files are placeholders. Apply the policies in the AWS account and verify them with AWS IAM Access Analyzer / policy simulation before use.
+
+
+## Dedicated scheduled-monitor IAM role
+
+Do not attach the web/worker application policy to the scheduled monitor. The monitor only reads model and dataset artifacts; its database role owns the report/outbox writes. Create a separate IAM role for each Render monitor Cron service using the exact service OIDC subject (or a separately restricted operator-managed credential where OIDC is unavailable). Attach `production-monitor-readonly-policy.json` to that role and set its ARN as `AWS_ROLE_ARN` on that Cron service. The policy grants only `s3:ListBucket` scoped to the application prefix, `s3:GetObject` under that prefix, and `kms:Decrypt` on the artifact KMS key. It cannot upload, overwrite, delete, change bucket policy or access the backup bucket.
+
+Use the same customer-managed KMS key for server-side encrypted artifact reads. The monitor role must not receive backup-bucket access, backup-operator permissions, `s3:PutObject`, `s3:DeleteObject`, or KMS key administration privileges.
