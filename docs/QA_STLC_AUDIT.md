@@ -17,7 +17,7 @@ This audit separates application-code evidence from live operational evidence. P
 | P1 | Real PostgreSQL, Redis/Valkey TLS, S3/KMS and least-privilege cloud IAM integration. | Code and test contracts exist; live configuration unproven |
 | P1 | Independent penetration test / authenticated DAST. | Not performed; CodeQL and CI security checks are not substitutes |
 | P1 | Authenticated application load, soak, stress and worker-chaos measurements. | Local CI readiness baseline measured; authenticated production-equivalent load/soak/chaos remains open |
-| P2 | Pillow CVE-2026-137940. | Resolved in manifests by requiring Pillow >=13.1.0,<14; dependency audit reruns without a vulnerability ignore |
+| P2 | Pillow CVE-2026-137940. | Open — PyPI latest is 13.0.0; upstream lists 13.1.0 as patched but that release is not yet installable. Source guard confirms no direct/dynamic Pillow or ImageMath use and upload formats remain tabular. Dependency audit must continue reporting this finding. |
 | P2 | Python 3.13 support in CI. | Passed on Python 3.13 in latest nine-job PR workflow |
 | P2 | Full screen-reader, manual contrast and actual 200% zoom validation. | Manual validation outstanding |
 | P2 | Historical audit snapshot drift. | This status update supersedes the earlier 2.3.31/2.3.30 snapshot rows below |
@@ -35,7 +35,7 @@ No paid resources were provisioned and no production/customer data should be sen
 
 ## Existing CI evidence
 
-GitHub Actions run [52647819588](https://github.com/delulu-Subh/BankPropensity-AI/actions/runs/52647819588) passed **9/9 jobs** on candidate `2.3.36` / commit `6d297a6028baefb4a59f13a191024337727f9a32`: Python 3.10/3.11/3.12/3.13, PostgreSQL integration including encrypted backup/restore, authenticated browser E2E, fixed-seed + repeated nested-CV benchmarks, dependency audit and container build + local readiness baseline. Each Python suite reported **461 passed, 1 skipped**. CodeQL run [52647819652](https://github.com/delulu-Subh/BankPropensity-AI/actions/runs/52647819652) passed both Python and GitHub Actions analyses.
+GitHub Actions run [52647819588](https://github.com/delulu-Subh/BankPropensity-AI/actions/runs/52647819588) passed **9/9 jobs** on candidate `2.3.36` / commit `6d297a6028baefb4a59f13a191024337727f9a32`: Python 3.10/3.11/3.12/3.13, PostgreSQL integration including encrypted backup/restore, authenticated browser E2E, fixed-seed + repeated nested-CV benchmarks, dependency audit and container build + local readiness baseline. Each Python suite reported **461 passed, 1 skipped**. CodeQL run [52647819652](https://github.com/delulu-Subh/BankPropensity-AI/actions/runs/52647819652) passed both Python and GitHub Actions analyses. A later attempt to require Pillow 13.1.0 failed because PyPI/CI indexes only offer 13.0.0 as of this assessment; that invalid constraint was reverted. Do not count the Pillow advisory as resolved.
 
 ## Phase 1 — Functional and edge-case test matrix
 
