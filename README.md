@@ -7,7 +7,7 @@
 
 **Current source release:** `2.3.36` · **Verified merge commit:** [`4c2a87d`](https://github.com/delulu-Subh/BankPropensity-AI/commit/4c2a87d7fc24cfb41b3ad7defc70a9f6e41fafaa)
 
-The verified merge commit passed **9/9 CI jobs** and **2/2 CodeQL analyses**. [Original release CI evidence](https://github.com/delulu-Subh/BankPropensity-AI/actions/runs/52698482519) · [Latest main-branch CI (9/9)](https://github.com/delulu-Subh/BankPropensity-AI/actions/runs/52702884934) · [Latest CodeQL (2/2)](https://github.com/delulu-Subh/BankPropensity-AI/actions/runs/52702884917).
+The original 2.3.36 release passed **9/9 CI jobs** and **2/2 CodeQL analyses**. The separately deployed application commit also passed **9/9 CI jobs** and **2/2 CodeQL analyses**. [Original release CI evidence](https://github.com/delulu-Subh/BankPropensity-AI/actions/runs/52698482519) · [Deployed application commit CI](https://github.com/delulu-Subh/BankPropensity-AI/actions/runs/52702884934) · [Deployed application commit CodeQL](https://github.com/delulu-Subh/BankPropensity-AI/actions/runs/52702884917).
 
 **Live deployment verified:** The public Render demo is running application package `2.3.36` from [main commit `9ef0866`](https://github.com/delulu-Subh/BankPropensity-AI/commit/9ef0866ac31e810e4be8d96840f9bb6a9646d12a). Render marked deployment [`dep-dcqb5snule7c73es34d0`](https://dashboard.render.com/web/srv-dcockdsipgvc73f1kmug) **live** on 2026-12-30. The homepage returned HTTP 200 and the configured `/health/ready` endpoint repeatedly returned HTTP 200 on the new instance.
 
