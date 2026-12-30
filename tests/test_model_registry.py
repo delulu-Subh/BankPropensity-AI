@@ -214,7 +214,7 @@ def test_registry_requires_approval_and_supports_promotion_and_rollback(tmp_path
     rolled_back = transition_model_registry(
         db,
         organization_id=org["id"],
-        actor_user_id=reviewer["id"],
+        actor_user_id=release_manager["id"],
         model_run_id=run_b,
         action="rollback",
         target_model_run_id=run_a,
