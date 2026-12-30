@@ -2299,7 +2299,14 @@ def test_postgres_monitor_identity_is_tenant_scoped_and_least_privilege():
             with monitor_db.transaction(org_id=str(organization_id)) as session:
                 session.fetchall("SELECT id FROM audit_events")
 
-        for table in ("organizations", "memberships", "users", "jobs", "job_outbox", "idempotency_keys"):
+        for table in (
+            "organizations",
+            "memberships",
+            "users",
+            "jobs",
+            "job_outbox",
+            "idempotency_keys",
+        ):
             with pytest.raises(psycopg.errors.InsufficientPrivilege):
                 with monitor_db.transaction(org_id=str(organization_id)) as session:
                     session.fetchall(f"SELECT * FROM {table} LIMIT 1")
