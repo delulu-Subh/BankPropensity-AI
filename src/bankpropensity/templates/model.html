@@ -68,8 +68,8 @@
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
           <input type="hidden" name="action" value="rollback">
           <input type="hidden" name="target_model_run_id" value="{{ version.model_run_id }}">
-          <label>Rollback to approved version v{{ version.version }}</label>
-          <input name="note" minlength="8" maxlength="500" placeholder="Reason for rollback" required>
+          <label for="registry-rollback-note-{{ version.version }}">Rollback to approved version v{{ version.version }} · reason</label>
+          <input id="registry-rollback-note-{{ version.version }}" name="note" minlength="8" maxlength="500" placeholder="Reason for rollback" required>
           <button class="button secondary" type="submit">Rollback to v{{ version.version }}</button>
         </form>
       {% endfor %}
