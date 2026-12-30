@@ -420,6 +420,16 @@ jobs:
         env:
           BANKPROPENSITY_INSTANCE: ${{ runner.temp }}/bankpropensity-browser-ml-e2e
         run: python scripts/browser_ml_workflow_test.py http://127.0.0.1:8001
+      - name: Run authenticated dynamic security probes against the isolated CI app
+        env:
+          BANKPROPENSITY_INSTANCE: ${{ runner.temp }}/bankpropensity-browser-ml-e2e
+        run: python scripts/browser_authenticated_security_probe.py http://127.0.0.1:8001
+      - name: Upload authenticated security probe evidence
+        uses: actions/upload-artifact@v4.6.2
+        with:
+          name: bankpropensity-authenticated-security-probe
+          path: artifacts/authenticated_security_probe.json
+          if-no-files-found: error
       - name: Capture authenticated ML application logs on failure
         if: failure()
         run: |
