@@ -138,3 +138,14 @@ Categorical pairwise association is summarized with bias-corrected Cramer's V. B
 ## Explicit scope boundary
 
 The target product is a structured tabular analytics and ML platform. It is not an arbitrary parser for PDFs, images, audio, video, or unrestricted unstructured content. It does not promise every algorithm for every dataset, and it does not make autonomous lending, creditworthiness, fraud, or other consequential decisions. Unsupported input or task combinations must fail safely with an actionable explanation.
+
+
+## Independent security and accessibility closeout (2.3.36)
+
+- [x] Add authenticated dynamic security regression probes in an isolated CI browser environment for session rotation, secure cookie attributes, CSRF rejection, open redirects, reflected XSS output encoding, security headers and cross-tenant dataset/job lookups.
+- [x] Expand axe-core checks to authenticated workspace, dataset, model, job and audit collection views in addition to the existing upload/training/prediction/batch/model-registry pages.
+- [x] Prepare an independent security-assessment scope with explicit staging-only boundaries, test identities, prohibited tests, evidence and retest requirements.
+- [x] Prepare a manual assistive-technology test plan covering NVDA, Narrator, VoiceOver, keyboard, dynamic announcements, contrast, forced-colors and actual 200%/400% zoom.
+- [ ] Execute a formal independent penetration test and authenticated DAST against an authorized isolated staging environment.
+- [ ] Execute human assistive-technology testing and record signed browser/AT results.
+- [ ] Resolve the Pillow CVE-2026-137940 when upstream publishes an installable patched Pillow release; keep the dependency audit finding visible until then.
