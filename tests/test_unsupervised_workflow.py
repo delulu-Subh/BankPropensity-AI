@@ -228,7 +228,7 @@ def test_anomaly_summary_compares_isolation_forest_with_local_outlier_factor():
     assert comparison["n_neighbors"] <= 35
     assert 0.0 <= comparison["top_k_overlap_pct"] <= 100.0
     covariance = summary["elliptic_envelope_comparison"]
-    assert covariance["available"] is True
+    assert covariance["available"] is True, covariance
     assert covariance["method"] == "elliptic_envelope_robust_covariance"
     assert covariance["comparison_sample_rows"] == len(frame)
     assert 0.0 <= covariance["top_k_overlap_pct"] <= 100.0
