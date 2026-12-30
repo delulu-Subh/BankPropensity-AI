@@ -32,6 +32,7 @@ prod = [
 dev = [
   "pytest>=8.0,<10",
   "ruff>=0.5,<1",
+  "PyYAML>=6.0,<7",
 ]
 parquet = [
   "pyarrow>=18,<22",
