@@ -14,8 +14,8 @@ import pandas as pd
 from openpyxl import Workbook
 from scipy import sparse
 from sklearn.cluster import MiniBatchKMeans
-from sklearn.covariance import EllipticEnvelope
 from sklearn.compose import ColumnTransformer
+from sklearn.covariance import EllipticEnvelope
 from sklearn.ensemble import IsolationForest
 from sklearn.impute import SimpleImputer
 from sklearn.metrics import adjusted_rand_score, silhouette_score
