@@ -111,6 +111,8 @@ def test_production_runtime_services_require_separate_manual_tls_and_storage_inp
         _assert_manual_secret(env, "BANKPROPENSITY_RATE_LIMIT_STORAGE_URI")
         _assert_manual_secret(env, "BANKPROPENSITY_S3_BUCKET")
         _assert_manual_secret(env, "BANKPROPENSITY_S3_KMS_KEY_ID")
+        _assert_manual_secret(env, "AWS_ACCESS_KEY_ID")
+        _assert_manual_secret(env, "AWS_SECRET_ACCESS_KEY")
 
     _assert_manual_secret(web, "BANKPROPENSITY_DATABASE_URL")
     _assert_manual_secret(worker, "BANKPROPENSITY_WORKER_DATABASE_URL")
@@ -134,6 +136,8 @@ def test_production_monitor_is_tenant_scoped_and_alert_delivery_is_explicit():
         "BANKPROPENSITY_ALERT_WEBHOOK_SECRET",
         "BANKPROPENSITY_S3_BUCKET",
         "BANKPROPENSITY_S3_KMS_KEY_ID",
+        "AWS_ACCESS_KEY_ID",
+        "AWS_SECRET_ACCESS_KEY",
     ):
         _assert_manual_secret(environment, name)
 
