@@ -11,7 +11,6 @@ while (($#)); do
       exit 2
     fi
     output_file="$2"
-    args+=("--file" "-")
     shift 2
   else
     args+=("$1")
