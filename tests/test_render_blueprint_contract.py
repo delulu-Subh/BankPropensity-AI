@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,12 @@ def _load_yaml(path: str) -> dict[str, Any]:
 
     loaded = yaml.safe_load((ROOT / path).read_text(encoding="utf-8"))
     assert isinstance(loaded, dict), f"{path} must contain a YAML mapping"
+    return loaded
+
+
+def _load_json(path: str) -> dict[str, Any]:
+    loaded = json.loads((ROOT / path).read_text(encoding="utf-8"))
+    assert isinstance(loaded, dict), f"{path} must contain a JSON object"
     return loaded
 
 
@@ -159,3 +166,51 @@ def test_generated_shared_secrets_are_not_hardcoded():
     ):
         assert environment[name].get("generateValue") is True
         assert "value" not in environment[name]
+
+def test_monitor_iam_policy_is_read_only_and_prefix_scoped():
+    policy = _load_json("infra/aws/production-monitor-readonly-policy.json")
+    statements = policy.get("Statement")
+    assert isinstance(statements, list)
+
+    actions: set[str] = set()
+    for statement in statements:
+        action = statement["Action"]
+        actions.update(action if isinstance(action, list) else [action])
+
+    assert actions == {"s3:ListBucket", "s3:GetObject", "kms:Decrypt"}
+    list_statement = next(s for s in statements if s["Action"] == "s3:ListBucket")
+    assert list_statement["Condition"]["StringLike"]["s3:prefix"] == [
+        "bankpropensity-production",
+        "bankpropensity-production/*",
+    ]
+    object_statement = next(s for s in statements if s["Action"] == "s3:GetObject")
+    assert object_statement["Resource"].endswith("/bankpropensity-production/*")
+    kms_statement = next(s for s in statements if s["Action"] == "kms:Decrypt")
+    assert kms_statement["Condition"]["StringEquals"]["kms:ViaService"] == (
+        "s3.ap-southeast-1.amazonaws.com"
+    )
+
+
+def test_application_iam_policy_cannot_access_backup_bucket():
+    policy = _load_json("infra/aws/production-app-role-policy.json")
+    statements = policy.get("Statement")
+    assert isinstance(statements, list)
+
+    for statement in statements:
+        resource = statement["Resource"]
+        resources = resource if isinstance(resource, list) else [resource]
+        assert all("backup" not in item.lower() for item in resources)
+
+    object_statement = next(
+        statement for statement in statements if statement["Sid"] == "ManageOnlyApplicationObjects"
+    )
+    assert object_statement["Resource"].endswith("/bankpropensity-production/*")
+    actions = object_statement["Action"]
+    assert set(actions) == {
+        "s3:GetObject",
+        "s3:PutObject",
+        "s3:DeleteObject",
+        "s3:AbortMultipartUpload",
+        "s3:ListMultipartUploadParts",
+    }
+
