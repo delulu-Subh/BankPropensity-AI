@@ -62,7 +62,8 @@ def _seed_org_and_production_model(tmp_path):
         session.execute(
             "INSERT INTO datasets "
             "(id, organization_id, created_by, filename, extension, object_key, metadata, "
-            "metadata_schema_version, row_count, column_count, size_bytes, sha256, status, created_at) "
+            "metadata_schema_version, row_count, column_count, "
+            "size_bytes, sha256, status, created_at) "
             "VALUES (?, ?, ?, 'training.csv', '.csv', ?, '{}', 2, 100, 2, 1000, ?, 'ready', ?)",
             (
                 dataset_id, org["id"], user["id"],
@@ -75,10 +76,14 @@ def _seed_org_and_production_model(tmp_path):
             "positive_label, object_key, artifact_sha256, metadata, metadata_schema_version, "
             "status, created_at, completed_at) "
             "VALUES (?, ?, ?, ?, 'Logistic Regression', 'outcome', 'yes', ?, ?, "
-            "'{"task_type":"binary_classification"}', 2, 'succeeded', ?, ?)",
+            "?, 2, 'succeeded', ?, ?)",
             (
                 run_id, org["id"], dataset_id, user["id"],
-                f"org/{org['id']}/models/{run_id}.joblib", "e" * 64, now, now,
+                f"org/{org['id']}/models/{run_id}.joblib",
+                "e" * 64,
+                json.dumps({"task_type": "binary_classification"}),
+                now,
+                now,
             ),
         )
         session.execute(
@@ -105,7 +110,9 @@ def _seed_org_and_production_model(tmp_path):
     return app, org, user
 
 
-def test_scheduled_drift_monitor_records_alerts_and_rechecks_matured_outcomes(tmp_path, monkeypatch):
+def test_scheduled_drift_monitor_records_alerts_and_rechecks_matured_outcomes(
+    tmp_path, monkeypatch
+):
     application, org, _user = _seed_org_and_production_model(tmp_path)
     db = application.extensions["db"]
     storage = _StorageStub()
