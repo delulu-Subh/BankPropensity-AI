@@ -139,7 +139,7 @@ k6 run performance/k6_authenticated_ml_flow.js
 | Additional anomaly method | Bounded Elliptic Envelope comparison | Passed on current head in CI run 52690894533 as part of the benchmark gate. |
 | CI backup/restore drill | Separate PostgreSQL 16 target with verified TLS, encrypted backup, restored DB + artifact marker | Passed in CI; 102,438-byte backup; observed backup 0.1956 s / restore 0.2532 s; production RPO/RTO unmeasured. |
 | Local readiness baseline | Four workers × 45 seconds | Passed in CI; 20,620 requests; 0% errors; p95 11.822 ms; not production capacity evidence. |
-| Render production candidate | Separate non-auto-sync Blueprint with managed PostgreSQL, KV, web, worker and per-tenant Cron | Creation/first-planning attempt blocked with `need_payment_info`; no successful planned sync or production Blueprint is present in the latest workspace inventory. No paid resources created and public demo unchanged. |
+| Render production candidate | Separate non-auto-sync Blueprint with managed PostgreSQL, KV, web, worker and per-tenant Cron; explicitly declares separate manual AWS key pairs for web, worker and monitor | Creation/first-planning attempt blocked with `need_payment_info`; no successful planned sync or production Blueprint is present in the latest workspace inventory. YAML contract test now requires scoped IAM credentials; no paid resources created and public demo unchanged. |
 | Current QA audit refresh | Align audit record to 2.3.36 and current CI/Render inventory | Updated on remediation branch; this report is not a production approval. |
 
 ## Production release gate
