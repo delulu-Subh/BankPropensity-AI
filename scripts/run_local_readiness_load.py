@@ -27,7 +27,11 @@ def main() -> int:
     parser.add_argument("--base-url", default="http://127.0.0.1:8000")
     parser.add_argument("--duration-seconds", type=int, default=45)
     parser.add_argument("--workers", type=int, default=4)
-    parser.add_argument("--output", type=Path, default=Path("artifacts/ci_local_load_baseline.json"))
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=Path("artifacts/ci_local_load_baseline.json"),
+    )
     args = parser.parse_args()
     if not 10 <= args.duration_seconds <= 300:
         parser.error("--duration-seconds must be between 10 and 300.")
