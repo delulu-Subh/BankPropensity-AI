@@ -17,7 +17,7 @@ This audit separates application-code evidence from live operational evidence. P
 | P1 | Real PostgreSQL, Redis/Valkey TLS, S3/KMS and least-privilege cloud IAM integration. | Code, separate monitor DB role and read-only monitor IAM policy template exist; live configuration unproven |
 | P1 | Independent penetration test / authenticated DAST. | Independent assessment not performed. An authenticated dynamic security probe is added to CI; formal DAST and independent pentest remain open. Assessment scope and safe rules are documented. |
 | P1 | Authenticated application load, soak, stress and worker-chaos measurements. | Local CI readiness baseline measured; authenticated production-equivalent load/soak/chaos remains open |
-| P2 | Pillow CVE-2026-137940. | Open — PyPI latest is 13.0.0; upstream lists 13.1.0 as patched but that release is not yet installable. Source guard confirms no direct/dynamic Pillow or ImageMath use and upload formats remain tabular. Dependency audit must continue reporting this finding. |
+| P2 | Pillow CVE-2026-137940. | Open with a narrowly scoped, temporary one-CVE CI exception. As of 2026-12-30, GitHub's reviewed advisory lists no patched PyPI release; maintainers currently schedule Pillow 13.1.0 for 2027-01-02, which is still in the future. The source guard blocks new Pillow/ImageMath references and upload-format expansion. Recheck on or after 2027-01-02; other dependency findings remain blocking. |
 | P2 | Python 3.13 support in CI. | Passed on Python 3.13 in latest nine-job PR workflow |
 | P2 | Full screen-reader, manual contrast and actual 200%/400% zoom validation. | Manual execution outstanding; detailed AT test plan prepared. axe-core scans are expanded to authenticated workspace/list pages and remain non-certifying. |
 | P2 | Historical audit snapshot drift. | This status update supersedes the earlier 2.3.31/2.3.30 snapshot rows below |
@@ -35,7 +35,7 @@ No paid resources were provisioned and no production/customer data should be sen
 
 ## Existing CI evidence
 
-GitHub Actions run [52647819588](https://github.com/delulu-Subh/BankPropensity-AI/actions/runs/52647819588) passed **9/9 jobs** on candidate `2.3.36` / commit `6d297a6028baefb4a59f13a191024337727f9a32`: Python 3.10/3.11/3.12/3.13, PostgreSQL integration including encrypted backup/restore, authenticated browser E2E, fixed-seed + repeated nested-CV benchmarks, dependency audit and container build + local readiness baseline. Each Python suite reported **461 passed, 1 skipped**. CodeQL run [52647819652](https://github.com/delulu-Subh/BankPropensity-AI/actions/runs/52647819652) passed both Python and GitHub Actions analyses. A later attempt to require Pillow 13.1.0 failed because PyPI/CI indexes only offer 13.0.0 as of this assessment; that invalid constraint was reverted. Do not count the Pillow advisory as resolved.
+Historical full-green evidence: GitHub Actions run [52647819588](https://github.com/delulu-Subh/BankPropensity-AI/actions/runs/52647819588) passed **9/9 jobs** on candidate `2.3.36` / commit `6d297a6028baefb4a59f13a191024337727f9a32`: Python 3.10/3.11/3.12/3.13, PostgreSQL integration including encrypted backup/restore, authenticated browser E2E, fixed-seed + repeated nested-CV benchmarks, dependency audit and container build + local readiness baseline. Each Python suite reported **461 passed, 1 skipped**. CodeQL run [52647819652](https://github.com/delulu-Subh/BankPropensity-AI/actions/runs/52647819652) passed both Python and GitHub Actions analyses. This is historical evidence for that commit, not proof that later remediation commits are green. The later Pillow 13.1.0 pin attempt was reverted because the package was not published.
 
 ## Phase 1 — Functional and edge-case test matrix
 
@@ -129,10 +129,18 @@ k6 run performance/k6_authenticated_ml_flow.js
 | Python 3.13 CI matrix | Verify the supported interpreter used in the developer environment | Passed in full CI matrix |
 | CodeQL Python + Actions workflows | Add scheduled and PR/push static security analysis | Both analyses passed on candidate head |
 | Authenticated ML k6 workflow | Measure upload/profile → train → poll → predict → XLSX against staging | Script exists; isolated staging workload has not been run |
-| Authenticated dynamic security probes | Session rotation, cookie flags, CSRF rejection, redirect/XSS handling, security headers and tenant IDOR against local CI server | Added to browser-e2e workflow; first CI execution pending |
+| Authenticated dynamic security probes | Session rotation, cookie flags, CSRF rejection, redirect/XSS handling, security headers and tenant IDOR against local CI server | Added to browser-e2e workflow; independent DAST and external retest remain open |
 | Independent pentest scope | Scope, asset boundaries, test identities, prohibited actions, evidence and retest criteria | Prepared in `docs/SECURITY_ASSESSMENT_SCOPE.md`; independent assessment not commissioned |
 | Manual assistive-technology plan | NVDA, Narrator, VoiceOver, keyboard, zoom, contrast and dynamic announcements | Prepared in `docs/ACCESSIBILITY_MANUAL_TEST_PLAN.md`; human execution and sign-off pending |
-| Model registry | Tenant-scoped register/approve/promote/rollback/retire and append-only history | Added; browser E2E and unit tests passed |\n| Scheduled drift and delayed outcomes | Per-tenant scans, persistent reports, dedicated monitor DB role and durable HMAC webhook outbox | Code and migrations added; operator provisioning and outbox retry tests added; live Cron/endpoint not configured |\n| Nested CV | Five outer folds × two repeats and three inner folds; inner-only model selection | CI benchmark passed and artifact uploaded |\n| Additional anomaly method | Bounded Elliptic Envelope comparison | Tests and CI passed |\n| CI backup/restore drill | Separate PostgreSQL 16 target with verified TLS, encrypted backup, restored DB + artifact marker | Passed in CI; 102,438-byte backup; observed backup 0.1956 s / restore 0.2532 s; production RPO/RTO unmeasured |\n| Local readiness baseline | Four workers × 45 seconds | Passed in CI; 20,620 requests; 0% errors; p95 11.822 ms; not production capacity evidence |\n| Current QA audit refresh | Align audit record to 2.3.36 and current CI/Render inventory | Updated on remediation branch |
+| Model registry | Tenant-scoped register/approve/promote/rollback/retire and append-only history | Added; browser E2E and unit tests passed |
+| Model registry | Tenant-scoped register/approve/promote/rollback/retire and append-only history | Maker/checker controls implemented: creators cannot approve/promote their own models, and approvers cannot promote/rollback the same version. Tests added; independent model-risk sign-off remains pending. |
+| Scheduled drift and delayed outcomes | Per-tenant scans, persistent reports, dedicated monitor DB role and durable HMAC webhook outbox | Code, PostgreSQL/SQLite migrations, least-privilege monitor role, per-tenant Cron definition and retry tests added. Live Cron, webhook receiver and secrets remain unconfigured. |
+| Nested CV | Five outer folds × two repeats and three inner folds; inner-only model selection | Previous full CI benchmark passed; re-run against current branch head pending. |
+| Additional anomaly method | Bounded Elliptic Envelope comparison | Previous full CI benchmark passed; re-run against current branch head pending. |
+| CI backup/restore drill | Separate PostgreSQL 16 target with verified TLS, encrypted backup, restored DB + artifact marker | Passed in CI; 102,438-byte backup; observed backup 0.1956 s / restore 0.2532 s; production RPO/RTO unmeasured. |
+| Local readiness baseline | Four workers × 45 seconds | Passed in CI; 20,620 requests; 0% errors; p95 11.822 ms; not production capacity evidence. |
+| Render production candidate | Separate non-auto-sync Blueprint with managed PostgreSQL, KV, web, worker and per-tenant Cron | Registered as a candidate only. Planning blocked with `need_payment_info`; no paid resources created and public demo unchanged. |
+| Current QA audit refresh | Align audit record to 2.3.36 and current CI/Render inventory | Updated on remediation branch; this report is not a production approval. |
 
 ## Production release gate
 
@@ -145,10 +153,23 @@ k6 run performance/k6_authenticated_ml_flow.js
 - [ ] Complete authenticated k6 baseline/spike/stress/soak tests and worker/database/Redis/storage chaos tests in staging.
 - [ ] Commission an independent penetration test and authenticated DAST using `docs/SECURITY_ASSESSMENT_SCOPE.md`; remediate and retest all Critical/High findings. The new CI dynamic probes are supplementary only.
 - [ ] Execute `docs/ACCESSIBILITY_MANUAL_TEST_PLAN.md` across NVDA/Firefox, NVDA/Chrome or Edge, Narrator/Edge and (where available) VoiceOver/Safari; complete keyboard, actual 200%/400% zoom, contrast and forced-colors review.
-- [ ] Resolve or formally accept the current Pillow advisory exception based on the upstream advisory and dependency reachability.
+- [ ] Obtain security-owner acceptance for the temporary one-CVE Pillow exception, then recheck PyPI/GHSA on or after 2027-01-02 and remove the ignore as soon as a verified fixed release is available.
 - [x] Review CI results for Python 3.10–3.13 and CodeQL on the remediation branch.
-- [x] Add a tenant-scoped model registry with approval, promotion, rollback and immutable event history.
-- [x] Add scheduled drift diagnostics and delayed-outcome rechecks with audit events; production cron scheduling and external alert delivery remain to be provisioned.
+- [x] Add a tenant-scoped model registry with maker/checker approval and separate release-manager promotion/rollback controls; independent model-risk approval remains open.
+- [x] Add scheduled drift diagnostics and delayed-outcome rechecks with audit events, a dedicated monitor PostgreSQL role, tenant-scoped durable alert outbox and per-tenant Cron definition; Render provisioning and webhook destination/secret remain open.
 - [x] Add repeated nested cross-validation and a bounded Elliptic Envelope anomaly comparison.
 
 **Final decision:** CI-verified application code is not the same as production-approved service. Production remains blocked until both P0 operational gates and the listed P1 evidence are complete.
+ 
+## Current deployment planning status — 2026-12-30
+
+The production candidate Blueprint `render-production.yaml` has been registered in the connected Render workspace with auto-sync disabled. Render could not generate a resource plan because the workspace has no payment method (`need_payment_info`). No managed PostgreSQL, Key Value, web, worker or Cron resource was provisioned. The existing public Free demo was not modified.
+
+The candidate requires a production database, TLS-verified Redis/Valkey, S3 artifact bucket, KMS key, service-specific least-privilege AWS identity, exact outbound IP allowlists, separate monitor login per tenant, and a configured signed-HTTPS incident receiver. The current Free workspace cannot use Render's Pro-only workload OIDC. These infrastructure dependencies remain open.
+
+## Current remediation branch changes
+
+- PostgreSQL monitor role migration and runtime validation reject superuser, RLS bypass, shared web/worker/runtime/definer membership, tenant-table ownership, and unrelated table/function privileges.
+- Durable drift alerts are written in the same tenant transaction as report/audit records. The outbox provides RLS, leases, bounded exponential retry, idempotency keys, HMAC-SHA256 signatures and dead-letter state. No notification is marked delivered until an HTTPS receiver returns success.
+- Model maker/checker separation is enforced in the registry. A model creator cannot approve/promote their own version; the approver cannot promote or roll back that version. External model-risk review remains a human approval gate.
+- The Pillow exception is recorded in `docs/DEPENDENCY_SECURITY_EXCEPTIONS.md`; CI ignores only CVE-2026-137940 and retains a source/format guard. It is not a clean dependency audit.
