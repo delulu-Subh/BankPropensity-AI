@@ -326,6 +326,43 @@ def main() -> int:
         # The model page and the feature-drift report are checked by axe-core.
         page.goto(f"{base_url}/models/{model_id}", wait_until="networkidle")
         assert_axe_clean(page, "Model evaluation page")
+
+        # Exercise the model registry through the authenticated owner UI.
+        page.get_by_label("Registration reason").fill(
+            "E2E registration after model-card review"
+        )
+        page.get_by_role("button", name="Register model version").click()
+        page.wait_for_load_state("networkidle")
+        page.get_by_label("Approval evidence / review reason").fill(
+            "E2E reviewer checked validation evidence"
+        )
+        page.get_by_role("button", name="Approve version").click()
+        page.wait_for_load_state("networkidle")
+        page.get_by_label("Promotion reason").fill(
+            "E2E promotion after explicit owner approval"
+        )
+        page.get_by_role("button", name="Promote to production").click()
+        page.wait_for_load_state("networkidle")
+        registry_response = page.context.request.get(
+            f"{base_url}/models/{model_id}/registry"
+        )
+        if registry_response.status != 200:
+            raise AssertionError(
+                f"Model registry read failed: HTTP {registry_response.status}."
+            )
+        registry_state = registry_response.json()
+        if (
+            registry_state.get("entry", {}).get("lifecycle_state") != "production"
+            or not any(
+                event.get("action") == "promoted"
+                for event in registry_state.get("events", [])
+            )
+        ):
+            raise AssertionError(
+                "Owner registry workflow did not persist production state and promotion history."
+            )
+        assert_axe_clean(page, "Promoted model registry page")
+
         drift_file = page.locator("#drift-file")
         if not drift_file.count():
             raise AssertionError("Model page does not expose the drift comparison form.")
