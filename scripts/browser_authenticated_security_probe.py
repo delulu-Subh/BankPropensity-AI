@@ -130,6 +130,7 @@ def main() -> int:
             wait_until="networkidle",
         )
         pre_login_cookies = anonymous.cookies(base_url)
+        session_cookie_names = {"bp_session", "__Host-bp_session"}
         login_page.locator("#login-email").fill(EMAIL_A)
         login_page.locator("#login-password").fill(PASSWORD)
         with login_page.expect_response(
@@ -164,15 +165,27 @@ def main() -> int:
         )
         post_login_cookies = anonymous.cookies(base_url)
         pre_session = next(
-            (cookie["value"] for cookie in pre_login_cookies if cookie["name"] == "session"),
+            (
+                cookie["value"]
+                for cookie in pre_login_cookies
+                if cookie["name"] in session_cookie_names
+            ),
             "",
         )
         post_session = next(
-            (cookie["value"] for cookie in post_login_cookies if cookie["name"] == "session"),
+            (
+                cookie["value"]
+                for cookie in post_login_cookies
+                if cookie["name"] in session_cookie_names
+            ),
             "",
         )
         session_cookie = next(
-            (cookie for cookie in post_login_cookies if cookie["name"] == "session"),
+            (
+                cookie
+                for cookie in post_login_cookies
+                if cookie["name"] in session_cookie_names
+            ),
             {},
         )
         _assert(
@@ -180,13 +193,15 @@ def main() -> int:
             "session-fixation-rotation",
             (
                 "The signed session cookie changes at successful authentication; "
+                f"cookie_name={session_cookie.get('name', '')!r}, "
                 f"pre_present={bool(pre_session)}, post_present={bool(post_session)}, "
                 f"cookie_changed={post_session != pre_session}."
             ),
             results,
         )
         _assert(
-            bool(session_cookie.get("httpOnly"))
+            session_cookie.get("name") in session_cookie_names
+            and bool(session_cookie.get("httpOnly"))
             and session_cookie.get("sameSite", "").lower() == "lax",
             "session-cookie-flags",
             "Authenticated session cookie is HttpOnly and SameSite=Lax.",
