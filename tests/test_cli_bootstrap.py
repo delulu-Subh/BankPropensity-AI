@@ -76,7 +76,6 @@ def test_bootstrap_dev_handles_interrupted_hidden_prompt_without_traceback(
         assert session.scalar("SELECT COUNT(*) FROM users") == 0
 
 
-
 def test_migrate_command_does_not_import_heavy_jobs_module(
     monkeypatch, tmp_path: Path, capsys
 ) -> None:
@@ -87,5 +86,8 @@ def test_migrate_command_does_not_import_heavy_jobs_module(
 
     assert cli.main(["migrate"]) == 0
 
-    output = json.loads(capsys.readouterr().out)
+    captured = capsys.readouterr()
+    output = json.loads(captured.out)
     assert output
+    assert "[bankpropensity.migrations] starting sqlite migration check" in captured.err
+    assert "[bankpropensity.migrations] migration check complete" in captured.err
