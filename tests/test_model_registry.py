@@ -82,6 +82,14 @@ def test_registry_requires_approval_and_supports_promotion_and_rollback(tmp_path
     dataset_id = "c" * 32
     _seed_successful_model(db, org["id"], user["id"], run_a, dataset_id)
     _seed_successful_model(db, org["id"], user["id"], run_b, dataset_id)
+    reviewer = provision_user(
+        db,
+        organization_id=org["id"],
+        email="independent-reviewer@example.test",
+        password="IndependentReviewer!123",
+        display_name="Independent Reviewer",
+        role="owner",
+    )
 
     registered_a = transition_model_registry(
         db,
@@ -104,23 +112,43 @@ def test_registry_requires_approval_and_supports_promotion_and_rollback(tmp_path
             note="Attempted early promotion",
         )
 
+    with pytest.raises(ModelRegistryError, match="cannot independently approve"):
+        transition_model_registry(
+            db,
+            organization_id=org["id"],
+            actor_user_id=user["id"],
+            model_run_id=run_a,
+            action="approve",
+            note="Creator attempted self approval",
+        )
+
     approved_a = transition_model_registry(
         db,
         organization_id=org["id"],
-        actor_user_id=user["id"],
+        actor_user_id=reviewer["id"],
         model_run_id=run_a,
         action="approve",
-        note="Reviewed metrics and limitations",
+        note="Independent reviewer checked metrics and limitations",
     )
     assert approved_a["entry"]["lifecycle_state"] == "approved"
+
+    with pytest.raises(ModelRegistryError, match="cannot promote or roll back"):
+        transition_model_registry(
+            db,
+            organization_id=org["id"],
+            actor_user_id=user["id"],
+            model_run_id=run_a,
+            action="promote",
+            note="Creator attempted self promotion",
+        )
 
     production_a = transition_model_registry(
         db,
         organization_id=org["id"],
-        actor_user_id=user["id"],
+        actor_user_id=reviewer["id"],
         model_run_id=run_a,
         action="promote",
-        note="Approved for limited production use",
+        note="Independent reviewer authorizes limited production use",
     )
     assert production_a["entry"]["lifecycle_state"] == "production"
 
@@ -135,7 +163,7 @@ def test_registry_requires_approval_and_supports_promotion_and_rollback(tmp_path
     transition_model_registry(
         db,
         organization_id=org["id"],
-        actor_user_id=user["id"],
+        actor_user_id=reviewer["id"],
         model_run_id=run_b,
         action="approve",
         note="Reviewed challenger validation evidence",
@@ -143,7 +171,7 @@ def test_registry_requires_approval_and_supports_promotion_and_rollback(tmp_path
     promoted_b = transition_model_registry(
         db,
         organization_id=org["id"],
-        actor_user_id=user["id"],
+        actor_user_id=reviewer["id"],
         model_run_id=run_b,
         action="promote",
         note="Promote challenger after approval",
@@ -158,7 +186,7 @@ def test_registry_requires_approval_and_supports_promotion_and_rollback(tmp_path
     rolled_back = transition_model_registry(
         db,
         organization_id=org["id"],
-        actor_user_id=user["id"],
+        actor_user_id=reviewer["id"],
         model_run_id=run_b,
         action="rollback",
         target_model_run_id=run_a,
