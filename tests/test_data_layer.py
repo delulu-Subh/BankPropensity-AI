@@ -19,6 +19,14 @@ def test_reader_rejects_unsupported_extension():
         read_dataset(BytesIO(b"data"), "dataset.txt")
 
 
+def test_dataset_reader_rejects_filesystem_paths(tmp_path):
+    path = tmp_path / "customers.csv"
+    path.write_text("age,outcome\n25,yes\n", encoding="utf-8")
+
+    with pytest.raises(DatasetReadError, match="filesystem paths are not accepted"):
+        read_dataset(path, "customers.csv")
+
+
 def test_reader_rejects_duplicate_columns_after_trim():
     with pytest.raises(DatasetReadError, match="unique"):
         read_dataset(BytesIO(b"age, age \n20,21\n"), "data.csv")
