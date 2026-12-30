@@ -125,6 +125,10 @@ services:
         value: bankpropensity-production
       - key: BANKPROPENSITY_S3_KMS_KEY_ID
         sync: false
+      - key: BANKPROPENSITY_ALERT_WEBHOOK_URL
+        sync: false
+      - key: BANKPROPENSITY_ALERT_WEBHOOK_SECRET
+        sync: false
       - key: AWS_REGION
         value: ap-southeast-1
 
