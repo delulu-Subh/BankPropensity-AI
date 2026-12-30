@@ -21,6 +21,10 @@ PASSWORD = "Browser-ML-E2E-Only-2026!"
 EMAIL = f"browser-ml-{uuid.uuid4().hex[:12]}@example.test"
 SECOND_PASSWORD = "Browser-ML-Tenant-B-Only-2026!"
 SECOND_EMAIL = f"browser-ml-b-{uuid.uuid4().hex[:12]}@example.test"
+REVIEWER_PASSWORD = "Browser-ML-Reviewer-Only-2026!"
+REVIEWER_EMAIL = f"browser-ml-reviewer-{uuid.uuid4().hex[:12]}@example.test"
+RELEASE_MANAGER_PASSWORD = "Browser-ML-Release-Only-2026!"
+RELEASE_MANAGER_EMAIL = f"browser-ml-release-{uuid.uuid4().hex[:12]}@example.test"
 
 
 def _seed_owner(instance: Path) -> str:
@@ -39,6 +43,22 @@ def _seed_owner(instance: Path) -> str:
             email=EMAIL,
             password=PASSWORD,
             display_name="Browser ML E2E Owner",
+            role="owner",
+        )
+        provision_user(
+            db,
+            organization_id=organization["id"],
+            email=REVIEWER_EMAIL,
+            password=REVIEWER_PASSWORD,
+            display_name="Browser ML E2E Independent Reviewer",
+            role="owner",
+        )
+        provision_user(
+            db,
+            organization_id=organization["id"],
+            email=RELEASE_MANAGER_EMAIL,
+            password=RELEASE_MANAGER_PASSWORD,
+            display_name="Browser ML E2E Release Manager",
             role="owner",
         )
         with db.transaction() as session:
@@ -343,17 +363,57 @@ def main() -> int:
         )
         page.get_by_role("button", name="Register model version").click()
         page.wait_for_load_state("networkidle")
-        page.get_by_label("Approval evidence / review reason").fill(
-            "E2E reviewer checked validation evidence"
+        # Enforce maker/checker using distinct authenticated users in the same tenant.
+        reviewer_page = browser.new_page()
+        reviewer_page.set_default_timeout(20_000)
+        reviewer_page.goto(f"{base_url}/login", wait_until="networkidle")
+        reviewer_page.locator("#login-email").fill(REVIEWER_EMAIL)
+        reviewer_page.locator("#login-password").fill(REVIEWER_PASSWORD)
+        with reviewer_page.expect_response(
+            lambda response: (
+                response.request.method == "POST"
+                and response.url.endswith("/login")
+            )
+        ) as reviewer_login_info:
+            reviewer_page.get_by_role("button", name=re.compile("Sign in")).click()
+        reviewer_login = reviewer_login_info.value
+        if reviewer_login.status != 302:
+            raise AssertionError(
+                f"Independent reviewer login failed: HTTP {reviewer_login.status}."
+            )
+        reviewer_page.wait_for_load_state("networkidle")
+        reviewer_page.goto(f"{base_url}/models/{model_id}", wait_until="networkidle")
+        reviewer_page.get_by_label("Approval evidence / review reason").fill(
+            "E2E independent reviewer checked validation evidence"
         )
-        page.get_by_role("button", name="Approve version").click()
-        page.wait_for_load_state("networkidle")
-        page.get_by_label("Promotion reason").fill(
-            "E2E promotion after explicit owner approval"
+        reviewer_page.get_by_role("button", name="Approve version").click()
+        reviewer_page.wait_for_load_state("networkidle")
+
+        release_page = browser.new_page()
+        release_page.set_default_timeout(20_000)
+        release_page.goto(f"{base_url}/login", wait_until="networkidle")
+        release_page.locator("#login-email").fill(RELEASE_MANAGER_EMAIL)
+        release_page.locator("#login-password").fill(RELEASE_MANAGER_PASSWORD)
+        with release_page.expect_response(
+            lambda response: (
+                response.request.method == "POST"
+                and response.url.endswith("/login")
+            )
+        ) as release_login_info:
+            release_page.get_by_role("button", name=re.compile("Sign in")).click()
+        release_login = release_login_info.value
+        if release_login.status != 302:
+            raise AssertionError(
+                f"Separate release-manager login failed: HTTP {release_login.status}."
+            )
+        release_page.wait_for_load_state("networkidle")
+        release_page.goto(f"{base_url}/models/{model_id}", wait_until="networkidle")
+        release_page.get_by_label("Promotion reason").fill(
+            "E2E separate release manager promotes independently approved version"
         )
-        page.get_by_role("button", name="Promote to production").click()
-        page.wait_for_load_state("networkidle")
-        registry_response = page.context.request.get(
+        release_page.get_by_role("button", name="Promote to production").click()
+        release_page.wait_for_load_state("networkidle")
+        registry_response = release_page.context.request.get(
             f"{base_url}/models/{model_id}/registry"
         )
         if registry_response.status != 200:
@@ -361,6 +421,8 @@ def main() -> int:
                 f"Model registry read failed: HTTP {registry_response.status}."
             )
         registry_state = registry_response.json()
+        reviewer_page.close()
+        release_page.close()
         if (
             registry_state.get("entry", {}).get("lifecycle_state") != "production"
             or not any(
@@ -371,7 +433,7 @@ def main() -> int:
             raise AssertionError(
                 "Owner registry workflow did not persist production state and promotion history."
             )
-        assert_axe_clean(page, "Promoted model registry page")
+        assert_axe_clean(page, "Model page after independent production promotion")
 
         drift_file = page.locator("#drift-file")
         if not drift_file.count():
