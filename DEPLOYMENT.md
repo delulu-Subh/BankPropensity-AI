@@ -247,3 +247,18 @@ This is an automated recovery-code integration test in disposable CI infrastruct
 ## Local CI readiness load baseline
 
 The container build job sends four concurrent workers to the loopback-only readiness endpoint for 45 seconds and stores request rate, error rate and p50/p95/p99 response latency in `ci_local_load_baseline.json`. This is an inexpensive regression signal for the containerized demo process. It is not authenticated traffic, an ML workload, a sustained soak test or a production-equivalent capacity test; it must not be used to set customer-facing SLA limits.
+
+
+## Scheduled drift-monitor database identity
+
+Production drift monitoring must run with a dedicated PostgreSQL login, not the web or worker login. Apply migration `0017_scheduled_monitor_runtime.sql`, then provision a password from the secret manager:
+
+```sql
+CREATE ROLE bp_monitor LOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS
+  PASSWORD '<set-from-secret-manager>'
+  IN ROLE bankpropensity_monitor_runtime;
+```
+
+Set `BANKPROPENSITY_MONITOR_DATABASE_URL` on the scheduled job to this login's external PostgreSQL URL with `sslmode=verify-full` and the configured CA bundle. The scheduled process rejects the web, worker, shared-runtime and definer identities. Its privileges are limited to reading tenant-scoped datasets, trained models and approved registry entries, writing drift reports, and appending audit alerts. It cannot read user identities, jobs, audit history, or enumerate organizations.
+
+Each cron instance is pinned to exactly one tenant using `BANKPROPENSITY_ORG_ID`. Provision one job per tenant; do not grant the monitor role cross-tenant enumeration. The checked-in production Blueprint declares a six-hour schedule, but do not approve its sync until the tenant ID, DB login, S3 identity, outbound network allowlists and alert destination have been configured.
