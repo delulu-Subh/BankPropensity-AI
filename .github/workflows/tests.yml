@@ -76,6 +76,19 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 10
+      postgres-recovery:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: bankpropensity
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d bankpropensity"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-python@v7.1.0
@@ -116,7 +129,7 @@ jobs:
             -days 2 -sha256 \
             -extfile "$tls_dir/server.ext"
 
-          db_container="$(docker ps -q --filter 'ancestor=postgres:16' | head -n 1)"
+          db_container="$(docker ps -q --filter 'publish=5432' | head -n 1)"
           test -n "$db_container"
           pgdata="$(docker exec "$db_container" printenv PGDATA)"
           test -n "$pgdata"
@@ -137,6 +150,37 @@ jobs:
             -U postgres -d bankpropensity \
             -c "ALTER SYSTEM SET ssl_key_file = '$pgdata/server.key';"
 
+          docker restart "$db_container" >/dev/null
+          ready=0
+          for attempt in $(seq 1 30); do
+            if docker exec "$db_container" pg_isready -U postgres -d bankpropensity; then
+              ready=1
+              break
+            fi
+            sleep 1
+          done
+          test "$ready" -eq 1
+      - name: Configure the isolated recovery PostgreSQL cluster with verified TLS
+        run: |
+          set -euo pipefail
+          tls_dir="${RUNNER_TEMP}/bankpropensity-postgres-tls"
+          db_container="$(docker ps -q --filter 'publish=5433' | head -n 1)"
+          test -n "$db_container"
+          pgdata="$(docker exec "$db_container" printenv PGDATA)"
+          test -n "$pgdata"
+          docker cp "$tls_dir/server.crt" "$db_container:$pgdata/server.crt"
+          docker cp "$tls_dir/server.key" "$db_container:$pgdata/server.key"
+          docker exec -u 0 "$db_container" chown postgres:postgres \
+            "$pgdata/server.crt" "$pgdata/server.key"
+          docker exec -u 0 "$db_container" chmod 600 "$pgdata/server.key"
+          docker exec -u postgres "$db_container" psql -v ON_ERROR_STOP=1 \
+            -U postgres -d bankpropensity -c "ALTER SYSTEM SET ssl = 'on';"
+          docker exec -u postgres "$db_container" psql -v ON_ERROR_STOP=1 \
+            -U postgres -d bankpropensity \
+            -c "ALTER SYSTEM SET ssl_cert_file = '$pgdata/server.crt';"
+          docker exec -u postgres "$db_container" psql -v ON_ERROR_STOP=1 \
+            -U postgres -d bankpropensity \
+            -c "ALTER SYSTEM SET ssl_key_file = '$pgdata/server.key';"
           docker restart "$db_container" >/dev/null
           ready=0
           for attempt in $(seq 1 30); do
@@ -183,6 +227,42 @@ jobs:
               assert tls_active is True, "PostgreSQL test connection did not negotiate TLS"
           PY
           python -m pytest -q tests/test_postgres_ci.py
+      - name: Install PostgreSQL client tools for backup and restore
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y postgresql-client
+          pg_dump --version
+          pg_restore --version
+      - name: Apply managed migrations to the isolated recovery target
+        env:
+          BANKPROPENSITY_ENV: production
+          BANKPROPENSITY_POSTGRES_MIGRATION_PROFILE: managed-no-superuser
+          BANKPROPENSITY_POSTGRES_CA_FILE: ${{ runner.temp }}/bankpropensity-postgres-tls/ca.crt
+          BANKPROPENSITY_ADMIN_DATABASE_URL: postgresql://postgres:postgres@localhost:5433/bankpropensity?sslmode=verify-full&sslrootcert=${{ runner.temp }}/bankpropensity-postgres-tls/ca.crt
+        run: python -m bankpropensity.cli migrate
+      - name: Provision matching runtime roles on the recovery target
+        env:
+          BANKPROPENSITY_TEST_RECOVERY_ADMIN_DSN: postgresql://postgres:postgres@localhost:5433/bankpropensity?sslmode=verify-full&sslrootcert=${{ runner.temp }}/bankpropensity-postgres-tls/ca.crt
+        run: |
+          python - <<'PY'
+          import os
+          import psycopg
+          with psycopg.connect(os.environ["BANKPROPENSITY_TEST_RECOVERY_ADMIN_DSN"], autocommit=True) as conn:
+              conn.execute("CREATE ROLE bp_web LOGIN PASSWORD 'bp-web-ci-pass' IN ROLE bankpropensity_web_runtime")
+              conn.execute("CREATE ROLE bp_worker LOGIN PASSWORD 'bp-worker-ci-pass' IN ROLE bankpropensity_worker_runtime")
+          PY
+      - name: Execute isolated encrypted PostgreSQL and artifact restore drill
+        env:
+          BANKPROPENSITY_TEST_SOURCE_DSN: postgresql://postgres:postgres@localhost:5432/bankpropensity?sslmode=verify-full&sslrootcert=${{ runner.temp }}/bankpropensity-postgres-tls/ca.crt
+          BANKPROPENSITY_TEST_TARGET_DSN: postgresql://postgres:postgres@localhost:5433/bankpropensity?sslmode=verify-full&sslrootcert=${{ runner.temp }}/bankpropensity-postgres-tls/ca.crt
+          BANKPROPENSITY_BACKUP_ENCRYPTION_KEY: ci-isolated-recovery-backup-key-32-characters-minimum
+        run: python scripts/ci_backup_restore_drill.py
+      - name: Upload isolated backup and restore drill evidence
+        uses: actions/upload-artifact@v4.6.2
+        with:
+          name: bankpropensity-ci-backup-restore-drill
+          path: artifacts/ci_backup_restore_drill.json
+          if-no-files-found: error
 
   container-build:
     runs-on: ubuntu-latest
