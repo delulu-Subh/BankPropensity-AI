@@ -51,4 +51,4 @@ GRANT SELECT ON datasets, model_runs, model_registry_versions
 GRANT SELECT, INSERT, UPDATE ON model_drift_monitor_runs
     TO bankpropensity_monitor_runtime;
 GRANT INSERT ON audit_events TO bankpropensity_monitor_runtime;
-GRANT USAGE ON SEQUENCE audit_events_id_seq TO bankpropensity_monitor_runtime;
+GRANT USAGE, SELECT ON SEQUENCE public.audit_events_id_seq TO bankpropensity_monitor_runtime;
