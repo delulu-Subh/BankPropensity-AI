@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+
 import pandas as pd
 import pytest
 
@@ -100,7 +101,8 @@ def _seed_org_and_production_model(tmp_path):
         session.execute(
             "INSERT INTO datasets "
             "(id, organization_id, created_by, filename, extension, object_key, metadata, "
-            "metadata_schema_version, row_count, column_count, size_bytes, sha256, status, created_at) "
+            "metadata_schema_version, row_count, column_count, "
+            "size_bytes, sha256, status, created_at) "
             "VALUES (?, ?, ?, 'recent.csv', '.csv', ?, '{}', 2, 3, 2, 100, ?, 'ready', ?)",
             (
                 "9" * 32, org["id"], user["id"],
