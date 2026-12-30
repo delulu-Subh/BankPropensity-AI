@@ -21,7 +21,17 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
     "viewer": frozenset({"read", "export"}),
     "analyst": frozenset({"read", "export", "upload", "train", "score", "cancel_own_job"}),
     "admin": frozenset(
-        {"read", "export", "upload", "train", "score", "cancel_any_job", "delete", "audit_read", "manage_models"}
+        {
+            "read",
+            "export",
+            "upload",
+            "train",
+            "score",
+            "cancel_any_job",
+            "delete",
+            "audit_read",
+            "manage_models",
+        }
     ),
     "owner": frozenset(
         {
