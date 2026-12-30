@@ -47,7 +47,7 @@ def _seed_two_tenants(instance: Path) -> str:
             name="Authenticated DAST Tenant B",
             slug=f"dast-b-{uuid.uuid4().hex[:10]}",
         )
-        provision_user(
+        owner_b = provision_user(
             database,
             organization_id=org_b["id"],
             email=EMAIL_B,
@@ -58,7 +58,7 @@ def _seed_two_tenants(instance: Path) -> str:
         now = utcnow_iso()
         with database.transaction(
             org_id=org_b["id"],
-            user_id=owner_a["id"],
+            user_id=owner_b["id"],
             immediate=True,
         ) as session:
             session.execute(
