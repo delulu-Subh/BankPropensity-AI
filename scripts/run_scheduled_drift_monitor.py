@@ -13,7 +13,8 @@ import os
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
@@ -209,7 +210,9 @@ def run_scheduled_drift_monitor(
                             session,
                             organization_id=organization_id,
                             actor_user_id=None,
-                            action=f"model.drift.alert.{drift_status.removesuffix('_drift_signal')}",
+                            action=(
+                                f"model.drift.alert.{drift_status.removesuffix('_drift_signal')}"
+                            ),
                             resource_type="model_run",
                             resource_id=model_run_id,
                             outcome="success",
