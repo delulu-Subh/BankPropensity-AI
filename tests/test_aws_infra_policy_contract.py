@@ -105,3 +105,50 @@ def test_render_oidc_trust_is_audienced_and_scoped_to_one_service():
     assert "*" not in condition[
         "oidc.render.com/REPLACE_WITH_WORKSPACE_ID:sub"
     ]
+
+
+
+def test_monitor_role_is_read_only_to_application_artifacts():
+    root = Path(__file__).resolve().parents[1]
+    policy = _policy(root, "infra/aws/production-monitor-readonly-policy.json")
+    statements = policy["Statement"]
+
+    list_statement = next(
+        statement
+        for statement in statements
+        if statement["Sid"] == "ListOnlyApplicationArtifactPrefix"
+    )
+    assert list_statement["Action"] == "s3:ListBucket"
+    assert list_statement["Condition"]["StringLike"]["s3:prefix"] == [
+        "bankpropensity-production",
+        "bankpropensity-production/*",
+    ]
+
+    object_statement = next(
+        statement
+        for statement in statements
+        if statement["Sid"] == "ReadOnlyApplicationArtifacts"
+    )
+    assert object_statement["Action"] == "s3:GetObject"
+    assert object_statement["Resource"] == (
+        "arn:aws:s3:::REPLACE_WITH_ARTIFACT_BUCKET/bankpropensity-production/*"
+    )
+
+    kms_statement = next(
+        statement
+        for statement in statements
+        if statement["Sid"] == "DecryptOnlyArtifactKmsKeyThroughS3"
+    )
+    assert kms_statement["Action"] == "kms:Decrypt"
+    assert kms_statement["Condition"]["StringEquals"]["kms:ViaService"] == (
+        "s3.ap-southeast-1.amazonaws.com"
+    )
+    assert all(
+        "PutObject" not in str(statement.get("Action", ""))
+        and "DeleteObject" not in str(statement.get("Action", ""))
+        for statement in statements
+    )
+    assert all(
+        "REPLACE_WITH_BACKUP_BUCKET" not in str(statement.get("Resource", ""))
+        for statement in statements
+    )
