@@ -3,7 +3,7 @@
 # before any resource is provisioned. Existing Free demo resources remain untouched.
 
 previews:
-  generation: off
+  generation: "off"
 
 envVarGroups:
   - name: bankpropensity-production-shared-secrets
@@ -52,7 +52,7 @@ services:
     branch: main
     plan: 1c-2g
     numInstances: 1
-    autoDeployTrigger: off
+    autoDeployTrigger: "off"
     healthCheckPath: /health/ready
     maxShutdownDelaySeconds: 120
     envVars:
@@ -103,7 +103,7 @@ services:
     branch: main
     plan: starter
     schedule: "0 */6 * * *"
-    autoDeployTrigger: off
+    autoDeployTrigger: "off"
     dockerCommand: python scripts/run_scheduled_drift_monitor.py
     envVars:
       - fromGroup: bankpropensity-production-shared-secrets
@@ -142,7 +142,7 @@ services:
     branch: main
     plan: 2c-8g
     numInstances: 1
-    autoDeployTrigger: off
+    autoDeployTrigger: "off"
     maxShutdownDelaySeconds: 120
     dockerCommand: python -m bankpropensity.worker
     envVars:
