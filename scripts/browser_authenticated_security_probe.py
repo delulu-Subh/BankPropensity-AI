@@ -19,7 +19,6 @@ from playwright.sync_api import sync_playwright
 from bankpropensity.auth import create_organization, provision_user
 from bankpropensity.db import Database, utcnow_iso
 
-
 PASSWORD = "Authenticated-Dast-CI-Only-2026!"
 EMAIL_A = f"dast-owner-a-{uuid.uuid4().hex[:10]}@example.test"
 EMAIL_B = f"dast-owner-b-{uuid.uuid4().hex[:10]}@example.test"
