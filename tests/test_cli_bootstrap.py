@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import sys
 from pathlib import Path
 
 from bankpropensity import cli
@@ -73,3 +74,20 @@ def test_bootstrap_dev_handles_interrupted_hidden_prompt_without_traceback(
     with db.transaction() as session:
         assert session.scalar("SELECT COUNT(*) FROM organizations") == 0
         assert session.scalar("SELECT COUNT(*) FROM users") == 0
+
+
+def test_migrate_command_does_not_import_heavy_jobs_module(
+    monkeypatch, tmp_path: Path, capsys
+) -> None:
+    """Database migrations must not import the ML job/training dependency graph."""
+    _configure_instance(monkeypatch, tmp_path)
+    monkeypatch.setenv("BANKPROPENSITY_MIGRATION_PROGRESS", "1")
+    monkeypatch.setitem(sys.modules, "bankpropensity.jobs", None)
+
+    assert cli.main(["migrate"]) == 0
+
+    captured = capsys.readouterr()
+    output = json.loads(captured.out)
+    assert output
+    assert "[bankpropensity.migrations] starting sqlite migration check" in captured.err
+    assert "[bankpropensity.migrations] migration check complete" in captured.err

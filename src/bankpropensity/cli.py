@@ -18,7 +18,6 @@ from bankpropensity.auth import (
     provision_user,
 )
 from bankpropensity.db import Database
-from bankpropensity.jobs import purge_expired_idempotency_keys
 
 
 def _build_db() -> Database:
@@ -243,6 +242,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "purge-idempotency":
+        # Keep the migration/bootstrap CLI lightweight. Importing jobs at module load
+        # pulls in pandas, SciPy and scikit-learn even when only SQL migrations are run.
+        from bankpropensity.jobs import purge_expired_idempotency_keys
+
         deleted = purge_expired_idempotency_keys(db)
         print(json.dumps({"deleted_expired_keys": deleted}))
         return 0
