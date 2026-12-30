@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.3.36 — 2026-12-30 · Model lifecycle, scheduled monitoring and recovery evidence
+
+- Add a tenant-scoped versioned model registry with registered, approved, production and retired states, audited approvals/promotions, rollback to approved versions, immutable event history, and database-enforced single-production-version constraints.
+- Add a scheduled per-organization drift monitor that stores reports, emits moderate/high drift audit events, skips unchanged dataset fingerprints, and rechecks changed or outcome-enriched data; production scheduler provisioning and external notification delivery remain deployment tasks.
+- Add repeated nested cross-validation with five outer folds repeated twice and three inner folds, keeping hyperparameter selection inside each outer training partition and reporting untouched outer-fold metrics.
+- Add a bounded Elliptic Envelope robust-covariance anomaly comparison to the Isolation Forest, LOF and robust MAD diagnostics.
+- Add CI-only two-cluster PostgreSQL 16 encrypted backup/restore verification using TLS and AES-256-GCM; attach observed backup/restore timings while explicitly leaving off-site durability and production RPO/RTO unverified.
+- Add a four-worker, 45-second local container readiness baseline and publish latency/error/throughput evidence; this is not authenticated production load or a production SLA.
+- Add authenticated browser E2E coverage for model registry registration, approval, promotion and persisted lifecycle history.
+- Keep production managed database/object storage/KMS/IAM provisioning, independent penetration testing, external DAST sign-off and manual assistive-technology testing as explicit release gates.
+
 ## 2.3.35 — 2026-12-30 · Training-only imbalance comparison
 
 - Add a deterministic random-oversampled Logistic Regression candidate when the training-fit minority class share is below 40%.
