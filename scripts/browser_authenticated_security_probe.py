@@ -6,6 +6,7 @@ It exercises real HTTP/session/CSRF/tenant boundaries without attacking public h
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 import uuid
@@ -70,7 +71,7 @@ def _seed_two_tenants(instance: Path) -> str:
                 (
                     foreign_dataset_id,
                     org_b["id"],
-                    owner_a["id"],
+                    owner_b["id"],
                     "tenant-b-private.csv",
                     f"org/{org_b['id']}/datasets/{foreign_dataset_id}.csv",
                     "a" * 64,
@@ -95,7 +96,7 @@ def main() -> int:
     if not base_url.startswith("http://127.0.0.1:"):
         raise SystemExit("Security probes may only run against a local loopback CI server.")
     instance = Path(
-        __import__("os").environ.get("BANKPROPENSITY_INSTANCE", "instance")
+        os.environ.get("BANKPROPENSITY_INSTANCE", "instance")
     ).resolve()
     foreign_dataset_id = _seed_two_tenants(instance)
     results: list[dict[str, str]] = []
